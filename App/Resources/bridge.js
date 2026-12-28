@@ -24,7 +24,8 @@
   let stream, held, enabled = false, cx = null, cy = null, nativeMode = false;
   let nativeViewport = null;
   let hid = null, hidStatus = '';
-  const hidRetry = { count: 0, timer: null, exhausted: false };
+  const hidRetry = { count: 0, timer: null, exhausted: false, candidateIndex: 0 };
+  const heldKeyRoutes = new Map();
   let hidWasHidden = false;
   const HID_MAX_RETRIES = 3;
   const HID_KEEPALIVE_MS = 5000;
@@ -379,11 +380,40 @@
     clearHidRetry();
     hidRetry.count = 0;
     hidRetry.exhausted = false;
+    hidRetry.candidateIndex = 0;
+  }
+  function hidSocketCandidates() {
+    if (location.protocol !== 'https:' || typeof location.host !== 'string' ||
+        !location.host || /\s|[\\/@]/.test(location.host)) return [];
+    const origin = 'https://' + location.host;
+    if (location.origin !== origin) return [];
+    const pathname = typeof location.pathname === 'string' && location.pathname.startsWith('/')
+      ? location.pathname : '/';
+    const slash = pathname.lastIndexOf('/');
+    const directory = slash >= 0 ? pathname.slice(0, slash + 1) : '/';
+    const urls = [];
+    function add(prefix) {
+      const url = 'wss://' + location.host + prefix + 'api/ws?stream=false';
+      if (!urls.includes(url)) urls.push(url);
+    }
+    add(directory);
+    add('/');
+    return urls;
+  }
+  function scheduleHidCandidateFallback() {
+    clearHidRetry();
+    if (typeof setTimeout !== 'function') return;
+    hidRetry.timer = setTimeout(() => {
+      hidRetry.timer = null;
+      if (!hidAllowed || local || hid || document.hidden || !stream || !stream.isConnected || !streamRect()) return;
+      ensureHidSocket();
+    }, 0);
   }
   function closeHid(status) {
     const state = hid;
     if (!state) return;
     if (held && held.route === 'hid') buttonUp();
+    releaseHeldKeys('hid');
     hid = null;
     clearHidTimers(state);
     try {
@@ -451,9 +481,24 @@
       const h = held; held = null;
       emitAt(h.el,'mouseup',h.b,0,0,h.clientX,h.clientY);
     }
+    for (const [code, route] of Array.from(heldKeyRoutes.entries()).reverse()) {
+      if (route !== 'hid') continue;
+      heldKeyRoutes.delete(code);
+      sendKey('keyup', code, physical);
+    }
     postHidStatus(status);
     if (hidAllowed && !local && !document.hidden && stream && stream.isConnected && streamRect()) {
-      scheduleHidRetry();
+      const candidates = hidSocketCandidates();
+      if (state.state === 'ready') {
+        hidRetry.candidateIndex = state.candidateIndex;
+        scheduleHidRetry();
+      } else if (state.candidateIndex + 1 < candidates.length) {
+        hidRetry.candidateIndex = state.candidateIndex + 1;
+        scheduleHidCandidateFallback();
+      } else {
+        hidRetry.candidateIndex = 0;
+        scheduleHidRetry();
+      }
     }
     draw();
   }
@@ -469,15 +514,28 @@
       postHidStatus('unavailable');
       return;
     }
-    let socket;
-    try {
-      socket = new WebSocket('wss://' + location.host + '/api/ws?stream=false');
-    } catch (e) {
+    const candidates = hidSocketCandidates();
+    if (!candidates.length) {
       hidRetry.exhausted = true;
       postHidStatus('unavailable');
       return;
     }
-    const state = { socket, state: 'connecting', timeout: null, pongTimeout: null, nextPing: null };
+    const candidateIndex = hidRetry.candidateIndex % candidates.length;
+    let socket;
+    try {
+      socket = new WebSocket(candidates[candidateIndex]);
+    } catch (e) {
+      if (candidateIndex + 1 < candidates.length) {
+        hidRetry.candidateIndex = candidateIndex + 1;
+        scheduleHidCandidateFallback();
+      } else {
+        hidRetry.exhausted = true;
+        postHidStatus('unavailable');
+      }
+      return;
+    }
+    const state = { socket, state: 'connecting', timeout: null, pongTimeout: null, nextPing: null,
+                    candidateIndex };
     hid = state;
     postHidStatus('connecting');
     socket.onopen = () => {
@@ -507,6 +565,7 @@
           state.state = 'ready';
           hidRetry.count = 0;
           hidRetry.exhausted = false;
+          hidRetry.candidateIndex = state.candidateIndex;
           postHidStatus('connected');
           scheduleHidPing(state);
         } else if (state.state === 'ready') {
@@ -551,6 +610,41 @@
     if (!step) return false;
     return hidSend({event_type:'mouse_wheel', event:{delta:[{x:0, y:step}], squash:true}});
   }
+  function sendHidKey(code, state) {
+    if (typeof code !== 'string' || !code.length || code.length > 40) return false;
+    return hidSend({event_type:'key', event:{key:code, state:!!state, finish:false}});
+  }
+  function keyDown(code) {
+    if (!code || heldKeyRoutes.has(code)) return;
+    const route = hidReady() ? 'hid' : 'dom';
+    heldKeyRoutes.set(code, route);
+    if (route === 'hid') {
+      sendHidKey(code, true);
+    } else {
+      physical.add(code);
+      sendKey('keydown', code, physical);
+    }
+  }
+  function keyUp(code) {
+    if (!code) return;
+    const route = heldKeyRoutes.get(code);
+    if (!route) return;
+    heldKeyRoutes.delete(code);
+    if (route === 'hid') sendHidKey(code, false);
+    else sendKey('keyup', code, physical);
+  }
+  function releaseHeldKeys(routeFilter) {
+    for (const code of Array.from(heldKeyRoutes.keys()).reverse()) {
+      const route = heldKeyRoutes.get(code);
+      if (routeFilter && route !== routeFilter) continue;
+      heldKeyRoutes.delete(code);
+      if (route === 'hid') {
+        if (!sendHidKey(code, false)) sendKey('keyup', code, physical);
+      } else {
+        sendKey('keyup', code, physical);
+      }
+    }
+  }
   function buttonUp() {
     if (held) {
       const h = held; held = null;
@@ -565,6 +659,7 @@
   }
   function release() {
     buttonUp();
+    releaseHeldKeys();
     for (const code of [...physical].reverse()) sendKey('keyup',code,physical);
   }
   function hidCode(n) {
@@ -592,9 +687,16 @@
   }
   function shortcut(codes) {
     if (!Array.isArray(codes) || !codes.length || codes.length > 6) return;
+    const clean = codes.filter(code => typeof code === 'string' && code.length > 0 && code.length <= 40);
+    if (!clean.length) return;
+    if (hidReady()) {
+      for (const code of clean) sendHidKey(code, true);
+      for (const code of [...clean].reverse()) sendHidKey(code, false);
+      return;
+    }
     const pressed = new Set();
-    for (const code of codes) sendKey('keydown',code,pressed);
-    for (const code of [...codes].reverse()) sendKey('keyup',code,pressed);
+    for (const code of clean) sendKey('keydown',code,pressed);
+    for (const code of [...clean].reverse()) sendKey('keyup',code,pressed);
   }
   let lastGeometry = '';
   function geometryOf(el) {
@@ -812,8 +914,9 @@
     if (isFramed) reportGeometry();
     if (c.op === 'keyDown' || c.op === 'keyUp') {
       const code = hidCode(c.button);
-      if (code && physical.has(code) === (c.op === 'keyUp')) {
-        sendKey(c.op === 'keyUp' ? 'keyup' : 'keydown',code,physical);
+      if (code) {
+        if (c.op === 'keyDown') keyDown(code);
+        else keyUp(code);
       }
       return;
     }

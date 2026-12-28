@@ -70,7 +70,11 @@ function load(hostname = 'cn1.glkvm.cn', options = {}) {
     setTimeout: options.setTimeout || ((fn, ms) => { const timer = {fn, ms, cleared:false}; timers.push(timer); return timer; }),
     clearTimeout: options.clearTimeout || (timer => { if (timer) timer.cleared = true; })
   };
-  if (options.allowHID || options.webSocket) g.WebSocket = options.webSocket || MockSocket;
+  if (options.webSocket === null) {
+    delete g.WebSocket;
+  } else if (options.allowHID || options.webSocket) {
+    g.WebSocket = options.webSocket || MockSocket;
+  }
   if (options.top !== undefined) g.top = options.top;
   if (options.frameElement !== undefined) g.frameElement = options.frameElement;
   g.parent = options.parent !== undefined ? options.parent : (options.top !== undefined ? options.top : g);
@@ -896,16 +900,20 @@ test('HID handshake timeout falls back to DOM once without reconnect loop',()=>{
   assert.equal(loaded.sockets.length,1);
   assert.ok(loaded.reports.some(r=>r.ready===true));
 });
-test('HID socket closure releases remote button and returns to legacy DOM events',()=>{
+test('HID socket closure releases remote button and key and returns to legacy DOM events',()=>{
   const loaded=load('cn1.glkvm.cn',{allowHID:true});
   const socket=loaded.firstSocket();
   socket.onopen();
   socket.onmessage({data:JSON.stringify({event_type:'pong'})});
-  loaded.send('down',0,0,0);
+  const id=loaded.reports.find(r=>r.ready).id;
+  loaded.g.touchInput(id,{op:'down',button:0});
+  loaded.g.touchInput(id,{op:'keyDown',button:6});
   assert.ok(socket.sent.some(s=>s.includes('"left"')));
+  assert.ok(socket.sent.some(s=>s.includes('"KeyC"')));
   socket.onclose();
   assert.equal(loaded.reports.at(-1).hidStatus,'closed');
   assert.equal(mouseEvents(loaded.out).at(-1).type,'mouseup');
+  assert.deepEqual(loaded.out.filter(e=>e.type==='keyup').map(e=>e.code),['KeyC']);
   const before=loaded.out.length;
   loaded.send('down',0,0,0); loaded.send('up');
   assert.deepEqual(mouseEvents(loaded.out.slice(before)).map(e=>e.type),['mousemove','mousedown','mouseup']);
@@ -948,20 +956,68 @@ test('HID socket stays closed for practice, cloud landing and missing stream',()
   const otherOrigin=load('cn1.glkvm.cn',{allowHID:true,hidOrigin:'https://desk.glkvm.cn'});
   assert.equal(otherOrigin.sockets.length,0);
 });
-test('HID socket survives native cursor mode, follows Main direct-touch sequence, and closes on pagehide',()=>{
+test('HID prefixed device frame uses relative directory socket then root fallback',()=>{
+  const loaded=load('cn1.glkvm.cn',{allowHID:true,pathname:'/relay/devices/abc/index.html'});
+  assert.equal(loaded.sockets.length,1);
+  const first=loaded.firstSocket();
+  assert.equal(first.url,'wss://cn1.glkvm.cn/relay/devices/abc/api/ws?stream=false');
+  first.onerror();
+  assert.equal(loaded.reports.at(-1).hidStatus,'error');
+  const fallback=loaded.timers.at(-1);
+  assert.equal(fallback.ms,0);
+  fallback.fn();
+  assert.equal(loaded.sockets.length,2);
+  const root=loaded.sockets[1];
+  assert.equal(root.url,'wss://cn1.glkvm.cn/api/ws?stream=false');
+  root.onopen();
+  root.onmessage({data:JSON.stringify({event_type:'loop'})});
+  assert.equal(loaded.reports.at(-1).hidStatus,'connected');
+  const id=loaded.reports.find(r=>r.ready).id;
+  loaded.g.touchInput(id,{op:'keys',codes:['ControlLeft','KeyC']});
+  const keyMsgs=root.sent.map(s=>JSON.parse(s)).filter(m=>m.event_type==='key');
+  assert.deepEqual(keyMsgs.map(m=>m.event.key),['ControlLeft','KeyC','KeyC','ControlLeft']);
+  assert.deepEqual(keyMsgs.map(m=>m.event.state),[true,true,false,false]);
+  assert.ok(keyMsgs.every(m=>m.event.finish===false));
+  assert.equal(loaded.out.length,0);
+  root.onclose();
+  assert.equal(loaded.reports.at(-1).hidStatus,'closed');
+  const reconnect=loaded.timers.at(-1);
+  assert.equal(reconnect.ms,1200);
+  reconnect.fn();
+  assert.equal(loaded.sockets.at(-1).url,'wss://cn1.glkvm.cn/api/ws?stream=false');
+  const trailing=load('cn1.glkvm.cn',{allowHID:true,pathname:'/relay/devices/abc/'});
+  assert.equal(trailing.firstSocket().url,'wss://cn1.glkvm.cn/relay/devices/abc/api/ws?stream=false');
+  const rootOnly=load('cn1.glkvm.cn',{allowHID:true,pathname:'/'});
+  assert.equal(rootOnly.firstSocket().url,'wss://cn1.glkvm.cn/api/ws?stream=false');
+});
+test('HID socket survives native cursor mode, routes Main keyboard and direct-touch sequence, and closes on pagehide',()=>{
   const loaded=load('cn1.glkvm.cn',{allowHID:true});
   const socket=loaded.firstSocket();
   socket.onopen();
   socket.onmessage({data:JSON.stringify({event_type:'pong'})});
   const id=loaded.reports.find(r=>r.ready).id;
   loaded.g.touchInput(id,{op:'keys',codes:['ControlLeft','KeyC']});
-  assert.equal(loaded.out.map(e=>e.code).join(','),'ControlLeft,KeyC,KeyC,ControlLeft');
-  const outAfterKeys=loaded.out.length;
+  let keyMsgs=socket.sent.map(s=>JSON.parse(s)).filter(m=>m.event_type==='key');
+  assert.deepEqual(keyMsgs.map(m=>[m.event.key,m.event.state,m.event.finish]),[
+    ['ControlLeft',true,false],['KeyC',true,false],['KeyC',false,false],['ControlLeft',false,false]
+  ]);
+  assert.equal(loaded.out.length,0);
+  const beforeKeys=keyMsgs.length;
+  loaded.g.touchInput(id,{op:'keyDown',button:224});
+  loaded.g.touchInput(id,{op:'keyDown',button:224});
+  loaded.g.touchInput(id,{op:'keyDown',button:6});
+  loaded.g.touchInput(id,{op:'keyUp',button:6});
+  loaded.g.touchInput(id,{op:'keyUp',button:224});
+  keyMsgs=socket.sent.map(s=>JSON.parse(s)).filter(m=>m.event_type==='key').slice(beforeKeys);
+  assert.deepEqual(keyMsgs.map(m=>[m.event.key,m.event.state,m.event.finish]),[
+    ['ControlLeft',true,false],['KeyC',true,false],['KeyC',false,false],['ControlLeft',false,false]
+  ]);
+  assert.equal(loaded.out.length,0);
   loaded.g.touchInput(id,{op:'native'});
   loaded.g.touchInput(id,{op:'show'});
   assert.equal(socket.closed,false);
   assert.equal(loaded.reports.at(-1).hidStatus,'connected');
-  const sentBefore=JSON.parse(JSON.stringify(socket.sent)).length;
+  const sentBefore=socket.sent.length;
   loaded.g.touchInput(id,{op:'preview',x:0.5,y:0.5});
   assert.equal(socket.sent.length,sentBefore);
   loaded.g.touchInput(id,{op:'point',x:0.5,y:0.5});
@@ -974,11 +1030,23 @@ test('HID socket survives native cursor mode, follows Main direct-touch sequence
   loaded.g.touchInput(id,{op:'up'});
   assert.equal(JSON.parse(socket.sent.at(-1)).event_type,'mouse_button');
   assert.equal(JSON.parse(socket.sent.at(-1)).event.state,false);
-  assert.equal(loaded.out.length,outAfterKeys);
+  assert.equal(loaded.out.length,0);
+  loaded.g.touchInput(id,{op:'keyDown',button:6});
+  const beforeHide=socket.sent.length;
   const again=load('cn1.glkvm.cn',{allowHID:true});
   const sock2=again.firstSocket();
+  sock2.onopen();
+  sock2.onmessage({data:JSON.stringify({event_type:'pong'})});
+  const id2=again.reports.find(r=>r.ready).id;
+  again.g.touchInput(id2,{op:'keyDown',button:6});
+  const hideSent=sock2.sent.length;
   again.listeners.pagehide();
   assert.equal(sock2.closed,true);
+  const releases=sock2.sent.slice(hideSent).map(s=>JSON.parse(s));
+  assert.deepEqual(releases,[{event_type:'key',event:{key:'KeyC',state:false,finish:false}}]);
+  assert.equal(again.out.length,0);
+  loaded.g.touchInput(id,{op:'keyUp',button:6});
+  assert.ok(socket.sent.length>beforeHide);
 });
 test('HID keepalive sends periodic ping and times out when pong is missed',()=>{
   const loaded=load('cn1.glkvm.cn',{allowHID:true});
@@ -1017,6 +1085,40 @@ test('DOM route keeps native, show, preview, point, down, up working without a s
   assert.deepEqual(mouseEvents(loaded.out).map(e=>e.type),
     ['mousemove','mousemove','mousedown','mouseup']);
   assert.equal(loaded.arrow.style.display,'none');
+});
+test('HID trusted page without WebSocket reports unavailable and keeps DOM fallback',()=>{
+  const loaded=load('cn1.glkvm.cn',{allowHID:true,webSocket:null});
+  assert.equal(loaded.sockets.length,0);
+  assert.equal(loaded.reports.at(-1).hidStatus,'unavailable');
+  const id=loaded.reports.find(r=>r.ready).id;
+  loaded.g.touchInput(id,{op:'keys',codes:['ControlLeft','KeyC']});
+  assert.deepEqual(loaded.out.map(e=>e.code),['ControlLeft','KeyC','KeyC','ControlLeft']);
+  const before=loaded.out.length;
+  loaded.g.touchInput(id,{op:'keyDown',button:6});
+  loaded.g.touchInput(id,{op:'keyUp',button:6});
+  assert.deepEqual(loaded.out.slice(before).map(e=>e.code),['KeyC','KeyC']);
+});
+test('HID blur releases held button and key without closing healthy socket',()=>{
+  const loaded=load('cn1.glkvm.cn',{allowHID:true});
+  const socket=loaded.firstSocket();
+  socket.onopen();
+  socket.onmessage({data:JSON.stringify({event_type:'pong'})});
+  const id=loaded.reports.find(r=>r.ready).id;
+  loaded.g.touchInput(id,{op:'down',button:0});
+  loaded.g.touchInput(id,{op:'keyDown',button:6});
+  const before=JSON.parse(JSON.stringify(socket.sent)).length;
+  loaded.listeners.blur();
+  const released=socket.sent.slice(before).map(s=>JSON.parse(s));
+  assert.deepEqual(released.map(m=>m.event_type).sort(),['key','mouse_button']);
+  assert.deepEqual(released.find(m=>m.event_type==='key').event,{key:'KeyC',state:false,finish:false});
+  assert.deepEqual(released.find(m=>m.event_type==='mouse_button').event,{button:'left',state:false});
+  assert.equal(socket.closed,false);
+  assert.equal(loaded.reports.at(-1).hidStatus,'connected');
+  const sent=socket.sent.length;
+  loaded.g.touchInput(id,{op:'up'});
+  loaded.g.touchInput(id,{op:'keyUp',button:6});
+  assert.equal(socket.sent.length,sent);
+  assert.equal(loaded.out.length,0);
 });
 test('HID failed handshake retries a bounded number of times after page recovery',()=>{
   const loaded=load('cn1.glkvm.cn',{allowHID:true});

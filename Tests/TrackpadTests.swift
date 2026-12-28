@@ -6,7 +6,7 @@ import UIKit
 final class TrackpadTests: XCTestCase {
     private func makeTrackpad(size: CGSize = CGSize(width: 390, height: 844)) -> Trackpad {
         let trackpad = Trackpad(frame: CGRect(origin: .zero, size: size))
-        trackpad.configure(visibleDesktop: CGRect(origin: .zero, size: size), docked: false)
+        trackpad.configure(visibleDesktop: CGRect(origin: .zero, size: size))
         return trackpad
     }
 
@@ -64,110 +64,116 @@ final class TrackpadTests: XCTestCase {
                              TrackpadScroll.rate(displacement: 24, speed: 1))
     }
 
-    func testCompactLayoutHandleStripMinimumTargetsIdleFoldAndLeftHandedMirror() async throws {
+    func testPointerCoupledControllerTargetsExpansionAndLeftHandedMirror() throws {
         let trackpad = makeTrackpad()
-        XCTAssertEqual(trackpad.mode, .compact)
-        XCTAssertEqual(trackpad.handleFrame.width, 44)
-        XCTAssertEqual(trackpad.handleFrame.height, 68)
-        XCTAssertEqual(trackpad.handleFrame.maxX, trackpad.bounds.maxX)
-        XCTAssertTrue(trackpad.bounds.contains(trackpad.handleFrame))
-        let handle = try XCTUnwrap(find(UIButton.self, id: "trackpadHandle", in: trackpad))
-        XCTAssertFalse(handle.isHidden)
-        let closedHandleImage = handle.image(for: .normal)?.pngData()
-        trackpad.toggleCompact()
-        XCTAssertTrue(trackpad.compactExpanded)
-        XCTAssertNotEqual(handle.image(for: .normal)?.pngData(), closedHandleImage)
-        let strip = try XCTUnwrap(find(TrackpadStripView.self, id: "trackpadStrip", in: trackpad))
-        XCTAssertFalse(strip.isHidden)
-        XCTAssertLessThanOrEqual(trackpad.compactFrame.height, 70)
-        XCTAssertGreaterThanOrEqual(trackpad.compactFrame.width, 150)
-        XCTAssertLessThanOrEqual(trackpad.compactFrame.width, 380)
-        XCTAssertTrue(trackpad.bounds.contains(trackpad.compactFrame))
-        let compactLeft = try XCTUnwrap(find(TrackpadControlButton.self, id: "trackpadCompactLeft", in: trackpad))
-        let compactRight = try XCTUnwrap(find(TrackpadControlButton.self, id: "trackpadCompactRight", in: trackpad))
-        XCTAssertEqual(compactLeft.layer.maskedCorners.rawValue,
-                       CACornerMask.layerMinXMinYCorner.rawValue | CACornerMask.layerMinXMaxYCorner.rawValue)
-        XCTAssertEqual(compactRight.layer.maskedCorners.rawValue,
-                       CACornerMask.layerMaxXMinYCorner.rawValue | CACornerMask.layerMaxXMaxYCorner.rawValue)
-        let leftCenter = compactLeft.convert(CGPoint(x: compactLeft.bounds.midX, y: compactLeft.bounds.midY),
-                                             to: trackpad)
-        XCTAssertTrue(trackpad.hitTest(leftCenter, with: nil) === compactLeft)
-        for id in ["trackpadCompactLeft", "trackpadCompactRight", "trackpadCompactScroll"] {
-            var found: UIView?
-            if let button: TrackpadControlButton = find(TrackpadControlButton.self, id: id, in: trackpad) {
-                found = button
-            } else if let rail: TrackpadScrollRail = find(TrackpadScrollRail.self, id: id, in: trackpad) {
-                found = rail
-            }
-            let control = try XCTUnwrap(found)
-            XCTAssertGreaterThanOrEqual(control.bounds.width, 44, id)
-            XCTAssertGreaterThanOrEqual(control.bounds.height, 44, id)
+        var pointer = CGPoint(x: 200, y: 300)
+        trackpad.pointerLocation = { pointer }
+        trackpad.configure(visibleDesktop: trackpad.bounds)
+        XCTAssertFalse(trackpad.expanded)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 40, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
+        XCTAssertEqual(trackpad.occupiedControlFrame, trackpad.controllerFrame)
+        let movePad = try XCTUnwrap(find(ThumbMovePad.self, id: "trackpadMovePad", in: trackpad))
+        let expandButton = try XCTUnwrap(find(UIButton.self, id: "trackpadControllerExpand", in: trackpad))
+        XCTAssertGreaterThanOrEqual(movePad.bounds.width, 48)
+        XCTAssertGreaterThanOrEqual(movePad.bounds.height, 48)
+        XCTAssertGreaterThanOrEqual(expandButton.bounds.width, 44)
+        XCTAssertGreaterThanOrEqual(expandButton.bounds.height, 44)
+        XCTAssertTrue(trackpad.capsuleFrame.contains(trackpad.movementPadFrame))
+        XCTAssertTrue(trackpad.capsuleFrame.contains(trackpad.expandButtonFrame))
+        let closedImage = expandButton.image(for: .normal)?.pngData()
+        expandButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(trackpad.expanded)
+        XCTAssertNotEqual(expandButton.image(for: .normal)?.pngData(), closedImage)
+        XCTAssertGreaterThan(trackpad.pillFrame.minY, trackpad.capsuleFrame.maxY)
+        XCTAssertLessThan(trackpad.pillFrame.minY - trackpad.capsuleFrame.maxY, 8)
+        XCTAssertEqual(trackpad.pillFrame.midX, trackpad.capsuleFrame.midX, accuracy: 0.5)
+        XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
+        let left = try XCTUnwrap(find(TrackpadControlButton.self, id: "trackpadLeft", in: trackpad))
+        let right = try XCTUnwrap(find(TrackpadControlButton.self, id: "trackpadRight", in: trackpad))
+        let scroll = try XCTUnwrap(find(ThumbScrollPad.self, id: "trackpadScrollPad", in: trackpad))
+        for control in [left, right, scroll] {
+            XCTAssertGreaterThanOrEqual(control.bounds.width, 44)
+            XCTAssertGreaterThanOrEqual(control.bounds.height, 44)
+            let center = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY),
+                                         to: trackpad)
+            XCTAssertTrue(trackpad.hitTest(center, with: nil) === control)
         }
-        trackpad.idleFoldDelay = 0.05
-        trackpad.toggleCompact()
-        trackpad.toggleCompact()
-        try await Task.sleep(nanoseconds: 260_000_000)
-        XCTAssertFalse(trackpad.compactExpanded)
-        XCTAssertTrue(strip.isHidden)
+        XCTAssertTrue(trackpad.pillFrame.contains(trackpad.leftControlFrame))
+        XCTAssertTrue(trackpad.pillFrame.contains(trackpad.rightControlFrame))
+        XCTAssertTrue(trackpad.pillFrame.contains(trackpad.scrollControlFrame))
+        XCTAssertEqual(left.layer.maskedCorners.rawValue,
+                       CACornerMask.layerMinXMinYCorner.rawValue | CACornerMask.layerMinXMaxYCorner.rawValue)
+        XCTAssertEqual(right.layer.maskedCorners.rawValue,
+                       CACornerMask.layerMaxXMinYCorner.rawValue | CACornerMask.layerMaxXMaxYCorner.rawValue)
+        XCTAssertEqual(scroll.accessibilityLabel, "滚动")
 
         trackpad.leftHanded = true
-        trackpad.toggleCompact()
-        XCTAssertEqual(trackpad.handleFrame.minX, 0)
-        XCTAssertTrue(strip.leftHanded)
-        let rail = try XCTUnwrap(find(TrackpadScrollRail.self, id: "trackpadCompactScroll", in: trackpad))
-        XCTAssertEqual(rail.frame.minX, 4, accuracy: 0.5)
-        XCTAssertEqual(trackpad.compactFrame.minX, 10, accuracy: 0.5)
-        XCTAssertEqual(compactLeft.frame.midX > compactRight.frame.midX, true)
-        let mirroredLeftCenter = compactLeft.convert(
-            CGPoint(x: compactLeft.bounds.midX, y: compactLeft.bounds.midY), to: trackpad)
-        XCTAssertTrue(trackpad.hitTest(mirroredLeftCenter, with: nil) === compactLeft)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x - 40, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertGreaterThan(trackpad.movementPadFrame.midX, trackpad.capsuleFrame.midX)
+        XCTAssertLessThan(trackpad.expandButtonFrame.midX, trackpad.capsuleFrame.midX)
+        XCTAssertLessThan(trackpad.scrollControlFrame.midX, trackpad.rightControlFrame.midX)
+        XCTAssertLessThan(trackpad.rightControlFrame.midX, trackpad.leftControlFrame.midX)
+        let mirroredLeftCenter = left.convert(
+            CGPoint(x: left.bounds.midX, y: left.bounds.midY), to: trackpad)
+        XCTAssertTrue(trackpad.hitTest(mirroredLeftCenter, with: nil) === left)
         trackpad.cancel(fold: true)
-        XCTAssertFalse(trackpad.compactExpanded)
+        XCTAssertFalse(trackpad.expanded)
     }
 
-    func testDockedLayoutOnlyUsesPortraitBottomBlackMargin() throws {
+    func testPortraitMarginUsesPointerCoupledControllerQuietHintAndDirectTap() throws {
         let trackpad = Trackpad(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        var pointer = CGPoint(x: 100, y: 200)
+        trackpad.pointerLocation = { pointer }
         let visible = CGRect(x: 0, y: 0, width: 390, height: 600)
         trackpad.configure(visibleDesktop: visible)
-        XCTAssertEqual(trackpad.mode, .docked)
-        XCTAssertGreaterThanOrEqual(trackpad.dockedFrame.minY, visible.maxY)
-        XCTAssertLessThanOrEqual(trackpad.dockedFrame.maxY, trackpad.bounds.maxY)
-        let pad = find(TrackpadDottedView.self, id: "trackpadDockedPad", in: trackpad)
-        XCTAssertNotNil(pad)
-        XCTAssertFalse(pad?.isHidden ?? true)
-        for id in ["trackpadDockedLeft", "trackpadDockedRight"] {
-            let button = try XCTUnwrap(find(TrackpadControlButton.self, id: id, in: trackpad))
-            XCTAssertGreaterThanOrEqual(button.bounds.height, 44)
-            XCTAssertGreaterThanOrEqual(button.bounds.width, 80)
-            XCTAssertTrue(trackpad.dockedFrame.contains(button.frame))
-            let center = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: trackpad)
-            XCTAssertTrue(trackpad.dockedFrame.contains(center))
-            XCTAssertTrue(trackpad.hitTest(center, with: nil) === button)
-        }
-        let rail = try XCTUnwrap(find(TrackpadScrollRail.self, id: "trackpadDockedScroll", in: trackpad))
-        XCTAssertGreaterThanOrEqual(rail.bounds.width, 44)
-        XCTAssertTrue(trackpad.dockedFrame.contains(rail.frame))
-        let railCenter = rail.convert(CGPoint(x: rail.bounds.midX, y: rail.bounds.midY), to: trackpad)
-        XCTAssertTrue(trackpad.hitTest(railCenter, with: nil) === rail)
-        XCTAssertFalse(trackpad.point(inside: CGPoint(x: 10, y: 60), with: nil))
-        XCTAssertTrue(trackpad.point(inside: CGPoint(x: trackpad.dockedFrame.midX,
-                                                     y: trackpad.dockedFrame.midY), with: nil))
-        XCTAssertEqual(trackpad.occupiedControlFrame.minX, trackpad.dockedFrame.minX, accuracy: 0.01)
-        XCTAssertEqual(trackpad.occupiedControlFrame.minY, trackpad.dockedFrame.minY, accuracy: 0.01)
-        XCTAssertEqual(trackpad.occupiedControlFrame.width, trackpad.dockedFrame.width, accuracy: 0.01)
-        XCTAssertEqual(trackpad.occupiedControlFrame.height, trackpad.dockedFrame.height, accuracy: 0.01)
+        XCTAssertTrue(trackpad.portraitMargin)
+        XCTAssertTrue(trackpad.isHintVisible)
+        XCTAssertFalse(trackpad.expanded)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 40, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(trackpad.visibleDesktopFrame.maxY, visible.maxY - 0.5)
+        XCTAssertTrue(trackpad.point(inside: CGPoint(x: 10, y: 10), with: nil))
+
+        var directTaps: [(point: CGPoint, count: Int)] = []
+        var clicks: [Int] = []
+        trackpad.onDirectTap = { point, count in directTaps.append((point, count)) }
+        trackpad.onClick = { clicks.append($0) }
+        let desktopPoint = CGPoint(x: 40, y: 80)
+        XCTAssertTrue(trackpad.visibleDesktopFrame.contains(desktopPoint))
+        XCTAssertFalse(trackpad.controllerFrame.contains(desktopPoint))
+        trackpad.simulateTap(at: desktopPoint)
+        XCTAssertEqual(directTaps.count, 1)
+        XCTAssertEqual(directTaps[0].point, desktopPoint)
+        XCTAssertEqual(directTaps[0].count, 1)
+        XCTAssertTrue(clicks.isEmpty)
+
+        let controllerPoint = CGPoint(x: trackpad.controllerFrame.midX,
+                                      y: trackpad.controllerFrame.midY)
+        trackpad.simulateTap(at: controllerPoint)
+        XCTAssertEqual(clicks, [1])
+        XCTAssertEqual(directTaps.count, 1)
+
+        trackpad.simulateTap(at: CGPoint(x: 20, y: 800))
+        XCTAssertEqual(clicks, [1, 1])
+        XCTAssertEqual(directTaps.count, 1)
+        XCTAssertFalse(trackpad.expanded)
+
+        pointer = CGPoint(x: 250, y: 400)
+        trackpad.configure(visibleDesktop: visible)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 40, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
 
         trackpad.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 390, height: 844))
-        XCTAssertEqual(trackpad.mode, .compact)
+        XCTAssertFalse(trackpad.portraitMargin)
+        XCTAssertFalse(trackpad.isHintVisible)
         trackpad.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 390, height: 740))
-        XCTAssertEqual(trackpad.mode, .compact)
+        XCTAssertFalse(trackpad.portraitMargin)
         let landscape = Trackpad(frame: CGRect(x: 0, y: 0, width: 844, height: 390))
-        landscape.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 844, height: 390))
-        XCTAssertEqual(landscape.mode, .compact)
         landscape.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 844, height: 300))
-        XCTAssertEqual(landscape.mode, .compact)
-        trackpad.configure(visibleDesktop: visible, docked: false)
-        XCTAssertEqual(trackpad.mode, .compact)
+        XCTAssertFalse(landscape.portraitMargin)
     }
 
     func testTapLongPressDragButtonsScrollAndTwoFingerCallbacks() {
@@ -181,11 +187,13 @@ final class TrackpadTests: XCTestCase {
         var menuCount = 0
         var pinch: [String] = []
         var pan: [String] = []
+        var summaries: [(kind: TrackpadGestureKind, steps: Int, duration: Int)] = []
         trackpad.onClick = { clicks.append($0) }
         trackpad.onButton = { buttons.append((button: $0, down: $1)) }
         trackpad.onRelativeMove = { moves.append($0) }
         trackpad.onScrollStep = { scrollSteps += $0; scrollDeltas.append($0) }
         trackpad.onScrollSummary = { scrollSummary = (ticks: $0, duration: $1) }
+        trackpad.onGestureSummary = { summaries.append((kind: $0, steps: $1, duration: $2)) }
         trackpad.onMenu = { menuCount += 1 }
         trackpad.onPinchBegan = { _ in pinch.append("begin") }
         trackpad.onPinchChanged = { _, _ in pinch.append("change") }
@@ -207,6 +215,9 @@ final class TrackpadTests: XCTestCase {
         trackpad.simulatePanChanged(CGPoint(x: 5, y: 6))
         trackpad.simulatePanEnded()
         XCTAssertEqual(pan, ["begin", "change", "end"])
+        XCTAssertEqual(summaries.map { $0.kind }, [.pinch, .pan])
+        XCTAssertEqual(summaries.map { $0.steps }, [1, 1])
+        XCTAssertTrue(summaries.allSatisfy { $0.duration >= 0 })
 
         trackpad.simulateRelative(delta: CGPoint(x: 12, y: -8), timestamp: 10.0)
         trackpad.simulateRelative(delta: CGPoint(x: 12, y: -8), timestamp: 10.1)
@@ -227,6 +238,7 @@ final class TrackpadTests: XCTestCase {
         XCTAssertFalse(trackpad.heldButtons.contains(0))
         XCTAssertEqual(buttons.last?.button, 0)
         XCTAssertEqual(buttons.last?.down, false)
+        XCTAssertEqual(summaries.last?.kind, .longPressDrag)
 
         trackpad.beginLongPress(at: CGPoint(x: 100, y: 300))
         trackpad.cancel(fold: false)
@@ -268,7 +280,7 @@ final class TrackpadTests: XCTestCase {
         trackpad.onButton = { button, down in if !down { released.append(button) } }
         trackpad.onScrollSummary = { ticks, _ in summaryTicks = ticks }
         trackpad.idleFoldDelay = 0.05
-        trackpad.toggleCompact()
+        trackpad.toggleExpanded()
         trackpad.pressButton(0)
         trackpad.pressButton(2)
         trackpad.beginScroll(at: 20)
@@ -279,7 +291,7 @@ final class TrackpadTests: XCTestCase {
         XCTAssertEqual(Set(released), Set([0, 2]))
         XCTAssertFalse(trackpad.isScrollActive)
         XCTAssertGreaterThan(summaryTicks, 0)
-        XCTAssertFalse(trackpad.compactExpanded)
+        XCTAssertFalse(trackpad.expanded)
         try await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertEqual(released.count, 2)
         XCTAssertFalse(trackpad.isInteracting)
@@ -287,7 +299,7 @@ final class TrackpadTests: XCTestCase {
 
     func testLoupeUsesRealSnapshotClampsInsideDesktopDropsStaleAndHidesOnCancel() async throws {
         let trackpad = makeTrackpad()
-        trackpad.configure(visibleDesktop: CGRect(x: 20, y: 100, width: 350, height: 240), docked: false)
+        trackpad.configure(visibleDesktop: CGRect(x: 20, y: 100, width: 350, height: 240))
         var pointer = CGPoint(x: 24, y: 104)
         var callbacks: [(point: CGPoint, completion: (UIImage?) -> Void)] = []
         trackpad.pointerLocation = { pointer }
@@ -333,24 +345,56 @@ final class TrackpadTests: XCTestCase {
     func testIdleFoldWaitsForHeldInteractionThenFolds() async throws {
         let trackpad = makeTrackpad()
         trackpad.idleFoldDelay = 0.06
-        trackpad.toggleCompact()
-        XCTAssertTrue(trackpad.compactExpanded)
+        trackpad.toggleExpanded()
+        XCTAssertTrue(trackpad.expanded)
         trackpad.pressButton(0)
         try await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertTrue(trackpad.compactExpanded)
+        XCTAssertTrue(trackpad.expanded)
         XCTAssertTrue(trackpad.heldButtons.contains(0))
         trackpad.releaseButton(0)
         try await Task.sleep(nanoseconds: 240_000_000)
-        XCTAssertFalse(trackpad.compactExpanded)
+        XCTAssertFalse(trackpad.expanded)
     }
 
-    func testHandleAvoidsReservedControlFrames() {
+    func testControllerAvoidsReservedControlFramesAndClampsEdges() throws {
         let trackpad = Trackpad(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-        let avoid = CGRect(x: 346, y: 320, width: 44, height: 220)
-        trackpad.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 390, height: 844), docked: false)
+        var pointer = CGPoint(x: 320, y: 400)
+        trackpad.pointerLocation = { pointer }
+        trackpad.configure(visibleDesktop: trackpad.bounds)
+        let avoid = CGRect(x: 340, y: 320, width: 44, height: 220)
         trackpad.avoidFrames = [avoid]
-        XCTAssertFalse(trackpad.handleFrame.intersects(avoid.insetBy(dx: -2, dy: -2)))
-        XCTAssertTrue(trackpad.bounds.contains(trackpad.handleFrame))
-        XCTAssertGreaterThanOrEqual(trackpad.handleFrame.width, 44)
+        XCTAssertFalse(trackpad.controllerFrame.insetBy(dx: -1, dy: -1).intersects(avoid))
+        XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
+        XCTAssertFalse(trackpad.controllerFrame.contains(pointer))
+
+        trackpad.toggleExpanded()
+        XCTAssertTrue(trackpad.expanded)
+        XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
+        XCTAssertFalse(trackpad.controllerFrame.insetBy(dx: -1, dy: -1).intersects(avoid))
+
+        let margin: CGFloat = 8
+        pointer = CGPoint(x: 390, y: 844)
+        trackpad.configure(visibleDesktop: trackpad.bounds)
+        XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.minX, margin - 0.5)
+        XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.minY, margin - 0.5)
+        XCTAssertLessThanOrEqual(trackpad.controllerFrame.maxX, trackpad.bounds.width - margin + 0.5)
+        XCTAssertLessThanOrEqual(trackpad.controllerFrame.maxY, trackpad.bounds.height - margin + 0.5)
+        XCTAssertFalse(trackpad.controllerFrame.contains(pointer))
+
+        pointer = CGPoint(x: 0, y: 0)
+        trackpad.configure(visibleDesktop: trackpad.bounds)
+        XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.minX, margin - 0.5)
+        XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.minY, margin - 0.5)
+        XCTAssertLessThanOrEqual(trackpad.controllerFrame.maxX, trackpad.bounds.width - margin + 0.5)
+        XCTAssertLessThanOrEqual(trackpad.controllerFrame.maxY, trackpad.bounds.height - margin + 0.5)
+        XCTAssertFalse(trackpad.controllerFrame.contains(pointer))
+
+        pointer = CGPoint(x: 100, y: 760)
+        trackpad.configure(visibleDesktop: trackpad.bounds)
+        let cursorBox = CGRect(x: pointer.x - 2, y: pointer.y - 2, width: 16, height: 16)
+        XCTAssertFalse(trackpad.controllerFrame.intersects(cursorBox))
+        XCTAssertLessThanOrEqual(trackpad.controllerFrame.maxY, pointer.y)
+        XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.minY, margin - 0.5)
+        XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
     }
 }

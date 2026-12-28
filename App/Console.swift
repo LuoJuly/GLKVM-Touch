@@ -86,10 +86,20 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     private var activeObserver: NSObjectProtocol?
     let practice: Bool
     let local: URL?
-    let relay: URL?
+    private(set) var relay: URL?
     let deviceIdentity: DeviceCredentialIdentity?
     private let expectedOrigin: String?
     private let desktopOverride: Bool
+    private let now: () -> Date
+    private var relayIssuedAt: Date
+    private var relayTicketUsed = false
+    private var nativePreparationGeneration = 0
+    private var relayRefreshRequestGeneration = 0
+    private var relaySwitchInProgress = false
+    private var closed = false
+    private static let relayTicketLifetime: TimeInterval = 20
+    var relayRefresh: ((URL, @escaping (Result<URL, CloudRelayRefreshError>) -> Void) -> Void)?
+    var relayRefreshCancel: (() -> Void)?
     private var prefersFullWebPage = false
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
@@ -162,18 +172,22 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     }
     private var nativeActiveTransport: NativeActiveTransport?
     private(set) var loading = false
+    private(set) var webHIDRouteStatus: WebHIDRouteStatus?
     private var nativeFailed: Bool {
         if case .failed = nativeState { return true }
         return false
     }
 
     init(practice: Bool, local: URL? = nil, relay: URL? = nil,
-         deviceIdentity: DeviceCredentialIdentity? = nil, desktopOverride: Bool = false) {
+         deviceIdentity: DeviceCredentialIdentity? = nil, desktopOverride: Bool = false,
+         now: @escaping () -> Date = Date.init) {
         self.practice = practice
         self.local = local
         self.relay = relay
         self.deviceIdentity = deviceIdentity
         self.desktopOverride = desktopOverride
+        self.now = now
+        self.relayIssuedAt = now()
         self.expectedOrigin = practice ? nil : AdminPasswordFill.originString(local ?? relay)
         super.init()
         container.backgroundColor = .black
@@ -247,6 +261,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         return .cloudPortal
     }
     func open() {
+        closed = false
         Diagnostics.shared.record(.consoleOpen(kind: consoleKind))
         if !practice, let relay, !Cloud.allowed(relay) {
             Diagnostics.shared.record(.consoleNavigationFailure(.invalidRelay))
@@ -275,6 +290,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     }
     private func openWebPage() {
         Diagnostics.shared.record(.consoleTransport(.webKit))
+        webHIDRouteStatus = nil
+        if local == nil, relay != nil { relayTicketUsed = true }
         guard let url = Bundle.main.url(forResource: "bridge", withExtension: "js"),
               let source = try? String(contentsOf: url, encoding: .utf8) else { failed("缺少触控控制组件"); return }
         let config = WKWebViewConfiguration()
@@ -477,8 +494,84 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             }
         }
     }
-    func switchToWebKit(fullPage: Bool) {
-        guard isNativeTransport else { return }
+    private func relayRefreshMessage(_ error: CloudRelayRefreshError) -> String {
+        switch error {
+        case .originChanged:
+            return "设备中继地址已变更，请返回设备列表重新打开该设备。"
+        case .expired:
+            return "国内云登录已过期，请返回设备列表重新登录。"
+        case .cancelled:
+            return "设备中继访问刷新已取消。"
+        case .unavailable:
+            return "无法刷新设备中继访问，请返回设备列表重新打开或使用网页版。"
+        case .failed:
+            return "刷新设备中继访问失败，请返回设备列表重试或使用网页版。"
+        }
+    }
+
+    private func relayTicketNeedsRefresh() -> Bool {
+        guard local == nil, relay != nil, relayRefresh != nil else { return false }
+        return relayTicketUsed || now().timeIntervalSince(relayIssuedAt) >= Self.relayTicketLifetime
+    }
+
+    private func applyFreshRelay(_ url: URL) -> Bool {
+        guard let current = relay, let oldHost = current.host?.lowercased(), !oldHost.isEmpty,
+              url.scheme?.lowercased() == "https", url.host?.lowercased() == oldHost,
+              (url.port ?? 443) == (current.port ?? 443),
+              url.user == nil, url.password == nil, Cloud.allowed(url) else { return false }
+        relay = url
+        relayIssuedAt = now()
+        relayTicketUsed = false
+        return true
+    }
+
+    func refreshRelayAccessIfNeeded(force: Bool = false,
+                                    completion: @escaping (Result<URL, CloudRelayRefreshError>) -> Void) {
+        guard !closed, local == nil, let current = relay else {
+            completion(.failure(.cancelled))
+            return
+        }
+        guard let refresh = relayRefresh else {
+            completion(.success(current))
+            return
+        }
+        if !force, !relayTicketNeedsRefresh() {
+            completion(.success(current))
+            return
+        }
+        relayRefreshRequestGeneration += 1
+        let requestGen = relayRefreshRequestGeneration
+        relayRefreshCancel?()
+        refresh(current) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                guard !self.closed, self.local == nil,
+                      self.relayRefreshRequestGeneration == requestGen else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                switch result {
+                case .success(let fresh):
+                    guard self.applyFreshRelay(fresh) else {
+                        Diagnostics.shared.record(.nativeRelayRefresh(success: false))
+                        completion(.failure(.originChanged))
+                        return
+                    }
+                    Diagnostics.shared.record(.nativeRelayRefresh(success: true))
+                    completion(.success(fresh))
+                case .failure(let error):
+                    Diagnostics.shared.record(.nativeRelayRefresh(success: false))
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func finishSwitchToWebKit(fullPage: Bool) {
+        relaySwitchInProgress = false
         let wasReady = nativeReady
         closeNativeSession()
         if wasReady {
@@ -501,6 +594,45 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         openWebPage()
         stateChanged()
     }
+
+    func switchToWebKit(fullPage: Bool) {
+        guard isNativeTransport, !relaySwitchInProgress else { return }
+        nativePreparationGeneration += 1
+        let prep = nativePreparationGeneration
+        relayRefreshRequestGeneration += 1
+        relayRefreshCancel?()
+        closeNativeSession()
+        if relayTicketNeedsRefresh() {
+            relaySwitchInProgress = true
+            nativeState = .connecting
+            loading = true
+            nativeStatus.frame = container.bounds
+            nativeStatus.apply(.connecting("更新中继访问"))
+            nativeStatus.isHidden = false
+            stateChanged()
+            refreshRelayAccessIfNeeded(force: true) { [weak self] result in
+                guard let self else { return }
+                guard !self.closed, self.isNativeTransport,
+                      self.nativePreparationGeneration == prep else { return }
+                switch result {
+                case .success:
+                    self.finishSwitchToWebKit(fullPage: fullPage)
+                case .failure(let error):
+                    self.relaySwitchInProgress = false
+                    self.nativeState = .failed(.relayUnavailable)
+                    self.loading = true
+                    self.nativeStatus.frame = self.container.bounds
+                    self.nativeStatus.apply(.failed(self.relayRefreshMessage(error),
+                        transport: self.nativeActiveTransport?.consoleLabel ?? "原生视频"))
+                    self.nativeStatus.isHidden = false
+                    self.stateChanged()
+                    self.failed(self.relayRefreshMessage(error))
+                }
+            }
+            return
+        }
+        finishSwitchToWebKit(fullPage: fullPage)
+    }
     private func closeNativeSession() {
         nativeSession?.close()
         nativeSession = nil
@@ -516,11 +648,58 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         nativeBounds = bounds
     }
     private func startNative(password: String, completion: @escaping (String?) -> Void) {
+        if closed {
+            completion(NativeSessionError.cancelled.userMessage)
+            return
+        }
+        nativePreparationGeneration += 1
+        let prep = nativePreparationGeneration
+        if relayTicketNeedsRefresh() {
+            nativeState = .connecting
+            loading = true
+            nativeStatus.frame = container.bounds
+            nativeStatus.apply(.connecting("更新中继访问"))
+            nativeStatus.isHidden = false
+            stateChanged()
+            refreshRelayAccessIfNeeded(force: true) { [weak self] result in
+                guard let self else { return }
+                guard self.nativePreparationGeneration == prep else {
+                    completion(NativeSessionError.cancelled.userMessage)
+                    return
+                }
+                guard !self.closed, self.isNativeTransport else {
+                    completion(NativeSessionError.cancelled.userMessage)
+                    return
+                }
+                switch result {
+                case .success:
+                    self.beginNative(password: password, completion: completion, prep: prep)
+                case .failure(let error):
+                    self.nativeState = .waitingLogin
+                    self.loading = true
+                    self.nativeStatus.frame = self.container.bounds
+                    self.nativeStatus.apply(.waitingLogin)
+                    self.nativeStatus.isHidden = false
+                    self.stateChanged()
+                    completion(self.relayRefreshMessage(error))
+                }
+            }
+            return
+        }
+        beginNative(password: password, completion: completion, prep: prep)
+    }
+
+    private func beginNative(password: String, completion: @escaping (String?) -> Void, prep: Int) {
+        guard !closed, isNativeTransport, nativePreparationGeneration == prep else {
+            completion(NativeSessionError.cancelled.userMessage)
+            return
+        }
         guard let endpoint = NativeEndpoint.make(local: local, relay: relay) else {
             Diagnostics.shared.record(.nativeSessionFailure(.origin))
             completion(NativeSessionError.invalidOrigin.userMessage)
             return
         }
+        if local == nil, relay != nil { relayTicketUsed = true }
         closeNativeSession()
         nativeTransport = true
         forceWebKit = false
@@ -721,6 +900,11 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         stateChanged()
     }
     func close() {
+        closed = true
+        relaySwitchInProgress = false
+        nativePreparationGeneration += 1
+        relayRefreshRequestGeneration += 1
+        relayRefreshCancel?()
         Diagnostics.shared.record(.consoleClosed)
         flushGeometryLog()
         flushRefitLog()
@@ -751,6 +935,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         guard trustedOrigin(origin, web: web, mainFrame: message.frameInfo.isMainFrame) else { return }
         if let status = body["hidStatus"] as? String {
             if web === page, let route = WebHIDRouteStatus(rawValue: status) {
+                webHIDRouteStatus = route
                 Diagnostics.shared.record(.webHIDRoute(route))
             }
             return
@@ -1441,6 +1626,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard webView === page else { return }
+        webHIDRouteStatus = nil
         Diagnostics.shared.record(.consoleNavigationStart(kind: consoleKind))
         send(Command(op: "hide"))
         if !isNativeTransport, !prefersFullWebPage { prepareWebCoverForNavigation() }

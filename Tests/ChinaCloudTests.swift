@@ -543,4 +543,174 @@ final class ChinaCloudTests: XCTestCase {
         XCTAssertTrue(credentials.devices.isEmpty)
         XCTAssertGreaterThanOrEqual(credentials.clearAllCount, 1)
     }
+
+    func testConsoleRelayTicketRefreshStaleForceOriginChangeAndCancellation() async throws {
+        let old = try XCTUnwrap(URL(string: "https://desk.glkvm.cn/remote?token=t1&device=AA"))
+        let fresh = try XCTUnwrap(URL(string: "https://desk.glkvm.cn/access/device/?token=t2"))
+        let fresh2 = try XCTUnwrap(URL(string: "https://desk.glkvm.cn/access/device/?token=t3"))
+        let fresh3 = try XCTUnwrap(URL(string: "https://desk.glkvm.cn/access/device/?token=t4"))
+        let changed = try XCTUnwrap(URL(string: "https://other.glkvm.cn/remote?token=t5"))
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+        let site = Console(practice: false, relay: old,
+                           deviceIdentity: DeviceCredentialIdentity.cloud(account: "demo@example.test",
+                                                                         deviceID: "AA:BB"),
+                           now: { clock })
+        var closed = false
+        defer { if !closed { site.close() } }
+        var calls: [URL] = []
+        var cancelCount = 0
+        var pending: ((Result<URL, CloudRelayRefreshError>) -> Void)?
+        site.relayRefresh = { url, completion in
+            calls.append(url)
+            pending = completion
+        }
+        site.relayRefreshCancel = { cancelCount += 1 }
+        var outcome: Result<URL, CloudRelayRefreshError>?
+        site.refreshRelayAccessIfNeeded { outcome = $0 }
+        guard let currentOutcome = outcome, case .success(let initial) = currentOutcome else {
+            XCTFail("expected fresh ticket to be reused")
+            return
+        }
+        XCTAssertEqual(initial, old)
+        XCTAssertTrue(calls.isEmpty)
+
+        clock.addTimeInterval(21)
+        outcome = nil
+        site.refreshRelayAccessIfNeeded { outcome = $0 }
+        XCTAssertEqual(calls, [old])
+        XCTAssertGreaterThanOrEqual(cancelCount, 1)
+        pending?(.success(fresh))
+        let firstRefresh = await wait {
+            if let outcome, case .success(let value) = outcome { return value == fresh }
+            return false
+        }
+        XCTAssertTrue(firstRefresh)
+        XCTAssertEqual(site.relay, fresh)
+
+        outcome = nil
+        site.refreshRelayAccessIfNeeded { outcome = $0 }
+        XCTAssertEqual(calls.count, 1)
+        guard let reusedOutcome = outcome, case .success(let reused) = reusedOutcome else {
+            XCTFail("expected refreshed ticket reuse")
+            return
+        }
+        XCTAssertEqual(reused, fresh)
+
+        outcome = nil
+        site.refreshRelayAccessIfNeeded(force: true) { outcome = $0 }
+        XCTAssertEqual(calls.count, 2)
+        pending?(.success(fresh2))
+        let forced = await wait {
+            if let outcome, case .success(let value) = outcome { return value == fresh2 }
+            return false
+        }
+        XCTAssertTrue(forced)
+        XCTAssertEqual(site.relay, fresh2)
+
+        outcome = nil
+        site.refreshRelayAccessIfNeeded(force: true) { outcome = $0 }
+        XCTAssertEqual(calls.count, 3)
+        pending?(.success(changed))
+        let originRejected = await wait {
+            if let outcome, case .failure(let error) = outcome { return error == .originChanged }
+            return false
+        }
+        XCTAssertTrue(originRejected)
+        XCTAssertEqual(site.relay, fresh2)
+
+        outcome = nil
+        site.refreshRelayAccessIfNeeded(force: true) { outcome = $0 }
+        XCTAssertEqual(calls.count, 4)
+        let pendingAtClose = pending
+        site.close()
+        closed = true
+        pendingAtClose?(.success(fresh3))
+        let cancelled = await wait {
+            if let outcome, case .failure(let error) = outcome { return error == .cancelled }
+            return false
+        }
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(site.relay, fresh2)
+    }
+
+    func testCloudHomeRelayRefreshSameOriginOriginChangeLogoutAndCancellation() async throws {
+        let root = try desktop()
+        root.stop()
+        let previousRelay = root.home.relay
+        let store = FakeStore()
+        store.saved = CloudSession(account: "demo@example.test", token: "session-token")
+        let transport = FakeTransport()
+        let rows: [[String: Any]] = [[
+            "deviceName": "办公室", "displayStatus": "001", "deviceIp": "192.0.2.10",
+            "model": "GL-RM10", "mac": "AA:BB:CC:DD:EE:01", "version": "1.8.2"
+        ]]
+        transport.enqueue(200, try json(["code": 0, "info": rows]))
+        transport.enqueue(200, try json(["code": 0, "info": ["url": relay]]))
+        let opened = Box<URL>()
+        root.home.relay = { opened.value = $0 }
+        defer {
+            root.home.relay = previousRelay
+            root.stop()
+            root.home.configure(store: FakeStore(), client: makeClient(FakeTransport()),
+                                credentials: FakeCredentialStore())
+            root.view.layoutIfNeeded()
+        }
+        root.home.configure(store: store, client: makeClient(transport), credentials: FakeCredentialStore())
+        root.view.layoutIfNeeded()
+        let loaded = await wait { self.find(UIButton.self, id: "device_AA:BB:CC:DD:EE:01", in: root.home) != nil }
+        XCTAssertTrue(loaded)
+        let device = try XCTUnwrap(find(UIButton.self, id: "device_AA:BB:CC:DD:EE:01", in: root.home))
+        device.sendActions(for: .touchUpInside)
+        let didOpen = await wait { opened.value != nil }
+        XCTAssertTrue(didOpen)
+        let expectedOrigin = try XCTUnwrap(opened.value)
+        let freshURL = "https://desk.glkvm.cn/access/device/?token=fresh-ticket"
+        transport.enqueue(200, try json(["code": 0, "info": ["url": freshURL]]))
+        let refreshed = Box<Result<URL, CloudRelayRefreshError>>()
+        root.home.cloudHome.refreshRelayAccess(expectedOrigin: expectedOrigin) { refreshed.value = $0 }
+        let refreshDone = await wait {
+            if let result = refreshed.value, case .success(let url) = result { return url.absoluteString == freshURL }
+            return false
+        }
+        XCTAssertTrue(refreshDone)
+        let accessRequests = transport.requests.filter { $0.url?.path == "/sdwan/web-kvm/device/access" }
+        XCTAssertEqual(accessRequests.last?.value(forHTTPHeaderField: "token"), "session-token")
+        let query = URLComponents(url: try XCTUnwrap(accessRequests.last?.url), resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(query?.first(where: { $0.name == "mac" })?.value, "AA:BB:CC:DD:EE:01")
+
+        transport.enqueue(200, try json(["code": 0, "info": ["url": "https://other.glkvm.cn/remote?token=bad"]]))
+        let changed = Box<Result<URL, CloudRelayRefreshError>>()
+        root.home.cloudHome.refreshRelayAccess(expectedOrigin: expectedOrigin) { changed.value = $0 }
+        let changedDone = await wait {
+            if let result = changed.value, case .failure(let error) = result { return error == .originChanged }
+            return false
+        }
+        XCTAssertTrue(changedDone)
+
+        transport.delay = 300_000_000
+        transport.enqueue(200, try json(["code": 0, "info": ["url": freshURL]]))
+        let cancelled = Box<Result<URL, CloudRelayRefreshError>>()
+        root.home.cloudHome.refreshRelayAccess(expectedOrigin: expectedOrigin) { cancelled.value = $0 }
+        root.home.cloudHome.cancelRelayRefresh()
+        let cancelledDone = await wait {
+            if let result = cancelled.value, case .failure(let error) = result { return error == .cancelled }
+            return false
+        }
+        XCTAssertTrue(cancelledDone)
+        transport.delay = 0
+
+        let logout = try XCTUnwrap(find(UIButton.self, id: "cloudLogout", in: root.home))
+        logout.sendActions(for: .primaryActionTriggered)
+        let loggedOut = await wait { store.saved == nil && self.find(UIButton.self, id: "cloudPrimary", in: root.home) != nil }
+        XCTAssertTrue(loggedOut)
+        let before = transport.requests.count
+        let afterLogout = Box<Result<URL, CloudRelayRefreshError>>()
+        root.home.cloudHome.refreshRelayAccess(expectedOrigin: expectedOrigin) { afterLogout.value = $0 }
+        guard let result = afterLogout.value, case .failure(let error) = result else {
+            XCTFail("expected logout to clear held device")
+            return
+        }
+        XCTAssertEqual(error, .unavailable)
+        XCTAssertEqual(transport.requests.count, before)
+    }
 }

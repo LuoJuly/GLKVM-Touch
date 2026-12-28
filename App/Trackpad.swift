@@ -68,6 +68,13 @@ enum TrackpadScroll {
     }
 }
 
+private func stationaryReference(for view: UIView) -> UIView {
+    if let window = view.window { return window }
+    var root: UIView = view
+    while let parent = root.superview { root = parent }
+    return root
+}
+
 final class TrackpadControlButton: UIControl {
     var onDown: ((CGPoint) -> Void)?
     var onMove: ((CGPoint, CGPoint, TimeInterval) -> Void)?
@@ -76,6 +83,7 @@ final class TrackpadControlButton: UIControl {
     private var trackingTouch = false
     private var lastPoint: CGPoint = .zero
     private var lastTime: TimeInterval = 0
+    private var previousHighlight = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -84,7 +92,7 @@ final class TrackpadControlButton: UIControl {
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.6
         layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        backgroundColor = UIColor(white: 0.26, alpha: 0.72)
+        backgroundColor = UIColor(white: 0.24, alpha: 0.62)
         caption.textColor = .white
         caption.font = .systemFont(ofSize: 16, weight: .bold)
         caption.textAlignment = .center
@@ -112,13 +120,26 @@ final class TrackpadControlButton: UIControl {
     }
 
     override var isHighlighted: Bool {
-        didSet { alpha = isHighlighted ? 0.62 : 1 }
+        didSet {
+            guard isHighlighted != previousHighlight else { return }
+            previousHighlight = isHighlighted
+            alpha = isHighlighted ? 0.72 : 1
+            backgroundColor = isHighlighted
+                ? mint.withAlphaComponent(0.30)
+                : UIColor(white: 0.24, alpha: 0.62)
+            layer.borderColor = (isHighlighted ? mint.withAlphaComponent(0.55)
+                                               : UIColor.white.withAlphaComponent(0.18)).cgColor
+        }
+    }
+
+    private func stationary(_ touch: UITouch) -> CGPoint {
+        touch.location(in: stationaryReference(for: self))
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         trackingTouch = true
-        lastPoint = touch.location(in: self)
+        lastPoint = stationary(touch)
         lastTime = touch.timestamp
         isHighlighted = true
         onDown?(lastPoint)
@@ -126,24 +147,17 @@ final class TrackpadControlButton: UIControl {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard trackingTouch, let touch = touches.first else { return }
-        let point = touch.location(in: self)
+        let point = stationary(touch)
         let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
         lastPoint = point
         lastTime = touch.timestamp
         onMove?(delta, point, touch.timestamp)
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        finishTracking()
-    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finishTracking() }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finishTracking() }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        finishTracking()
-    }
-
-    func cancel() {
-        finishTracking()
-    }
+    func cancel() { finishTracking() }
 
     private func finishTracking() {
         guard trackingTouch else { return }
@@ -153,52 +167,127 @@ final class TrackpadControlButton: UIControl {
     }
 }
 
-final class TrackpadScrollRail: UIControl {
-    var onBegin: ((CGFloat) -> Void)?
-    var onMove: ((CGFloat) -> Void)?
-    var onEnd: (() -> Void)?
-    private let glyph = UILabel()
-    private var trackingTouch = false
+final class ThumbMovePad: UIControl {
+    var onDragBegan: (() -> Void)?
+    var onDrag: ((CGPoint, TimeInterval) -> Void)?
+    var onDragEnded: (() -> Void)?
+    var onTap: ((Int) -> Void)?
+    var onLongPressBegan: (() -> Void)?
+    var onLongPressMoved: ((CGPoint, TimeInterval) -> Void)?
+    var onLongPressEnded: (() -> Void)?
+
+    private(set) var isTrackingTouch = false
+    private var lastPoint = CGPoint.zero
+    private var moved = false
+    private var longPressed = false
+    private var longPressWork: DispatchWorkItem?
+    private let dragThreshold: CGFloat = 3
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = .clear
         isMultipleTouchEnabled = false
-        layer.cornerRadius = 15
+        layer.cornerRadius = 20
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
-        backgroundColor = UIColor(white: 0.20, alpha: 0.64)
-        glyph.text = "↕"
-        glyph.textColor = mint
-        glyph.font = .systemFont(ofSize: 20, weight: .bold)
-        glyph.textAlignment = .center
-        glyph.isUserInteractionEnabled = false
-        addSubview(glyph)
         isAccessibilityElement = true
-        accessibilityTraits = [.adjustable]
-        accessibilityLabel = "滚动"
+        accessibilityIdentifier = "trackpadMovePad"
+        accessibilityLabel = "移动和点击"
+        accessibilityTraits = [.button]
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        glyph.frame = bounds.insetBy(dx: 2, dy: 4)
+    private func stationary(_ touch: UITouch) -> CGPoint {
+        touch.location(in: stationaryReference(for: self))
+    }
+
+    override func draw(_ rect: CGRect) {
+        super.draw(rect)
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        let active = isHighlighted || longPressed
+        context.saveGState()
+        let bg = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                              cornerRadius: min(20, min(bounds.width, bounds.height) / 2))
+        (active ? mint.withAlphaComponent(0.18) : UIColor(white: 0.16, alpha: 0.72)).setFill()
+        bg.fill()
+        mint.withAlphaComponent(active ? 0.60 : 0.38).setStroke()
+        bg.lineWidth = 0.8
+        bg.stroke()
+        let dotColor = mint.withAlphaComponent(active ? 0.95 : 0.72)
+        dotColor.setFill()
+        let spacing: CGFloat = 9
+        let dot: CGFloat = 3.2
+        var y = bounds.midY - spacing
+        while y <= bounds.midY + spacing + 0.1 {
+            var x = bounds.midX - spacing
+            while x <= bounds.midX + spacing + 0.1 {
+                context.fillEllipse(in: CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot))
+                x += spacing
+            }
+            y += spacing
+        }
+        context.restoreGState()
+    }
+
+    override var isHighlighted: Bool {
+        didSet { setNeedsDisplay() }
+    }
+
+    private func cancelLongPress() {
+        longPressWork?.cancel()
+        longPressWork = nil
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first, !trackingTouch else { return }
-        trackingTouch = true
-        alpha = 0.78
-        onBegin?(touch.location(in: self).y)
+        guard let touch = touches.first else { return }
+        isTrackingTouch = true
+        lastPoint = stationary(touch)
+        moved = false
+        longPressed = false
+        isHighlighted = true
+        onDragBegan?()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isTrackingTouch, !self.moved, !self.longPressed else { return }
+            self.longPressed = true
+            self.onLongPressBegan?()
+            self.setNeedsDisplay()
+        }
+        longPressWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard trackingTouch, let touch = touches.first else { return }
-        onMove?(touch.location(in: self).y)
+        guard isTrackingTouch, let touch = touches.first else { return }
+        let point = stationary(touch)
+        let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
+        if !moved {
+            guard hypot(delta.x, delta.y) >= dragThreshold else { return }
+            moved = true
+            lastPoint = point
+            if longPressed {
+                onLongPressMoved?(delta, touch.timestamp)
+            } else {
+                cancelLongPress()
+                onDrag?(delta, touch.timestamp)
+            }
+            setNeedsDisplay()
+            return
+        }
+        guard delta != .zero else { return }
+        lastPoint = point
+        if longPressed {
+            onLongPressMoved?(delta, touch.timestamp)
+        } else {
+            onDrag?(delta, touch.timestamp)
+        }
+        setNeedsDisplay()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard isTrackingTouch else { return }
+        if !longPressed && !moved {
+            onTap?(1)
+        }
         finishTracking()
     }
 
@@ -211,87 +300,102 @@ final class TrackpadScrollRail: UIControl {
     }
 
     private func finishTracking() {
-        guard trackingTouch else { return }
-        trackingTouch = false
-        alpha = 1
-        onEnd?()
+        guard isTrackingTouch else { return }
+        isTrackingTouch = false
+        cancelLongPress()
+        isHighlighted = false
+        if longPressed {
+            longPressed = false
+            onLongPressEnded?()
+        }
+        onDragEnded?()
+        setNeedsDisplay()
     }
 }
 
-final class TrackpadDottedView: UIView {
+final class ThumbScrollPad: UIControl {
+    var onBegin: ((CGFloat) -> Void)?
+    var onMove: ((CGFloat) -> Void)?
+    var onEnd: (() -> Void)?
+    private let icon = UIImageView()
+    private var trackingTouch = false
+    private var previousHighlight = false
+
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(red: 0.105, green: 0.115, blue: 0.135, alpha: 0.985)
-        layer.cornerRadius = 22
+        isMultipleTouchEnabled = false
+        layer.cornerRadius = 15
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.7
-        layer.borderColor = UIColor.white.withAlphaComponent(0.11).cgColor
-        isUserInteractionEnabled = false
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func draw(_ rect: CGRect) {
-        super.draw(rect)
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        context.saveGState()
-        UIColor.white.withAlphaComponent(0.055).setFill()
-        let spacing: CGFloat = 14
-        var y: CGFloat = 12
-        while y < bounds.height - 8 {
-            var x: CGFloat = 12
-            while x < bounds.width - 8 {
-                context.fillEllipse(in: CGRect(x: x, y: y, width: 1.7, height: 1.7))
-                x += spacing
-            }
-            y += spacing
-        }
-        context.restoreGState()
-    }
-}
-
-final class TrackpadStripView: UIVisualEffectView {
-    var leftHanded = false { didSet { setNeedsLayout() } }
-    private let shapeMask = CAShapeLayer()
-
-    override init(effect: UIVisualEffect?) {
-        super.init(effect: effect)
-        backgroundColor = .clear
-        contentView.backgroundColor = UIColor(white: 0.06, alpha: 0.34)
-        layer.mask = shapeMask
-        shapeMask.fillColor = UIColor.black.cgColor
-        shapeMask.contentsScale = UIScreen.main.scale
-    }
-
-    convenience init() {
-        self.init(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+        layer.borderWidth = 0.6
+        layer.borderColor = mint.withAlphaComponent(0.40).cgColor
+        backgroundColor = mint.withAlphaComponent(0.12)
+        icon.image = UIImage(systemName: "arrow.up.arrow.down",
+                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        icon.tintColor = mint
+        icon.contentMode = .center
+        icon.isUserInteractionEnabled = false
+        addSubview(icon)
+        isAccessibilityElement = true
+        accessibilityIdentifier = "trackpadScrollPad"
+        accessibilityLabel = "滚动"
+        accessibilityTraits = [.adjustable]
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        shapeMask.frame = bounds
-        let w = bounds.width
-        let h = bounds.height
-        guard w > 0, h > 0 else { shapeMask.path = nil; return }
-        let path = UIBezierPath()
-        let shoulder: CGFloat = min(20, w * 0.18)
-        if leftHanded {
-            path.move(to: CGPoint(x: w, y: h))
-            path.addLine(to: CGPoint(x: w, y: 12))
-            path.addQuadCurve(to: CGPoint(x: w - shoulder, y: 8), controlPoint: CGPoint(x: w, y: 8))
-            path.addQuadCurve(to: CGPoint(x: 0, y: 0), controlPoint: CGPoint(x: w * 0.55, y: 0))
-            path.addLine(to: CGPoint(x: 0, y: h))
-        } else {
-            path.move(to: CGPoint(x: 0, y: h))
-            path.addLine(to: CGPoint(x: 0, y: 12))
-            path.addQuadCurve(to: CGPoint(x: shoulder, y: 8), controlPoint: CGPoint(x: 0, y: 8))
-            path.addQuadCurve(to: CGPoint(x: w, y: 0), controlPoint: CGPoint(x: w * 0.45, y: 0))
-            path.addLine(to: CGPoint(x: w, y: h))
+        icon.frame = bounds
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != previousHighlight else { return }
+            previousHighlight = isHighlighted
+            alpha = isHighlighted ? 0.78 : 1
+            backgroundColor = mint.withAlphaComponent(isHighlighted ? 0.28 : 0.12)
+            layer.borderColor = mint.withAlphaComponent(isHighlighted ? 0.78 : 0.40).cgColor
         }
-        path.close()
-        shapeMask.path = path.cgPath
+    }
+
+    private func stationaryY(_ touch: UITouch) -> CGFloat {
+        touch.location(in: stationaryReference(for: self)).y
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        trackingTouch = true
+        isHighlighted = true
+        onBegin?(stationaryY(touch))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard trackingTouch, let touch = touches.first else { return }
+        onMove?(stationaryY(touch))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish() }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish() }
+
+    func cancel() { finish() }
+
+    private func finish() {
+        guard trackingTouch else { return }
+        trackingTouch = false
+        isHighlighted = false
+        onEnd?()
+    }
+}
+
+private final class TrackpadSurfaceView: UIView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
     }
 }
 
@@ -341,10 +445,6 @@ final class TrackpadLoupeView: UIView {
         layer.masksToBounds = true
         layer.borderWidth = 2
         layer.borderColor = UIColor.white.withAlphaComponent(0.82).cgColor
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.35
-        layer.shadowRadius = 8
-        layer.shadowOffset = CGSize(width: 0, height: 3)
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         addSubview(imageView)
@@ -378,13 +478,13 @@ final class TrackpadLoupeView: UIView {
 }
 
 final class Trackpad: UIView, UIGestureRecognizerDelegate {
-    enum Mode: Equatable { case compact, docked }
-
     var onRelativeMove: ((CGPoint) -> Void)?
     var onButton: ((Int, Bool) -> Void)?
     var onClick: ((Int) -> Void)?
     var onScrollStep: ((Int) -> Void)?
     var onScrollSummary: ((Int, Int) -> Void)?
+    var onGestureSummary: ((TrackpadGestureKind, Int, Int) -> Void)?
+    var onDirectTap: ((CGPoint, Int) -> Void)?
     var onMenu: (() -> Void)?
     var onPinchBegan: ((CGPoint) -> Void)?
     var onPinchChanged: ((CGFloat, CGPoint) -> Void)?
@@ -397,17 +497,22 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     var sensitivity: CGFloat = 1
     var scrollSpeed: CGFloat = 1
-    var leftHanded = false { didSet { layoutContents() } }
+    var leftHanded = false { didSet { layoutController() } }
     var loupeEnabled = false { didSet { if !loupeEnabled { hideLoupe() } } }
     var idleFoldDelay: TimeInterval = 4
-    var avoidFrames: [CGRect] = [] { didSet { layoutContents() } }
+    var avoidFrames: [CGRect] = [] { didSet { layoutController() } }
 
-    private(set) var mode: Mode = .compact
-    private(set) var compactExpanded = false
+    private(set) var expanded = false
     private(set) var visibleDesktopFrame: CGRect = .zero
-    private(set) var dockedFrame: CGRect = .zero
-    private(set) var compactFrame: CGRect = .zero
-    private(set) var handleFrame: CGRect = .zero
+    private(set) var portraitMargin = false
+    private(set) var controllerFrame: CGRect = .zero
+    private(set) var capsuleFrame: CGRect = .zero
+    private(set) var pillFrame: CGRect = .zero
+    private(set) var movementPadFrame: CGRect = .zero
+    private(set) var expandButtonFrame: CGRect = .zero
+    private(set) var leftControlFrame: CGRect = .zero
+    private(set) var rightControlFrame: CGRect = .zero
+    private(set) var scrollControlFrame: CGRect = .zero
     private(set) var occupiedControlFrame: CGRect = .zero
     private(set) var heldButtons: Set<Int> = []
     private(set) var isLoupeVisible = false
@@ -415,18 +520,24 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private(set) var isScrollActive = false
     private(set) var scrollDisplacement: CGFloat = 0
     private(set) var scrollTicks = 0
-    var isInteracting: Bool { !heldButtons.isEmpty || isScrollActive || longPressHeld || relativeActive }
+    var isInteracting: Bool {
+        !heldButtons.isEmpty || isScrollActive || longPressHeld || relativeActive ||
+            pinchActive || panActive || movePad.isTrackingTouch
+    }
     var loupeImage: UIImage? { isLoupeVisible ? loupe.displayedImage : nil }
+    var isHintVisible: Bool { !hintLabel.isHidden }
 
-    private let handle = UIButton(type: .system)
-    private let strip = TrackpadStripView()
-    private let compactLeft = TrackpadControlButton()
-    private let compactRight = TrackpadControlButton()
-    private let compactScroll = TrackpadScrollRail()
-    private let dockedBackground = TrackpadDottedView()
-    private let dockedLeft = TrackpadControlButton()
-    private let dockedRight = TrackpadControlButton()
-    private let dockedScroll = TrackpadScrollRail()
+    private let hintLabel = UILabel()
+    private let controller = TrackpadSurfaceView()
+    private let capsule = TrackpadSurfaceView()
+    private let pill = TrackpadSurfaceView()
+    private let capsuleBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let movePad = ThumbMovePad()
+    private let expandButton = UIButton(type: .system)
+    private let leftButton = TrackpadControlButton()
+    private let rightButton = TrackpadControlButton()
+    private let scrollPad = ThumbScrollPad()
     private let loupe = TrackpadLoupeView()
 
     private let relativePan = UIPanGestureRecognizer()
@@ -441,6 +552,19 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private var longPressLastPoint: CGPoint = .zero
     private var relativeActive = false
     private var lastEventTimestamp: TimeInterval = 0
+    private var relativeGestureStartedAt: TimeInterval = 0
+    private var relativeGestureSteps = 0
+    private var padTouchStartedAt: TimeInterval = 0
+    private var padDragSteps = 0
+    private var padDragMoved = false
+    private var longPressStartedAt: TimeInterval = 0
+    private var longPressSteps = 0
+    private var pinchActive = false
+    private var pinchStartedAt: TimeInterval = 0
+    private var pinchSteps = 0
+    private var panActive = false
+    private var panStartedAt: TimeInterval = 0
+    private var panSteps = 0
     private var idleTimer: DispatchSourceTimer?
     private var scrollTimer: DispatchSourceTimer?
     private var scrollStartY: CGFloat = 0
@@ -457,7 +581,14 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         isOpaque = false
         isMultipleTouchEnabled = true
         accessibilityIdentifier = "trackpad"
-        buildControls()
+        hintLabel.text = "轻点画面可直接点击 · 其余区域滑动移动指针"
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.34)
+        hintLabel.font = .systemFont(ofSize: 11, weight: .regular)
+        hintLabel.textAlignment = .center
+        hintLabel.isUserInteractionEnabled = false
+        hintLabel.isHidden = true
+        addSubview(hintLabel)
+        buildController()
         buildGestures()
         addSubview(loupe)
     }
@@ -469,46 +600,70 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         scrollTimer?.cancel()
     }
 
-    private func buildControls() {
-        handle.accessibilityIdentifier = "trackpadHandle"
-        handle.accessibilityLabel = "展开触控板控制"
-        handle.backgroundColor = UIColor(white: 0.12, alpha: 0.94)
-        handle.tintColor = mint
-        handle.layer.borderWidth = 0.7
-        handle.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
-        handle.addAction(UIAction { [weak self] _ in self?.toggleCompact() }, for: .touchUpInside)
-        addSubview(handle)
+    private func styleSurface(_ view: UIView, radius: CGFloat, blur: UIVisualEffectView) {
+        view.backgroundColor = .clear
+        view.layer.cornerRadius = radius
+        view.layer.cornerCurve = .continuous
+        view.layer.borderWidth = 0.8
+        view.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
+        view.layer.shadowColor = UIColor.black.cgColor
+        view.layer.shadowOpacity = 0.30
+        view.layer.shadowRadius = 9
+        view.layer.shadowOffset = CGSize(width: 0, height: 4)
+        blur.isUserInteractionEnabled = false
+        blur.layer.cornerRadius = radius
+        blur.layer.cornerCurve = .continuous
+        blur.layer.masksToBounds = true
+        blur.contentView.backgroundColor = UIColor(red: 0.055, green: 0.09, blue: 0.14, alpha: 0.72)
+        view.addSubview(blur)
+    }
 
-        addSubview(strip)
-        strip.accessibilityIdentifier = "trackpadStrip"
-        configureControl(compactLeft, title: "L", id: "trackpadCompactLeft", label: "左键", button: 0)
-        configureControl(compactRight, title: "R", id: "trackpadCompactRight", label: "右键", button: 2)
-        configureRail(compactScroll, id: "trackpadCompactScroll")
-        for button in [compactLeft, compactRight] {
-            button.backgroundColor = UIColor(white: 0.28, alpha: 0.44)
-            button.layer.cornerRadius = 12
-            button.layer.borderWidth = 0.5
-            button.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+    private func buildController() {
+        controller.backgroundColor = .clear
+        addSubview(controller)
+        styleSurface(capsule, radius: 28, blur: capsuleBlur)
+        styleSurface(pill, radius: 24, blur: pillBlur)
+        controller.addSubview(capsule)
+        controller.addSubview(pill)
+        capsule.addSubview(movePad)
+        expandButton.accessibilityIdentifier = "trackpadControllerExpand"
+        expandButton.tintColor = mint
+        expandButton.backgroundColor = .clear
+        expandButton.addAction(UIAction { [weak self] _ in self?.toggleExpanded() }, for: .touchUpInside)
+        capsule.addSubview(expandButton)
+
+        movePad.onDragBegan = { [weak self] in self?.beginPadTouch() }
+        movePad.onDrag = { [weak self] delta, timestamp in
+            self?.handleControllerDrag(delta: delta, timestamp: timestamp, loupeUpdate: false)
         }
-        compactScroll.backgroundColor = mint.withAlphaComponent(0.16)
-        compactScroll.layer.borderColor = mint.withAlphaComponent(0.42).cgColor
-        [compactLeft, compactRight, compactScroll].forEach(strip.contentView.addSubview)
+        movePad.onDragEnded = { [weak self] in self?.endPadTouch() }
+        movePad.onTap = { [weak self] count in self?.handleTap(double: count > 1) }
+        movePad.onLongPressBegan = { [weak self] in
+            guard let self else { return }
+            self.beginLongPress(at: self.pointerLocation?() ?? self.bounds.center)
+        }
+        movePad.onLongPressMoved = { [weak self] delta, timestamp in
+            self?.handleControllerDrag(delta: delta, timestamp: timestamp, loupeUpdate: true)
+        }
+        movePad.onLongPressEnded = { [weak self] in self?.endLongPress() }
 
-        addSubview(dockedBackground)
-        dockedBackground.accessibilityIdentifier = "trackpadDockedPad"
-        configureControl(dockedLeft, title: "L", id: "trackpadDockedLeft", label: "左键", button: 0)
-        configureControl(dockedRight, title: "R", id: "trackpadDockedRight", label: "右键", button: 2)
-        configureRail(dockedScroll, id: "trackpadDockedScroll")
-        [dockedLeft, dockedRight, dockedScroll].forEach(addSubview)
-
-        strip.isHidden = true
-        compactLeft.isHidden = true
-        compactRight.isHidden = true
-        compactScroll.isHidden = true
-        dockedBackground.isHidden = true
-        dockedLeft.isHidden = true
-        dockedRight.isHidden = true
-        dockedScroll.isHidden = true
+        configureControl(leftButton, title: "L", id: "trackpadLeft", label: "左键", button: 0)
+        configureControl(rightButton, title: "R", id: "trackpadRight", label: "右键", button: 2)
+        leftButton.backgroundColor = UIColor(white: 0.24, alpha: 0.58)
+        rightButton.backgroundColor = UIColor(white: 0.24, alpha: 0.58)
+        leftButton.layer.cornerRadius = 13
+        rightButton.layer.cornerRadius = 13
+        leftButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
+        rightButton.setJoinedCorners([.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
+        scrollPad.onBegin = { [weak self] y in self?.beginScroll(at: y) }
+        scrollPad.onMove = { [weak self] y in self?.moveScroll(to: y) }
+        scrollPad.onEnd = { [weak self] in self?.endScroll() }
+        pill.addSubview(leftButton)
+        pill.addSubview(rightButton)
+        pill.addSubview(scrollPad)
+        pill.isHidden = true
+        updateExpandButton()
+        layoutController()
     }
 
     private func configureControl(_ control: TrackpadControlButton, title: String,
@@ -516,16 +671,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         control.configure(title: title, identifier: id, label: label)
         control.onDown = { [weak self] _ in self?.pressButton(button) }
         control.onMove = { [weak self] delta, _, timestamp in
-            self?.handleRelative(delta: delta, timestamp: timestamp)
+            self?.handleButtonDrag(delta: delta, timestamp: timestamp)
         }
         control.onUp = { [weak self] in self?.releaseButton(button) }
-    }
-
-    private func configureRail(_ rail: TrackpadScrollRail, id: String) {
-        rail.accessibilityIdentifier = id
-        rail.onBegin = { [weak self] y in self?.beginScroll(at: y) }
-        rail.onMove = { [weak self] y in self?.moveScroll(to: y) }
-        rail.onEnd = { [weak self] in self?.endScroll() }
     }
 
     private func buildGestures() {
@@ -534,37 +682,31 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         relativePan.maximumNumberOfTouches = 1
         relativePan.delegate = self
         addGestureRecognizer(relativePan)
-
         pinch.addTarget(self, action: #selector(handlePinch(_:)))
         pinch.delegate = self
         addGestureRecognizer(pinch)
-
         twoFingerPan.addTarget(self, action: #selector(handleTwoFingerPan(_:)))
         twoFingerPan.minimumNumberOfTouches = 2
         twoFingerPan.maximumNumberOfTouches = 2
         twoFingerPan.delegate = self
         addGestureRecognizer(twoFingerPan)
-
         singleTap.addTarget(self, action: #selector(handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
         singleTap.numberOfTouchesRequired = 1
         singleTap.delegate = self
         addGestureRecognizer(singleTap)
-
         doubleTap.addTarget(self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
         doubleTap.numberOfTouchesRequired = 1
         doubleTap.delegate = self
         addGestureRecognizer(doubleTap)
         singleTap.require(toFail: doubleTap)
-
         twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
         singleTap.require(toFail: twoFingerTap)
-
         longPress.addTarget(self, action: #selector(handleLongPress(_:)))
         longPress.minimumPressDuration = 0.38
         longPress.allowableMovement = 8
@@ -574,202 +716,163 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         doubleTap.require(toFail: longPress)
     }
 
-    func configure(visibleDesktop: CGRect, docked: Bool? = nil) {
+    func configure(visibleDesktop: CGRect) {
         let clipped = visibleDesktop.intersection(bounds)
         visibleDesktopFrame = clipped.isNull || clipped.isEmpty ? .zero : clipped
-        let bottom = bounds.height - visibleDesktopFrame.maxY
-        let autoDocked = !visibleDesktopFrame.isEmpty && bounds.width < bounds.height &&
-            bounds.width >= 260 && bounds.height > 420 && bottom >= 174
-        let next = docked ?? autoDocked
-        let resolved: Mode = next ? .docked : .compact
-        let changed = resolved != mode
-        mode = resolved
-        if changed {
-            cancel(fold: true)
-        } else if resolved == .docked && compactExpanded {
-            fold()
+        let bottom = visibleDesktopFrame.isEmpty ? 0 : bounds.height - visibleDesktopFrame.maxY
+        portraitMargin = !visibleDesktopFrame.isEmpty && bounds.width < bounds.height && bottom >= 120
+        hintLabel.isHidden = !portraitMargin
+        if portraitMargin {
+            hintLabel.frame = CGRect(x: 16, y: visibleDesktopFrame.maxY + 12,
+                                     width: max(0, bounds.width - 32), height: 20)
         }
-        if mode == .compact, !compactExpanded {
-            cancelIdleFold()
+        layoutController()
+    }
+
+    func layoutController() {
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        let capsuleSize = CGSize(width: 116, height: 72)
+        let pillSize = CGSize(width: 184, height: 52)
+        let gap: CGFloat = 5
+        let controllerSize = expanded
+            ? CGSize(width: pillSize.width, height: capsuleSize.height + gap + pillSize.height)
+            : capsuleSize
+        let pointer = pointerLocation?() ?? bounds.center
+        let cursorBox = CGRect(x: pointer.x - 2, y: pointer.y - 2, width: 16, height: 16)
+        let margin: CGFloat = 8
+        let side: CGFloat = leftHanded ? -1 : 1
+        let offsetX: CGFloat = 40
+        let pointerGap: CGFloat = 18
+        let maxOriginX = max(margin, bounds.width - margin - controllerSize.width)
+        let maxOriginY = max(margin, bounds.height - margin - controllerSize.height)
+        func clamped(_ origin: CGPoint) -> CGPoint {
+            CGPoint(x: min(max(margin, origin.x), maxOriginX),
+                    y: min(max(margin, origin.y), maxOriginY))
         }
-        layoutContents()
+        let below = CGPoint(x: pointer.x + side * offsetX - controllerSize.width / 2,
+                            y: pointer.y + pointerGap)
+        let above = CGPoint(x: below.x, y: pointer.y - pointerGap - controllerSize.height)
+        let mirroredBelow = CGPoint(x: pointer.x - side * offsetX - controllerSize.width / 2,
+                                    y: pointer.y + pointerGap)
+        let mirroredAbove = CGPoint(x: mirroredBelow.x, y: above.y)
+        let preferred = clamped(below)
+        var origin = preferred
+        let avoid = avoidFrames.map { $0.insetBy(dx: -4, dy: -4) }
+        func overlap(_ frame: CGRect) -> CGFloat {
+            avoid.reduce(0) { total, frameToAvoid in
+                let hit = frame.intersection(frameToAvoid)
+                guard !hit.isNull, !hit.isEmpty else { return total }
+                return total + hit.width * hit.height
+            }
+        }
+        let preferredFrame = CGRect(origin: preferred, size: controllerSize)
+        if overlap(preferredFrame) > 0.5 || preferredFrame.intersects(cursorBox) {
+            var candidates = [below, above, mirroredBelow, mirroredAbove]
+            for frame in avoidFrames where !frame.isNull && !frame.isEmpty {
+                candidates.append(CGPoint(x: preferred.x,
+                                          y: frame.minY - 4 - controllerSize.height))
+                candidates.append(CGPoint(x: preferred.x, y: frame.maxY + 4))
+                candidates.append(CGPoint(x: frame.minX - 4 - controllerSize.width, y: preferred.y))
+                candidates.append(CGPoint(x: frame.maxX + 4, y: preferred.y))
+            }
+            var bestScore = CGFloat.greatestFiniteMagnitude
+            for candidate in candidates.map(clamped) {
+                let frame = CGRect(origin: candidate, size: controllerSize)
+                let avoidArea = overlap(frame)
+                let avoidPenalty: CGFloat = avoidArea > 0.5 ? 3_000_000 + avoidArea : 0
+                let cursorPenalty: CGFloat = frame.intersects(cursorBox) ? 2_000_000 : 0
+                let score = avoidPenalty + cursorPenalty +
+                    hypot(candidate.x - preferred.x, candidate.y - preferred.y)
+                if score < bestScore {
+                    bestScore = score
+                    origin = candidate
+                }
+            }
+        }
+        controllerFrame = CGRect(origin: origin, size: controllerSize)
+        controller.frame = controllerFrame
+        let capsuleX = (controllerSize.width - capsuleSize.width) / 2
+        capsule.frame = CGRect(x: capsuleX, y: 0, width: capsuleSize.width, height: capsuleSize.height)
+        if expanded {
+            pill.frame = CGRect(x: (controllerSize.width - pillSize.width) / 2,
+                                y: capsuleSize.height + gap,
+                                width: pillSize.width, height: pillSize.height)
+            pill.isHidden = false
+        } else {
+            pill.frame = .zero
+            pill.isHidden = true
+        }
+        capsuleBlur.frame = capsule.bounds
+        pillBlur.frame = pill.bounds
+        capsule.layer.shadowPath = UIBezierPath(roundedRect: capsule.bounds, cornerRadius: 28).cgPath
+        pill.layer.shadowPath = UIBezierPath(roundedRect: pill.bounds, cornerRadius: 24).cgPath
+        if leftHanded {
+            movePad.frame = CGRect(x: 52, y: 8, width: 56, height: 56)
+            expandButton.frame = CGRect(x: 4, y: 14, width: 44, height: 44)
+            leftButton.frame = CGRect(x: 135, y: 4, width: 44, height: 44)
+            rightButton.frame = CGRect(x: 90, y: 4, width: 44, height: 44)
+            scrollPad.frame = CGRect(x: 7, y: 4, width: 78, height: 44)
+            leftButton.setJoinedCorners([.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
+            rightButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
+        } else {
+            movePad.frame = CGRect(x: 8, y: 8, width: 56, height: 56)
+            expandButton.frame = CGRect(x: 68, y: 14, width: 44, height: 44)
+            leftButton.frame = CGRect(x: 5, y: 4, width: 44, height: 44)
+            rightButton.frame = CGRect(x: 50, y: 4, width: 44, height: 44)
+            scrollPad.frame = CGRect(x: 99, y: 4, width: 78, height: 44)
+            leftButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
+            rightButton.setJoinedCorners([.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
+        }
+        capsuleFrame = convert(capsule.bounds, from: capsule)
+        pillFrame = expanded ? convert(pill.bounds, from: pill) : .zero
+        movementPadFrame = convert(movePad.bounds, from: movePad)
+        expandButtonFrame = convert(expandButton.bounds, from: expandButton)
+        leftControlFrame = convert(leftButton.bounds, from: leftButton)
+        rightControlFrame = convert(rightButton.bounds, from: rightButton)
+        scrollControlFrame = convert(scrollPad.bounds, from: scrollPad)
+        occupiedControlFrame = controllerFrame
         layoutLoupeIfNeeded()
     }
 
-    private func layoutContents() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
-        let dockVisible = mode == .docked
-        let compactVisible = mode == .compact && compactExpanded
-        let handleVisible = mode == .compact
-
-        let edge: CGFloat = 10
-        let railW: CGFloat = 44
-        let gap: CGFloat = 8
-
-        if compactVisible {
-            let shortSide = min(bounds.width, bounds.height)
-            let width = min(max(shortSide * 0.40, 150), 380)
-            let height: CGFloat = 58
-            let x = leftHanded ? edge : bounds.width - width - edge
-            let y = bounds.height - height - edge
-            compactFrame = CGRect(x: x, y: y, width: width, height: height)
-            strip.leftHanded = leftHanded
-            strip.frame = compactFrame
-            let railX: CGFloat = leftHanded ? 4 : width - railW - 4
-            compactScroll.frame = CGRect(x: railX, y: 10, width: railW, height: 44)
-            let mainX: CGFloat = leftHanded ? 4 + railW + 4 : 4
-            let mainW = width - 4 * 2 - railW - 4
-            let buttonW = max(44, (mainW - 1) / 2)
-            let buttonY: CGFloat = 10
-            let leftX = leftHanded ? mainX + buttonW + 1 : mainX
-            let rightX = leftHanded ? mainX : mainX + buttonW + 1
-            compactLeft.frame = CGRect(x: leftX, y: buttonY, width: buttonW, height: 44)
-            compactRight.frame = CGRect(x: rightX, y: buttonY, width: buttonW, height: 44)
-            compactLeft.setJoinedCorners(leftHanded
-                ? [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-                : [.layerMinXMinYCorner, .layerMinXMaxYCorner])
-            compactRight.setJoinedCorners(leftHanded
-                ? [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-                : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
-        } else {
-            compactFrame = .zero
-        }
-
-        if dockVisible {
-            let available = max(0, bounds.height - visibleDesktopFrame.maxY)
-            let height = min(214, max(150, available - 22))
-            let width = min(bounds.width - 24, 460)
-            let x = (bounds.width - width) / 2
-            var y = max(visibleDesktopFrame.maxY + 8, bounds.height - edge - height)
-            y = min(y, bounds.height - edge - height)
-            let frame = CGRect(x: x, y: y, width: width, height: height)
-            let safeFrame: CGRect
-            if !visibleDesktopFrame.isEmpty && frame.minY < visibleDesktopFrame.maxY + 2 {
-                let usableHeight = max(0, bounds.height - edge - visibleDesktopFrame.maxY - 2)
-                safeFrame = CGRect(x: x, y: visibleDesktopFrame.maxY + 2, width: width, height: usableHeight)
-            } else {
-                safeFrame = frame
-            }
-            dockedFrame = safeFrame
-            dockedBackground.frame = dockedFrame
-            let origin = dockedFrame.origin
-            let railHeight = max(44, dockedFrame.height - 16)
-            let railX = leftHanded ? 8 : dockedFrame.width - railW - 8
-            dockedScroll.frame = CGRect(x: origin.x + railX, y: origin.y + 8,
-                                        width: railW, height: railHeight)
-            let buttonH: CGFloat = 50
-            let contentX: CGFloat = leftHanded ? 8 + railW + gap : 10
-            let contentW = dockedFrame.width - (leftHanded ? 8 + railW + gap : 10) - (leftHanded ? 10 : 8 + railW + gap)
-            let buttonW = max(44, (contentW - gap) / 2)
-            let buttonY = origin.y + dockedFrame.height - buttonH - 8
-            let leftX = origin.x + (leftHanded ? contentX + buttonW + gap : contentX)
-            let rightX = origin.x + (leftHanded ? contentX : contentX + buttonW + gap)
-            dockedLeft.frame = CGRect(x: leftX, y: buttonY, width: buttonW, height: buttonH)
-            dockedRight.frame = CGRect(x: rightX, y: buttonY, width: buttonW, height: buttonH)
-        } else {
-            dockedFrame = .zero
-        }
-
-        if handleVisible {
-            let width: CGFloat = 44
-            let height: CGFloat = 68
-            let x = leftHanded ? 0 : bounds.width - width
-            let preferred = bounds.height * 0.58 - height / 2
-            var y = min(max(52, preferred), max(52, bounds.height - height - 52))
-            var candidate = y
-            var offset: CGFloat = 0
-            var direction: CGFloat = 1
-            var attempts = 0
-            while attempts < 16 {
-                let frame = CGRect(x: x, y: candidate, width: width, height: height)
-                if !avoidFrames.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(frame) }) {
-                    y = candidate
-                    break
-                }
-                offset += height + 10
-                candidate = y + offset * direction
-                if candidate < 8 || candidate > bounds.height - height - 8 {
-                    direction *= -1
-                    candidate = y + offset * direction
-                }
-                candidate = min(max(8, candidate), max(8, bounds.height - height - 8))
-                attempts += 1
-            }
-            handleFrame = CGRect(x: x, y: y, width: width, height: height)
-            let symbol: String
-            if leftHanded {
-                symbol = compactExpanded ? "chevron.compact.left" : "chevron.compact.right"
-            } else {
-                symbol = compactExpanded ? "chevron.compact.right" : "chevron.compact.left"
-            }
-            handle.setImage(UIImage(systemName: symbol,
-                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)),
-                            for: .normal)
-            handle.layer.cornerRadius = 18
-            handle.layer.maskedCorners = leftHanded
-                ? [.layerMinXMinYCorner, .layerMinXMaxYCorner]
-                : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
-            handle.accessibilityLabel = compactExpanded ? "收起触控板控制" : "展开触控板控制"
-        } else {
-            handleFrame = .zero
-        }
-        handle.frame = handleFrame
-        handle.isHidden = !handleVisible
-        strip.isHidden = !compactVisible
-        compactLeft.isHidden = !compactVisible
-        compactRight.isHidden = !compactVisible
-        compactScroll.isHidden = !compactVisible
-        dockedBackground.isHidden = !dockVisible
-        dockedLeft.isHidden = !dockVisible
-        dockedRight.isHidden = !dockVisible
-        dockedScroll.isHidden = !dockVisible
-        if !compactVisible {
-            compactLeft.isHidden = true
-        }
-        var occupied = CGRect.null
-        if dockVisible { occupied = occupied.union(dockedFrame) }
-        if handleVisible { occupied = occupied.union(handleFrame) }
-        if compactVisible { occupied = occupied.union(compactFrame) }
-        occupiedControlFrame = occupied.isNull ? .zero : occupied
+    private func updateExpandButton() {
+        let symbol = expanded ? "chevron.up" : "chevron.down"
+        expandButton.setImage(UIImage(systemName: symbol,
+                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .bold)),
+                              for: .normal)
+        expandButton.accessibilityLabel = expanded ? "收起额外控制" : "展开额外控制"
     }
 
-    func toggleCompact() {
-        guard mode == .compact else { return }
-        if compactExpanded {
-            compactExpanded = false
-            cancelIdleFold()
-            cancelActiveControls(fold: false)
-        } else {
-            compactExpanded = true
+    func toggleExpanded() {
+        expanded.toggle()
+        updateExpandButton()
+        if expanded {
             scheduleIdleFold()
+        } else {
+            cancelIdleFold()
         }
-        layoutContents()
+        resetLayout()
     }
 
-    func fold() {
-        guard compactExpanded else { return }
-        compactExpanded = false
-        cancelIdleFold()
-        cancelActiveControls(fold: false)
-        layoutContents()
+    private func resetLayout() {
+        layoutController()
     }
 
     private func scheduleIdleFold() {
         cancelIdleFold()
-        guard compactExpanded else { return }
+        guard expanded else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + max(0.01, idleFoldDelay))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            guard self.compactExpanded else { self.cancelIdleFold(); return }
+            guard self.expanded else { self.cancelIdleFold(); return }
             if self.isInteracting {
                 self.scheduleIdleFold()
                 return
             }
             self.cancelIdleFold()
-            self.compactExpanded = false
-            self.cancelActiveControls(fold: false)
-            self.layoutContents()
+            self.expanded = false
+            self.updateExpandButton()
+            self.layoutController()
         }
         timer.resume()
         idleTimer = timer
@@ -781,21 +884,24 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     }
 
     private func resetIdleFold() {
-        guard compactExpanded, mode == .compact, !isScrollActive else { return }
+        guard expanded, !isScrollActive else { return }
         scheduleIdleFold()
     }
 
-    private func isControlTouch(_ view: UIView?) -> Bool {
+    private func isControllerTouch(_ view: UIView?) -> Bool {
         var current = view
         while let v = current, v !== self {
-            if v === handle || v is TrackpadControlButton || v is TrackpadScrollRail { return true }
+            if v === controller || v === capsule || v === pill || v === movePad ||
+                v === expandButton || v === leftButton || v === rightButton || v === scrollPad {
+                return true
+            }
             current = v.superview
         }
         return false
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !isControlTouch(touch.view)
+        !isControllerTouch(touch.view)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -806,25 +912,56 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === relativePan {
-            guard !longPressHeld else { return false }
-            if mode == .docked {
-                return dockedFrame.contains(gestureRecognizer.location(in: self))
-            }
-            return true
-        }
-        if gestureRecognizer === longPress {
-            if mode == .docked {
-                return dockedFrame.contains(gestureRecognizer.location(in: self))
-            }
-            return true
-        }
-        if gestureRecognizer === singleTap || gestureRecognizer === doubleTap {
-            if mode == .docked {
-                return dockedFrame.contains(gestureRecognizer.location(in: self))
-            }
-            return true
+            return !longPressHeld
         }
         return true
+    }
+
+    private func recordGesture(_ kind: TrackpadGestureKind, steps: Int, startedAt: TimeInterval) {
+        guard startedAt > 0 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let duration = max(0, min(600_000, Int(((now - startedAt) * 1000).rounded())))
+        onGestureSummary?(kind, max(0, min(9_999, steps)), duration)
+    }
+
+    private func beginPadTouch() {
+        padTouchStartedAt = ProcessInfo.processInfo.systemUptime
+        padDragSteps = 0
+        padDragMoved = false
+        resetIdleFold()
+    }
+
+    private func endPadTouch() {
+        if padDragMoved {
+            recordGesture(.controllerDrag, steps: padDragSteps, startedAt: padTouchStartedAt)
+        }
+        padTouchStartedAt = 0
+        padDragSteps = 0
+        padDragMoved = false
+        resetIdleFold()
+    }
+
+    private func handleButtonDrag(delta: CGPoint, timestamp: TimeInterval) {
+        guard delta != .zero else { return }
+        lastEventTimestamp = timestamp
+        onRelativeMove?(delta)
+        layoutController()
+        resetIdleFold()
+    }
+
+    private func handleControllerDrag(delta: CGPoint, timestamp: TimeInterval, loupeUpdate: Bool) {
+        guard delta != .zero else { return }
+        lastEventTimestamp = timestamp
+        onRelativeMove?(delta)
+        layoutController()
+        if longPressHeld {
+            longPressSteps += 1
+        } else {
+            padDragSteps += 1
+            padDragMoved = true
+        }
+        if loupeUpdate, longPressHeld { updateLoupe(force: false) }
+        resetIdleFold()
     }
 
     private func handleRelative(delta: CGPoint, timestamp: TimeInterval) {
@@ -839,6 +976,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let scaled = TrackpadMotion.accelerated(delta: delta, dt: dt, sensitivity: sensitivity)
         guard scaled != .zero else { return }
         onRelativeMove?(scaled)
+        layoutController()
         resetIdleFold()
     }
 
@@ -846,20 +984,30 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             relativeActive = true
-            lastEventTimestamp = ProcessInfo.processInfo.systemUptime
+            let now = ProcessInfo.processInfo.systemUptime
+            lastEventTimestamp = now
+            relativeGestureStartedAt = now
+            relativeGestureSteps = 0
             resetIdleFold()
         case .changed:
             let translation = gesture.translation(in: self)
             gesture.setTranslation(.zero, in: self)
             guard translation != .zero else { return }
             handleRelative(delta: translation, timestamp: ProcessInfo.processInfo.systemUptime)
+            relativeGestureSteps += 1
         case .ended, .cancelled, .failed:
             let translation = gesture.translation(in: self)
             if translation != .zero {
                 handleRelative(delta: translation, timestamp: ProcessInfo.processInfo.systemUptime)
                 gesture.setTranslation(.zero, in: self)
+                relativeGestureSteps += 1
+            }
+            if relativeActive {
+                recordGesture(.relativeSwipe, steps: relativeGestureSteps, startedAt: relativeGestureStartedAt)
             }
             relativeActive = false
+            relativeGestureStartedAt = 0
+            relativeGestureSteps = 0
             lastEventTimestamp = 0
             resetIdleFold()
         default:
@@ -869,18 +1017,27 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        handleTap(double: false)
+        handleTap(double: false, at: gesture.location(in: self))
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        handleTap(double: true)
+        handleTap(double: true, at: gesture.location(in: self))
     }
 
-    func handleTap(double: Bool) {
+    func handleTap(double: Bool, at point: CGPoint? = nil) {
         guard !longPressHeld, !isScrollActive else { return }
-        onClick?(double ? 2 : 1)
+        if let point, portraitMargin, visibleDesktopFrame.contains(point),
+           !controllerFrame.contains(point) {
+            onDirectTap?(point, double ? 2 : 1)
+        } else {
+            onClick?(double ? 2 : 1)
+        }
         resetIdleFold()
+    }
+
+    func simulateTap(at point: CGPoint, double: Bool = false) {
+        handleTap(double: double, at: point)
     }
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
@@ -891,35 +1048,81 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         let point = gesture.location(in: self)
         switch gesture.state {
-        case .began:
-            beginLongPress(at: point)
-        case .changed:
-            moveLongPress(to: point, timestamp: ProcessInfo.processInfo.systemUptime)
-        case .ended, .cancelled, .failed:
-            endLongPress(cancelled: gesture.state != .ended)
-        default:
-            break
+        case .began: beginLongPress(at: point)
+        case .changed: moveLongPress(to: point, timestamp: ProcessInfo.processInfo.systemUptime)
+        case .ended, .cancelled, .failed: endLongPress(cancelled: gesture.state != .ended)
+        default: break
         }
+    }
+
+    private func beginPinch(at point: CGPoint) {
+        guard !pinchActive else { return }
+        pinchActive = true
+        pinchStartedAt = ProcessInfo.processInfo.systemUptime
+        pinchSteps = 0
+        resetIdleFold()
+        onPinchBegan?(point)
+    }
+
+    private func changePinch(scale: CGFloat, at point: CGPoint) {
+        guard pinchActive else { return }
+        pinchSteps += 1
+        onPinchChanged?(scale, point)
+    }
+
+    private func endPinch() {
+        guard pinchActive else { return }
+        pinchActive = false
+        recordGesture(.pinch, steps: pinchSteps, startedAt: pinchStartedAt)
+        pinchStartedAt = 0
+        pinchSteps = 0
+        onPinchEnded?()
+        resetIdleFold()
+    }
+
+    private func beginPan() {
+        guard !panActive else { return }
+        panActive = true
+        panStartedAt = ProcessInfo.processInfo.systemUptime
+        panSteps = 0
+        resetIdleFold()
+        onPanBegan?()
+    }
+
+    private func changePan(_ translation: CGPoint) {
+        guard panActive, translation != .zero else { return }
+        panSteps += 1
+        onPanChanged?(translation)
+    }
+
+    private func endPan() {
+        guard panActive else { return }
+        panActive = false
+        recordGesture(.pan, steps: panSteps, startedAt: panStartedAt)
+        panStartedAt = 0
+        panSteps = 0
+        onPanEnded?()
+        resetIdleFold()
     }
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         let point = gesture.location(in: self)
         switch gesture.state {
-        case .began: onPinchBegan?(point)
-        case .changed: onPinchChanged?(gesture.scale, point)
-        case .ended, .cancelled, .failed: onPinchEnded?()
+        case .began: beginPinch(at: point)
+        case .changed: changePinch(scale: gesture.scale, at: point)
+        case .ended, .cancelled, .failed: endPinch()
         default: break
         }
     }
 
     @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
-        case .began: onPanBegan?()
+        case .began: beginPan()
         case .changed:
             let translation = gesture.translation(in: self)
             gesture.setTranslation(.zero, in: self)
-            onPanChanged?(translation)
-        case .ended, .cancelled, .failed: onPanEnded?()
+            changePan(translation)
+        case .ended, .cancelled, .failed: endPan()
         default: break
         }
     }
@@ -941,18 +1144,25 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         handleRelative(delta: delta, timestamp: timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime)
     }
 
+    func simulateControllerDrag(delta: CGPoint, timestamp: TimeInterval = 0) {
+        handleControllerDrag(delta: delta, timestamp: timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime,
+                             loupeUpdate: false)
+    }
+
     func simulateTwoFingerMenu() { onMenu?() }
-    func simulatePinchBegan(at point: CGPoint) { onPinchBegan?(point) }
-    func simulatePinchChanged(scale: CGFloat, at point: CGPoint) { onPinchChanged?(scale, point) }
-    func simulatePinchEnded() { onPinchEnded?() }
-    func simulatePanBegan() { onPanBegan?() }
-    func simulatePanChanged(_ translation: CGPoint) { onPanChanged?(translation) }
-    func simulatePanEnded() { onPanEnded?() }
+    func simulatePinchBegan(at point: CGPoint) { beginPinch(at: point) }
+    func simulatePinchChanged(scale: CGFloat, at point: CGPoint) { changePinch(scale: scale, at: point) }
+    func simulatePinchEnded() { endPinch() }
+    func simulatePanBegan() { beginPan() }
+    func simulatePanChanged(_ translation: CGPoint) { changePan(translation) }
+    func simulatePanEnded() { endPan() }
 
     func beginLongPress(at point: CGPoint, timestamp: TimeInterval = 0) {
-        guard mode == .compact || dockedFrame.contains(point) else { return }
+        guard !longPressHeld else { return }
         longPressHeld = true
         longPressLastPoint = point
+        longPressStartedAt = ProcessInfo.processInfo.systemUptime
+        longPressSteps = 0
         pressButton(0)
         updateLoupe(force: true)
         resetIdleFold()
@@ -963,13 +1173,17 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let delta = CGPoint(x: point.x - longPressLastPoint.x, y: point.y - longPressLastPoint.y)
         longPressLastPoint = point
         guard delta != .zero else { return }
+        longPressSteps += 1
         handleRelative(delta: delta, timestamp: timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime)
         updateLoupe(force: false)
     }
 
     func endLongPress(cancelled: Bool = false, timestamp: TimeInterval = 0) {
         guard longPressHeld else { return }
+        recordGesture(.longPressDrag, steps: longPressSteps, startedAt: longPressStartedAt)
         longPressHeld = false
+        longPressStartedAt = 0
+        longPressSteps = 0
         hideLoupe()
         releaseButton(0)
         resetIdleFold()
@@ -1092,13 +1306,35 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     }
 
     private func cancelActiveControls(fold: Bool) {
-        for button in heldButtons.sorted() {
-            onButton?(button, false)
-        }
+        for button in heldButtons.sorted() { onButton?(button, false) }
         heldButtons.removeAll()
+        if longPressHeld {
+            recordGesture(.longPressDrag, steps: longPressSteps, startedAt: longPressStartedAt)
+        }
         longPressHeld = false
+        longPressStartedAt = 0
+        longPressSteps = 0
+        if relativeActive {
+            recordGesture(.relativeSwipe, steps: relativeGestureSteps, startedAt: relativeGestureStartedAt)
+        }
         relativeActive = false
+        relativeGestureStartedAt = 0
+        relativeGestureSteps = 0
         lastEventTimestamp = 0
+        if pinchActive {
+            pinchActive = false
+            recordGesture(.pinch, steps: pinchSteps, startedAt: pinchStartedAt)
+            pinchStartedAt = 0
+            pinchSteps = 0
+            onPinchEnded?()
+        }
+        if panActive {
+            panActive = false
+            recordGesture(.pan, steps: panSteps, startedAt: panStartedAt)
+            panStartedAt = 0
+            panSteps = 0
+            onPanEnded?()
+        }
         if isScrollActive {
             isScrollActive = false
             scrollTimer?.cancel()
@@ -1114,7 +1350,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         }
         hideLoupe()
         if fold {
-            compactExpanded = false
+            expanded = false
+            updateExpandButton()
             cancelIdleFold()
         }
     }
@@ -1122,23 +1359,23 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     func cancel(fold: Bool = true) {
         cancelIdleFold()
         cancelActiveControls(fold: fold)
-        compactLeft.cancel()
-        compactRight.cancel()
-        compactScroll.cancel()
-        dockedLeft.cancel()
-        dockedRight.cancel()
-        dockedScroll.cancel()
-        layoutContents()
+        movePad.cancel()
+        leftButton.cancel()
+        rightButton.cancel()
+        scrollPad.cancel()
+        layoutController()
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        guard !isHidden && isUserInteractionEnabled, bounds.contains(point) else { return false }
-        if mode == .docked { return dockedFrame.contains(point) }
-        return true
+        !isHidden && isUserInteractionEnabled && bounds.contains(point)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        layoutContents()
+        layoutController()
     }
+}
+
+private extension CGRect {
+    var center: CGPoint { CGPoint(x: midX, y: midY) }
 }

@@ -84,6 +84,7 @@ struct NativeEndpoint: Equatable {
     let port: Int
     let isLocal: Bool
     let relayEntry: URL?
+    let routePrefix: String
 
     static func make(local: URL?, relay: URL?) -> NativeEndpoint? {
         if let local {
@@ -97,7 +98,8 @@ struct NativeEndpoint: Equatable {
             let suffix = port == 443 ? "" : ":\(port)"
             guard Cloud.localURL("https://\(host)\(suffix)") != nil,
                   let origin = URL(string: "https://\(host)\(suffix)") else { return nil }
-            return NativeEndpoint(origin: origin, host: host, port: port, isLocal: true, relayEntry: nil)
+            return NativeEndpoint(origin: origin, host: host, port: port, isLocal: true, relayEntry: nil,
+                                  routePrefix: "/")
         }
         guard let relay, Cloud.allowed(relay), let rawHost = relay.host, !rawHost.isEmpty else { return nil }
         let host = rawHost.lowercased()
@@ -106,13 +108,97 @@ struct NativeEndpoint: Equatable {
               var components = URLComponents(url: relay, resolvingAgainstBaseURL: false) else { return nil }
         components.fragment = nil
         guard let entry = components.url else { return nil }
-        return NativeEndpoint(origin: origin, host: host, port: port, isLocal: false, relayEntry: entry)
+        return NativeEndpoint(origin: origin, host: host, port: port, isLocal: false, relayEntry: entry,
+                              routePrefix: "/")
+    }
+
+    static func sanitizeRoutePrefix(_ raw: String) -> String? {
+        guard raw.hasPrefix("/"), raw.hasSuffix("/"), !raw.contains("\\"),
+              !raw.contains("?"), !raw.contains("#") else { return nil }
+        if raw == "/" { return "/" }
+        let inner = raw.dropFirst().dropLast()
+        guard !inner.isEmpty else { return nil }
+        let parts = inner.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.isEmpty else { return nil }
+        let allowed = CharacterSet(charactersIn:
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:@!$&'()*+,;=")
+        var decoded: [String] = []
+        for part in parts {
+            guard let value = decodePathComponent(part), !value.isEmpty,
+                  value != ".", value != "..", !value.contains("/"), !value.contains("\\"),
+                  value.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+            decoded.append(value)
+        }
+        if decoded.first?.lowercased() == "connect" { return nil }
+        return "/" + decoded.joined(separator: "/") + "/"
+    }
+
+    static func directoryPrefix(from url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        let raw = components.percentEncodedPath
+        guard raw.hasPrefix("/"), !raw.contains("\\") else { return nil }
+        let directory: String
+        if raw.hasSuffix("/") {
+            directory = raw
+        } else if raw.lowercased().hasSuffix("/index.html") {
+            directory = String(raw.dropLast("index.html".count))
+        } else {
+            return nil
+        }
+        guard let normalized = sanitizeRoutePrefix(directory), normalized != "/" else { return nil }
+        return normalized
+    }
+
+    private static func decodePathComponent(_ component: Substring) -> String? {
+        let bytes = Array(component.utf8)
+        var output: [UInt8] = []
+        var index = 0
+        func hex(_ byte: UInt8) -> UInt8? {
+            switch byte {
+            case 48...57: return byte - 48
+            case 65...70: return byte - 55
+            case 97...102: return byte - 87
+            default: return nil
+            }
+        }
+        while index < bytes.count {
+            let byte = bytes[index]
+            if byte == 0x25 {
+                guard index + 2 < bytes.count,
+                      let high = hex(bytes[index + 1]), let low = hex(bytes[index + 2]) else { return nil }
+                output.append((high << 4) | low)
+                index += 3
+            } else {
+                guard byte > 0x20, byte != 0x7f, byte != 0x2f, byte != 0x5c else { return nil }
+                output.append(byte)
+                index += 1
+            }
+        }
+        guard let value = String(bytes: output, encoding: .utf8) else { return nil }
+        return value
+    }
+
+    func withRoutePrefix(_ prefix: String) -> NativeEndpoint? {
+        guard let normalized = Self.sanitizeRoutePrefix(prefix) else { return nil }
+        return NativeEndpoint(origin: origin, host: host, port: port, isLocal: isLocal,
+                              relayEntry: relayEntry, routePrefix: normalized)
+    }
+
+    func routePath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.hasPrefix("//"),
+              !path.contains("?"), !path.contains("#"), !path.contains("\\") else { return nil }
+        if routePrefix == "/" { return path }
+        return routePrefix + String(path.dropFirst())
+    }
+
+    var refererString: String {
+        origin.absoluteString + (routePrefix == "/" ? "/" : routePrefix)
     }
 
     func httpURL(path: String, query: [URLQueryItem] = []) -> URL? {
-        guard path.hasPrefix("/"), !path.hasPrefix("//") else { return nil }
+        guard let routed = routePath(path) else { return nil }
         var components = URLComponents(url: origin, resolvingAgainstBaseURL: false)
-        components?.path = path
+        components?.path = routed
         components?.queryItems = query.isEmpty ? nil : query
         guard let url = components?.url, url.scheme?.lowercased() == "https",
               url.host?.lowercased() == host, (url.port ?? 443) == port,
@@ -121,11 +207,11 @@ struct NativeEndpoint: Equatable {
     }
 
     func websocketURL(path: String, token: String, query: [URLQueryItem] = []) -> URL? {
-        guard path.hasPrefix("/"), !path.hasPrefix("//"), !token.isEmpty else { return nil }
+        guard let routed = routePath(path), !token.isEmpty else { return nil }
         var components = URLComponents(url: origin, resolvingAgainstBaseURL: false)
         components?.scheme = "wss"
         if port == 443 { components?.port = nil } else { components?.port = port }
-        components?.path = path
+        components?.path = routed
         components?.queryItems = query + [URLQueryItem(name: "auth_token", value: token)]
         guard let url = components?.url, url.scheme?.lowercased() == "wss",
               url.host?.lowercased() == host, (url.port ?? 443) == port,

@@ -305,24 +305,30 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(root.cursor.tipPosition.x, container.minX + root.pointer.x * container.width, accuracy: 1)
         XCTAssertEqual(root.cursor.tipPosition.y, container.minY + root.pointer.y * container.height, accuracy: 1)
         let preview = try await web.takeSnapshot(configuration: nil)
-        capture("TrackpadModeIdle", surface: preview)
+        capture("TrackpadControllerIdle", surface: preview)
 
-        let handle = try XCTUnwrap(findView(UIButton.self, id: "trackpadHandle", in: root.trackpad))
-        XCTAssertGreaterThanOrEqual(root.trackpad.handleFrame.width, 44)
-        XCTAssertGreaterThanOrEqual(root.trackpad.handleFrame.height, 44)
-        XCTAssertTrue(root.trackpad.bounds.contains(root.trackpad.handleFrame))
+        let movePad = try XCTUnwrap(findView(ThumbMovePad.self, id: "trackpadMovePad", in: root.trackpad))
+        let expandButton = try XCTUnwrap(findView(UIButton.self, id: "trackpadControllerExpand", in: root.trackpad))
+        XCTAssertGreaterThanOrEqual(movePad.bounds.width, 48)
+        XCTAssertGreaterThanOrEqual(movePad.bounds.height, 48)
+        XCTAssertGreaterThanOrEqual(expandButton.bounds.width, 44)
+        XCTAssertGreaterThanOrEqual(expandButton.bounds.height, 44)
+        XCTAssertTrue(root.trackpad.bounds.contains(root.trackpad.controllerFrame))
         XCTAssertTrue(root.trackpad.bounds.contains(root.trackpad.occupiedControlFrame))
-        if root.trackpad.mode == .docked {
-            XCTAssertGreaterThanOrEqual(root.trackpad.dockedFrame.minY, root.trackpad.visibleDesktopFrame.maxY)
-            capture("TrackpadModeDocked", surface: preview)
-        } else {
-            capture("TrackpadModeCompact", surface: preview)
-        }
-        XCTAssertNotNil(handle)
+        XCTAssertTrue(root.trackpad.capsuleFrame.contains(root.trackpad.movementPadFrame))
+        XCTAssertTrue(root.trackpad.capsuleFrame.contains(root.trackpad.expandButtonFrame))
+        let pointerLocal = CGPoint(x: root.pointer.x * container.width,
+                                   y: root.pointer.y * container.height)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, pointerLocal.x + 40, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, pointerLocal.y + 54, accuracy: 1)
+        let pointerInController = root.trackpad.convert(root.cursor.tipPosition, from: root.view)
+        XCTAssertFalse(root.trackpad.controllerFrame.contains(pointerInController))
 
         let pointerBeforeMove = root.pointer
+        let tipBeforeMove = root.cursor.tipPosition
+        let controllerBeforeMove = root.trackpad.controllerFrame
         let beforeMoveEvents = await stableEventCount(web)
-        root.trackpad.simulateRelative(delta: CGPoint(x: 40, y: 20), timestamp: ProcessInfo.processInfo.systemUptime)
+        root.trackpad.simulateRelative(delta: CGPoint(x: 4, y: 2), timestamp: ProcessInfo.processInfo.systemUptime)
         let moved = await waitUntil(3) {
             abs(root.pointer.x - pointerBeforeMove.x) > 0.0005 ||
                 abs(root.pointer.y - pointerBeforeMove.y) > 0.0005
@@ -339,6 +345,25 @@ final class TouchTests: XCTestCase {
                        container.minX + root.pointer.x * container.width, accuracy: 1)
         XCTAssertEqual(root.cursor.tipPosition.y,
                        container.minY + root.pointer.y * container.height, accuracy: 1)
+        XCTAssertEqual(root.trackpad.controllerFrame.minX - controllerBeforeMove.minX,
+                       root.cursor.tipPosition.x - tipBeforeMove.x, accuracy: 1)
+        XCTAssertEqual(root.trackpad.controllerFrame.minY - controllerBeforeMove.minY,
+                       root.cursor.tipPosition.y - tipBeforeMove.y, accuracy: 1)
+
+        let pointerBeforeDrag = root.pointer
+        let tipBeforeDrag = root.cursor.tipPosition
+        let controllerBeforeDrag = root.trackpad.controllerFrame
+        root.trackpad.simulateControllerDrag(delta: CGPoint(x: 30, y: 12),
+                                             timestamp: ProcessInfo.processInfo.systemUptime)
+        XCTAssertEqual(root.cursor.tipPosition.x - tipBeforeDrag.x, 30, accuracy: 1)
+        XCTAssertEqual(root.cursor.tipPosition.y - tipBeforeDrag.y, 12, accuracy: 1)
+        XCTAssertGreaterThan(root.pointer.x, pointerBeforeDrag.x)
+        XCTAssertEqual(root.trackpad.controllerFrame.minX - controllerBeforeDrag.minX,
+                       root.cursor.tipPosition.x - tipBeforeDrag.x, accuracy: 1)
+        XCTAssertEqual(root.trackpad.controllerFrame.minY - controllerBeforeDrag.minY,
+                       root.cursor.tipPosition.y - tipBeforeDrag.y, accuracy: 1)
+        XCTAssertFalse(root.trackpad.controllerFrame.contains(
+            root.trackpad.convert(root.cursor.tipPosition, from: root.view)))
 
         let layout = try XCTUnwrap(site.desktopPresentation)
         let pointerForClick = root.pointer
@@ -359,32 +384,34 @@ final class TouchTests: XCTestCase {
         }
         XCTAssertTrue(doubleSeen)
 
+        root.centerPointer()
+        root.trackpad.toggleExpanded()
+        XCTAssertTrue(root.trackpad.expanded)
+        root.view.layoutIfNeeded()
+        capture("TrackpadControllerExpanded", surface: preview)
+        XCTAssertTrue(root.trackpad.bounds.contains(root.trackpad.controllerFrame))
+        XCTAssertGreaterThanOrEqual(root.trackpad.pillFrame.minY, root.trackpad.capsuleFrame.maxY - 1)
+        XCTAssertLessThanOrEqual(abs(root.trackpad.pillFrame.midX - root.trackpad.capsuleFrame.midX), 1)
+        let leftButton = try XCTUnwrap(findView(TrackpadControlButton.self, id: "trackpadLeft",
+                                                in: root.trackpad))
+        let rightButton = try XCTUnwrap(findView(TrackpadControlButton.self, id: "trackpadRight",
+                                                 in: root.trackpad))
+        let scrollPad = try XCTUnwrap(findView(ThumbScrollPad.self, id: "trackpadScrollPad",
+                                               in: root.trackpad))
+        for control in [leftButton, rightButton, scrollPad] {
+            XCTAssertGreaterThanOrEqual(control.bounds.width, 44)
+            XCTAssertGreaterThanOrEqual(control.bounds.height, 44)
+            XCTAssertTrue(root.trackpad.controllerFrame.contains(
+                root.trackpad.convert(control.bounds, from: control)))
+        }
+        XCTAssertTrue(root.trackpad.pillFrame.contains(root.trackpad.leftControlFrame))
+        XCTAssertTrue(root.trackpad.pillFrame.contains(root.trackpad.rightControlFrame))
+        XCTAssertTrue(root.trackpad.pillFrame.contains(root.trackpad.scrollControlFrame))
+
         let beforeLong = root.pointer
-        root.trackpad.toggleCompact()
-        if root.trackpad.mode == .compact {
-            XCTAssertTrue(root.trackpad.compactExpanded)
-            root.view.layoutIfNeeded()
-            capture("TrackpadStripExpanded", surface: preview)
-            XCTAssertTrue(root.trackpad.bounds.contains(root.trackpad.compactFrame))
-            XCTAssertGreaterThanOrEqual(root.trackpad.compactFrame.width, 156)
-            for id in ["trackpadCompactLeft", "trackpadCompactRight", "trackpadCompactScroll"] {
-                var control: UIView?
-                if let button: TrackpadControlButton = findView(TrackpadControlButton.self, id: id, in: root.trackpad) {
-                    control = button
-                } else if let rail: TrackpadScrollRail = findView(TrackpadScrollRail.self, id: id, in: root.trackpad) {
-                    control = rail
-                }
-                XCTAssertNotNil(control, id)
-                XCTAssertGreaterThanOrEqual(control?.bounds.width ?? 0, 44, id)
-                XCTAssertGreaterThanOrEqual(control?.bounds.height ?? 0, 44, id)
-            }
-        }
-        let longCenter: CGPoint
-        if root.trackpad.mode == .docked {
-            longCenter = CGPoint(x: root.trackpad.dockedFrame.midX, y: root.trackpad.dockedFrame.midY)
-        } else {
-            longCenter = CGPoint(x: root.trackpad.bounds.midX, y: root.trackpad.bounds.midY)
-        }
+        let longControllerBefore = root.trackpad.controllerFrame
+        let longCenter = CGPoint(x: root.trackpad.movementPadFrame.midX,
+                                 y: root.trackpad.movementPadFrame.midY)
         root.trackpad.beginLongPress(at: longCenter)
         XCTAssertTrue(root.trackpad.heldButtons.contains(0))
         let longMoved = await waitUntil(2) {
@@ -395,6 +422,10 @@ final class TouchTests: XCTestCase {
         root.trackpad.moveLongPress(to: CGPoint(x: longCenter.x + 30, y: longCenter.y + 10),
                                     timestamp: ProcessInfo.processInfo.systemUptime)
         XCTAssertNotEqual(root.pointer.x, beforeLong.x)
+        XCTAssertNotEqual(root.pointer.y, beforeLong.y)
+        XCTAssertGreaterThan(root.trackpad.controllerFrame.minX, longControllerBefore.minX)
+        XCTAssertGreaterThan(root.trackpad.controllerFrame.minY, longControllerBefore.minY)
+        XCTAssertTrue(root.trackpad.bounds.contains(root.trackpad.controllerFrame))
         root.trackpad.endLongPress()
         XCTAssertFalse(root.trackpad.heldButtons.contains(0))
         let longReleased = await waitUntil(3) {
@@ -403,6 +434,7 @@ final class TouchTests: XCTestCase {
         }
         XCTAssertTrue(longReleased)
         root.trackpad.cancel(fold: true)
+        XCTAssertFalse(root.trackpad.expanded)
 
         let beforeWheel = await stableEventCount(web)
         root.trackpad.beginScroll(at: 10)
@@ -458,12 +490,9 @@ final class TouchTests: XCTestCase {
             else { defaults.removeObject(forKey: "trackpadLoupe") }
         }
         root.refresh()
-        let loupeCenter: CGPoint
-        if root.trackpad.mode == .docked {
-            loupeCenter = CGPoint(x: root.trackpad.dockedFrame.midX, y: root.trackpad.dockedFrame.midY)
-        } else {
-            loupeCenter = CGPoint(x: root.trackpad.bounds.midX, y: root.trackpad.bounds.midY)
-        }
+        let loupeCenter = CGPoint(
+            x: root.pointer.x * site.container.bounds.width,
+            y: root.pointer.y * site.container.bounds.height)
         root.trackpad.beginLongPress(at: loupeCenter)
         let loupeShown = await waitUntil(5) { root.trackpad.isLoupeVisible && root.trackpad.loupeImage != nil }
         if loupeShown {
@@ -1337,12 +1366,13 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(root.cursor.inkSize, CGSize(width: 12, height: 20))
         XCTAssertEqual(root.cursor.pixelScale, 1)
         let tip = root.cursor.tipPosition
-        root.trackpad.toggleCompact()
+        root.trackpad.toggleExpanded()
         root.refresh()
         XCTAssertEqual(root.cursor.tipPosition.x, tip.x, accuracy: 0.01)
         XCTAssertEqual(root.cursor.tipPosition.y, tip.y, accuracy: 0.01)
         XCTAssertEqual(root.cursor.inkSize, CGSize(width: 12, height: 20))
-        root.trackpad.fold()
+        root.trackpad.cancel(fold: true)
+        XCTAssertFalse(root.trackpad.expanded)
         root.applyTrim(CGRect(x: -0.5, y: -0.5, width: 2, height: 2))
         let clipped = try XCTUnwrap(root.manualBounds)
         XCTAssertEqual(clipped.minX, visible.minX, accuracy: 0.001)
@@ -1409,28 +1439,44 @@ final class TouchTests: XCTestCase {
         XCTAssertNil(root.manualBounds)
     }
 
-    func testDockedTrackpadLeavesDesktopDirectTapAndMenuGestures() async throws {
+    func testPortraitMarginControllerKeepsDesktopDirectTapAndFullTracking() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {
             if let presented = root.presentedViewController { presented.dismiss(animated: false) }
             root.stop()
             root.view.layoutIfNeeded()
         }
-        guard root.trackpad.mode == .docked else { return }
+        XCTAssertTrue(root.trackpad.portraitMargin)
+        XCTAssertTrue(root.trackpad.isHintVisible)
         XCTAssertFalse(root.trackpad.isHidden)
+        let controller = root.trackpad.controllerFrame
+        let desktop = root.trackpad.visibleDesktopFrame
         let point = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: layout,
-                                                  requireOverlayHit: true))
+                                                  requireOverlayHit: false) { point in
+            let rootPoint = site.container.convert(point, to: root.view)
+            let local = root.trackpad.convert(rootPoint, from: root.view)
+            return desktop.contains(local) && !controller.contains(local)
+        })
         let rootPoint = site.container.convert(point, to: root.view)
-        XCTAssertTrue(root.view.hitTest(rootPoint, with: nil) === site.overlay)
+        let localPoint = root.trackpad.convert(rootPoint, from: root.view)
+        XCTAssertTrue(root.trackpad.point(inside: localPoint, with: nil))
+        XCTAssertTrue(root.view.hitTest(rootPoint, with: nil) === root.trackpad)
         let containerSize = site.container.bounds.size
         let before = await stableEventCount(web)
-        site.overlay.onSingleTap?(point)
+        root.trackpad.simulateTap(at: localPoint)
         let fresh = await waitSingleClick(web, since: before)
         assertSingleClick(fresh, at: layout.inverseHost(point))
         XCTAssertEqual(root.pointer.x, point.x / containerSize.width, accuracy: 0.002)
         XCTAssertEqual(root.pointer.y, point.y / containerSize.height, accuracy: 0.002)
+        XCTAssertEqual(root.cursor.tipPosition.x, rootPoint.x, accuracy: 1)
+        XCTAssertEqual(root.cursor.tipPosition.y, rootPoint.y, accuracy: 1)
         XCTAssertFalse(root.trackpad.isHidden)
-        site.overlay.onTwoFingerTap?()
+        let beforeSwipe = root.pointer
+        root.trackpad.simulateRelative(delta: CGPoint(x: 60, y: 30),
+                                       timestamp: ProcessInfo.processInfo.systemUptime)
+        XCTAssertNotEqual(root.pointer.x, beforeSwipe.x)
+        XCTAssertNotEqual(root.pointer.y, beforeSwipe.y)
+        root.trackpad.simulateTwoFingerMenu()
         let menuShown = await waitUntil(3) {
             guard let menu = root.presentedViewController as? MoreMenuController else { return false }
             return !menu.isBeingPresented && menu.view.window != nil
@@ -1438,6 +1484,93 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(menuShown)
         root.dismiss(animated: false)
         _ = await waitUntil(2) { root.presentedViewController == nil }
+    }
+
+    func testTrackpadControllerMirrorsLeftHandedClampsEdgesAndSummarizesGestures() async throws {
+        let (root, _, _, _) = try await startLivePracticeDesktop(fullBleed: true)
+        defer { root.stop(); root.view.layoutIfNeeded() }
+        root.centerPointer()
+        root.refresh()
+        let container = try XCTUnwrap(root.console?.container).bounds.size
+        let center = CGPoint(x: root.pointer.x * container.width,
+                             y: root.pointer.y * container.height)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x + 40, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 54, accuracy: 1)
+        root.trackpad.leftHanded = true
+        root.refresh()
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x - 40, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 54, accuracy: 1)
+        XCTAssertTrue(root.trackpad.controllerFrame.contains(root.trackpad.movementPadFrame))
+        XCTAssertGreaterThan(root.trackpad.movementPadFrame.midX, root.trackpad.capsuleFrame.midX)
+        XCTAssertLessThan(root.trackpad.expandButtonFrame.midX, root.trackpad.capsuleFrame.midX)
+        root.trackpad.toggleExpanded()
+        root.view.layoutIfNeeded()
+        XCTAssertLessThan(root.trackpad.scrollControlFrame.midX, root.trackpad.rightControlFrame.midX)
+        XCTAssertLessThan(root.trackpad.rightControlFrame.midX, root.trackpad.leftControlFrame.midX)
+        root.trackpad.cancel(fold: true)
+        XCTAssertFalse(root.trackpad.expanded)
+        root.trackpad.leftHanded = false
+        root.trackpad.simulateRelative(delta: CGPoint(x: 9000, y: 9000), timestamp: 0)
+        root.view.layoutIfNeeded()
+        let margin: CGFloat = 8
+        XCTAssertTrue(root.trackpad.controllerFrame.minX >= margin - 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.minY >= margin - 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.maxX <= root.trackpad.bounds.width - margin + 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.maxY <= root.trackpad.bounds.height - margin + 0.5)
+        let tipAtEdge = root.trackpad.convert(root.cursor.tipPosition, from: root.view)
+        XCTAssertFalse(root.trackpad.controllerFrame.contains(tipAtEdge))
+        root.trackpad.toggleExpanded()
+        root.view.layoutIfNeeded()
+        XCTAssertTrue(root.trackpad.controllerFrame.maxX <= root.trackpad.bounds.width - margin + 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.maxY <= root.trackpad.bounds.height - margin + 0.5)
+        if !root.floating.isHidden {
+            let floating = root.trackpad.convert(root.floating.frame, from: root.view)
+            XCTAssertFalse(floating.insetBy(dx: 1, dy: 1)
+                .intersects(root.trackpad.controllerFrame.insetBy(dx: -1, dy: -1)))
+        }
+        root.trackpad.simulateRelative(delta: CGPoint(x: -12000, y: -12000), timestamp: 0.05)
+        root.view.layoutIfNeeded()
+        XCTAssertTrue(root.trackpad.controllerFrame.minX >= margin - 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.minY >= margin - 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.maxX <= root.trackpad.bounds.width - margin + 0.5)
+        XCTAssertTrue(root.trackpad.controllerFrame.maxY <= root.trackpad.bounds.height - margin + 0.5)
+        XCTAssertFalse(root.trackpad.controllerFrame.contains(
+            root.trackpad.convert(root.cursor.tipPosition, from: root.view)))
+
+        let previousSummary = root.trackpad.onGestureSummary
+        var summaryKind: TrackpadGestureKind?
+        var summarySteps = -1
+        var summaryDuration = -1
+        root.trackpad.onGestureSummary = { kind, steps, duration in
+            previousSummary?(kind, steps, duration)
+            summaryKind = kind
+            summarySteps = steps
+            summaryDuration = duration
+        }
+        defer { root.trackpad.onGestureSummary = previousSummary }
+        let pinchPoint = CGPoint(x: root.trackpad.bounds.midX, y: root.trackpad.bounds.midY)
+        root.trackpad.simulatePinchBegan(at: pinchPoint)
+        XCTAssertTrue(root.trackpad.isInteracting)
+        root.trackpad.simulatePinchChanged(scale: 1.05, at: pinchPoint)
+        root.trackpad.simulatePinchEnded()
+        XCTAssertEqual(summaryKind, .pinch)
+        XCTAssertEqual(summarySteps, 1)
+        XCTAssertGreaterThanOrEqual(summaryDuration, 0)
+        XCTAssertFalse(root.trackpad.isInteracting)
+        root.trackpad.cancel(fold: true)
+
+        root.trackpad.idleFoldDelay = 0.08
+        root.trackpad.toggleExpanded()
+        XCTAssertTrue(root.trackpad.expanded)
+        root.trackpad.simulatePinchBegan(at: pinchPoint)
+        root.trackpad.simulatePinchChanged(scale: 1.0, at: pinchPoint)
+        try await Task.sleep(nanoseconds: 220_000_000)
+        XCTAssertTrue(root.trackpad.expanded)
+        XCTAssertTrue(root.trackpad.isInteracting)
+        root.trackpad.simulatePinchEnded()
+        let folded = await waitUntil(1.5) { !root.trackpad.expanded }
+        XCTAssertTrue(folded)
+        XCTAssertFalse(root.trackpad.isInteracting)
     }
 
     func testHomePracticeStartsLiveTrackpad() async throws {

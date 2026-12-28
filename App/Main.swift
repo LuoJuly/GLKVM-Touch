@@ -154,6 +154,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         trackpad.onScrollSummary = { ticks, durationMs in
             Diagnostics.shared.record(.trackpadScroll(ticks: ticks, durationMs: durationMs))
         }
+        trackpad.onGestureSummary = { kind, steps, durationMs in
+            Diagnostics.shared.record(.trackpadGesture(kind: kind, steps: steps, durationMs: durationMs))
+        }
+        trackpad.onDirectTap = { [weak self] point, count in
+            self?.directTapFromTrackpad(at: point, count: count)
+        }
         trackpad.onMenu = { [weak self] in self?.showMenu() }
         trackpad.onPinchBegan = { [weak self] point in
             guard let self, let site = self.console else { return }
@@ -371,8 +377,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         if !exit.isHidden { avoid.append(trackpad.convert(exit.frame, from: view)) }
         if !menu.isHidden { avoid.append(trackpad.convert(menu.frame, from: view)) }
-        trackpad.configure(visibleDesktop: desktopLocal)
         trackpad.avoidFrames = avoid
+        trackpad.configure(visibleDesktop: desktopLocal)
     }
     private func layoutFloating(animated: Bool = false) {
         guard console?.isDesktopActive == true, trimView == nil, contentFrame.width > 1, contentFrame.height > 1 else {
@@ -533,6 +539,14 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             guard let self, let site, self.console === site else { return }
             self.presentNativeLogin(for: site)
         }
+        site.relayRefresh = { [weak self, weak site] current, completion in
+            guard let self, let site, self.console === site else {
+                completion(.failure(.cancelled))
+                return
+            }
+            self.home.cloudHome.refreshRelayAccess(expectedOrigin: current, completion: completion)
+        }
+        site.relayRefreshCancel = { [weak self] in self?.home.cloudHome.cancelRelayRefresh() }
         site.onExitConsole = { [weak self] in self?.stop() }
         site.open()
         refresh()
@@ -555,7 +569,17 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         present(sheet, animated: true)
     }
-    private func directTap(at normalized: CGPoint) {
+    private func directTapFromTrackpad(at point: CGPoint, count: Int) {
+        guard let site = console, site.isDesktopActive, site.ready, !site.loading,
+              !capturing, trimView == nil else { return }
+        let rootPoint = trackpad.convert(point, to: view)
+        let containerPoint = site.container.convert(rootPoint, from: view)
+        let size = site.container.bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        directTap(at: CGPoint(x: containerPoint.x / size.width, y: containerPoint.y / size.height),
+                  count: count, fromTrackpad: true)
+    }
+    private func directTap(at normalized: CGPoint, count: Int = 1, fromTrackpad: Bool = false) {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading,
               !capturing, trimView == nil,
               normalized.x.isFinite, normalized.y.isFinite else { return }
@@ -570,7 +594,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             let keysPoint = keys.view.convert(rootPoint, from: view)
             if keys.view.bounds.contains(keysPoint) { return }
         }
-        if !directTouch, !trackpad.isHidden {
+        if !fromTrackpad, !directTouch, !trackpad.isHidden {
             let trackpadPoint = trackpad.convert(rootPoint, from: view)
             if trackpad.point(inside: trackpadPoint, with: nil) { return }
         }
@@ -587,8 +611,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                        revision: site.boundsRevision)
         updateNativeCursor()
         site.send(Command(op: "point", x: pointer.x, y: pointer.y))
-        site.send(Command(op: "down", button: 0))
-        site.send(Command(op: "up", button: 0))
+        let taps = max(1, min(2, count))
+        for _ in 0..<taps {
+            site.send(Command(op: "down", button: 0))
+            site.send(Command(op: "up", button: 0))
+        }
     }
     func suspend() {
         hardware.releaseAll()
@@ -631,7 +658,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         menu.isHidden = !connected || liveDesktop
         if liveDesktop, !didAnnounceDesktop {
             didAnnounceDesktop = true
-            toast("单指滑动移动指针并轻点点击，双指捏合缩放或轻点打开菜单")
+            toast("拖动圆点同时移动指针和控制器，单指滑动移动指针并轻点点击，双指捏合缩放或轻点打开菜单")
         }
         if console?.ready != true || console?.loading == true { capturing = false }
         hardware.isHidden = !capturing
@@ -690,6 +717,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         directTouch = false
         clearManualTrim()
         console?.close(); console = nil
+        home.cloudHome.cancelRelayRefresh()
         trackpad.cancel(fold: true)
         trackpad.isHidden = true
         message.isHidden = true
@@ -946,8 +974,20 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             detail = "未检测到可控制的画面"
         }
         let transport = site.transportLabel
+        let input: String
+        if site.isNativeTransport {
+            input = "原生输入通道"
+        } else if site.practice {
+            input = "离线练习页面输入"
+        } else if let hid = site.webHIDRouteStatus {
+            input = "网页同源输入：\(hid.label)"
+        } else if site.local != nil || site.relay != nil {
+            input = "网页输入：等待画面或同源输入通道"
+        } else {
+            input = "网页回退输入"
+        }
         let alert = UIAlertController(title:"\(mode) · \(transport)",
-            message:state + "\n传输方式：\(transport)\n" + detail + "\n设备在线状态和码率请在控制台查看", preferredStyle:.alert)
+            message:state + "\n传输方式：\(transport)\n输入：\(input)\n" + detail + "\n设备在线状态和码率请在控制台查看", preferredStyle:.alert)
         alert.addAction(UIAlertAction(title:"关闭",style:.cancel))
         present(alert,animated:true)
     }

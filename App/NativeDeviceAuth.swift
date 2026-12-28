@@ -205,7 +205,8 @@ enum NativeSetCookieParser {
                 let normalized = rawValue.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
                 if !normalized.isEmpty { domain = normalized }
             case "max-age":
-                if let seconds = TimeInterval(rawValue) { maxAge = seconds }
+                if rawValue.isEmpty { maxAge = 0 }
+                else if let seconds = TimeInterval(rawValue) { maxAge = seconds }
             case "expires":
                 expires = parseDate(rawValue)
             default:
@@ -215,9 +216,16 @@ enum NativeSetCookieParser {
         let requestHost = requestURL?.host?.lowercased() ?? ""
         let cookieDomain = domain ?? requestHost
         if let requestURL {
-            guard !requestHost.isEmpty, cookieDomain == requestHost else { return nil }
             let requestScheme = requestURL.scheme?.lowercased() ?? ""
-            guard requestScheme == "https" || requestScheme == "wss" else { return nil }
+            guard !requestHost.isEmpty, requestScheme == "https" || requestScheme == "wss" else { return nil }
+            if cookieDomain != requestHost {
+                guard name == "cloud-session",
+                      requestHost.hasSuffix("." + cookieDomain),
+                      let trusted = URL(string: "https://\(requestHost)"), Cloud.allowed(trusted),
+                      let allowedDomain = URL(string: "https://\(cookieDomain)"), Cloud.allowed(allowedDomain) else {
+                    return nil
+                }
+            }
         }
         let cookiePath: String
         if let path {
@@ -238,7 +246,8 @@ enum NativeSetCookieParser {
         } else {
             expiry = expires
         }
-        return NativeStoredCookie(name: name, value: value, domain: cookieDomain,
+        let storedDomain = requestHost.isEmpty ? cookieDomain : requestHost
+        return NativeStoredCookie(name: name, value: value, domain: storedDomain,
                                   path: cookiePath, expiresAt: expiry, secure: secure)
     }
 
@@ -286,10 +295,10 @@ final class NativeCookieJar {
         }
     }
 
-    func cookieHeader(for url: URL) -> String? {
+    private func matchingCookies(for url: URL) -> [NativeStoredCookie] {
         let scheme = url.scheme?.lowercased() ?? ""
         guard scheme == "https" || scheme == "wss", let host = url.host?.lowercased(), !host.isEmpty else {
-            return nil
+            return []
         }
         let requestPath = url.path.isEmpty ? "/" : url.path
         let current = now()
@@ -299,7 +308,7 @@ final class NativeCookieJar {
             if let expires = cookie.expiresAt, expires <= current { return true }
             return false
         }
-        let matched = cookies.filter { cookie in
+        return cookies.filter { cookie in
             if cookie.name.lowercased() == "auth_token" { return false }
             guard cookie.domain == host else { return false }
             if cookie.secure && scheme != "https" && scheme != "wss" { return false }
@@ -308,8 +317,18 @@ final class NativeCookieJar {
             if lhs.path.count != rhs.path.count { return lhs.path.count > rhs.path.count }
             return lhs.name < rhs.name
         }
+    }
+
+    func cookieHeader(for url: URL) -> String? {
+        let matched = matchingCookies(for: url)
         guard !matched.isEmpty else { return nil }
         return matched.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    func cookieFlags(for url: URL) -> (routeCookie: Bool, cloudSession: Bool) {
+        let matched = matchingCookies(for: url)
+        return (matched.contains { $0.name != "cloud-session" },
+                matched.contains { $0.name == "cloud-session" })
     }
 
     func clear() {
@@ -351,20 +370,26 @@ final class NativeURLSessionTransport: NativeDeviceTransport {
 enum NativeRelayBootstrap {
     static let maxRedirects = 3
 
-    static func strippedRedirectURL(_ location: String, relativeTo current: URL,
-                                    endpoint: NativeEndpoint) -> URL? {
-        guard let target = URL(string: location, relativeTo: current)?.absoluteURL else { return nil }
-        guard let scheme = target.scheme?.lowercased(), scheme == "https",
+    static func redirectURL(_ location: String, relativeTo current: URL,
+                            endpoint: NativeEndpoint) -> URL? {
+        let lower = location.lowercased()
+        guard !location.isEmpty, location.utf8.count <= 8192, !location.hasPrefix("//"),
+              !location.hasPrefix("#"), !location.contains("\\"), !lower.contains("%5c"),
+              !((lower.hasPrefix("http:") || lower.hasPrefix("https:")) && !lower.hasPrefix("https://")),
+              location.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f }) else { return nil }
+        guard let target = URL(string: location, relativeTo: current)?.absoluteURL,
+              target.scheme?.lowercased() == "https",
               target.host?.lowercased() == endpoint.host,
               (target.port ?? 443) == endpoint.port,
-              target.user == nil, target.password == nil else { return nil }
+              target.user == nil, target.password == nil,
+              !target.absoluteString.contains("\\") else { return nil }
         var components = URLComponents(url: target, resolvingAgainstBaseURL: false)
-        components?.query = nil
         components?.fragment = nil
         guard let clean = components?.url, clean.scheme?.lowercased() == "https",
               clean.host?.lowercased() == endpoint.host,
               (clean.port ?? 443) == endpoint.port,
-              clean.user == nil, clean.password == nil else { return nil }
+              clean.user == nil, clean.password == nil, clean.fragment == nil,
+              !clean.absoluteString.contains("\\") else { return nil }
         return clean
     }
 }

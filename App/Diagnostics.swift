@@ -107,10 +107,56 @@ enum WebHIDRouteStatus: String {
         switch self {
         case .connecting: return "正在连接"
         case .connected: return "已连接"
-        case .timeout: return "握手超时"
-        case .closed: return "已关闭"
-        case .error: return "连接失败"
-        case .unavailable: return "不可用"
+        case .timeout: return "握手超时，按键改用页面回退"
+        case .closed: return "已关闭，按键改用页面回退"
+        case .error: return "连接失败，按键改用页面回退"
+        case .unavailable: return "不可用（缺少 WebSocket 或来源受限），按键改用页面回退"
+        }
+    }
+}
+
+enum NativeRelayProbe: String {
+    case initState, authCheck
+    var label: String {
+        switch self {
+        case .initState: return "初始化探测"
+        case .authCheck: return "认证检查"
+        }
+    }
+}
+
+enum NativeRelayRoute: String {
+    case prefixed, root
+    var label: String {
+        switch self {
+        case .prefixed: return "前缀路由"
+        case .root: return "根路由"
+        }
+    }
+}
+
+enum NativeRelayPreflightCategory: String {
+    case success, routeMissing, gateway, network, cancelled
+    var label: String {
+        switch self {
+        case .success: return "成功"
+        case .routeMissing: return "路由不存在"
+        case .gateway: return "网关或响应无效"
+        case .network: return "网络不可用"
+        case .cancelled: return "已取消"
+        }
+    }
+}
+
+enum TrackpadGestureKind: String {
+    case relativeSwipe, controllerDrag, longPressDrag, pinch, pan
+    var label: String {
+        switch self {
+        case .relativeSwipe: return "全屏相对滑动"
+        case .controllerDrag: return "拖动圆点移动"
+        case .longPressDrag: return "长按拖动"
+        case .pinch: return "双指捏合"
+        case .pan: return "双指平移"
         }
     }
 }
@@ -235,6 +281,7 @@ enum DiagnosticEvent {
     case cloudAccessStart
     case cloudAccessResult
     case cloudAccessError(DiagnosticFailure)
+    case cloudAccessRefresh(success: Bool)
     case cloudSessionExpired
     case cloudLogout
     case cloudRememberOptIn(Bool)
@@ -260,6 +307,9 @@ enum DiagnosticEvent {
     case consoleAdminPasswordSheet
     case consoleAdminFill(ConsoleFillOutcome)
     case nativeRelayBootstrap(statusCode: Int, category: NativeBootstrapCategory)
+    case nativeRelayPreflight(statusCode: Int, probe: NativeRelayProbe, route: NativeRelayRoute,
+                              routeCookie: Bool, cloudSession: Bool, category: NativeRelayPreflightCategory)
+    case nativeRelayRefresh(success: Bool)
     case nativeDeviceAuth(statusCode: Int, category: NativeDeviceAuthCategory)
     case webHIDRoute(WebHIDRouteStatus)
     case webLoadingCover(WebLoadingCoverState)
@@ -280,6 +330,7 @@ enum DiagnosticEvent {
     case trackpadVisibility(Bool)
     case trackpadButton(kind: InputButtonKind, down: Bool)
     case trackpadScroll(ticks: Int, durationMs: Int)
+    case trackpadGesture(kind: TrackpadGestureKind, steps: Int, durationMs: Int)
     case hardwareMode(Bool)
     case keyboardOpened
     case keyboardClosed(keys: Int)
@@ -301,7 +352,8 @@ extension DiagnosticEvent {
         case .cloudRestore, .cloudLoginStart, .cloudLoginMFA, .cloudLoginSuccess, .cloudLoginError,
              .cloudOTPStart, .cloudOTPSuccess, .cloudOTPError, .cloudDevicesStart, .cloudDevicesResult,
              .cloudDevicesError, .cloudAccessStart, .cloudAccessResult, .cloudAccessError,
-             .cloudSessionExpired, .cloudLogout, .cloudRememberOptIn, .localConnectionValid:
+             .cloudAccessRefresh, .cloudSessionExpired, .cloudLogout, .cloudRememberOptIn,
+             .localConnectionValid:
             return .cloud
         case .keychainSessionLoad, .keychainSessionSave, .keychainSessionClear,
              .keychainCredentialLoad, .keychainCredentialSave, .keychainCredentialClear, .keychainClearAll:
@@ -310,9 +362,10 @@ extension DiagnosticEvent {
              .nativeSessionFailure, .nativeSessionInput, .consoleNavigationStart,
              .consoleNavigationFinish, .consoleNavigationFailure, .consoleContentTerminated,
              .consoleClosed, .consoleMenuOpened, .consoleAdminPasswordSheet, .consoleAdminFill,
-             .nativeRelayBootstrap, .nativeDeviceAuth, .webHIDRoute, .webLoadingCover:
+             .nativeRelayBootstrap, .nativeRelayPreflight, .nativeRelayRefresh,
+             .nativeDeviceAuth, .webHIDRoute, .webLoadingCover:
             return .console
-        case .trackpadVisibility, .trackpadButton, .trackpadScroll,
+        case .trackpadVisibility, .trackpadButton, .trackpadScroll, .trackpadGesture,
              .hardwareMode, .keyboardOpened, .keyboardClosed, .externalInputSummary:
             return .input
         }
@@ -338,8 +391,15 @@ extension DiagnosticEvent {
             }
         case .webHIDRoute(.error), .webHIDRoute(.timeout):
             return .error
-        case .webHIDRoute(.closed), .webHIDRoute(.unavailable), .webLoadingCover(.timeout):
+        case .webHIDRoute(.closed), .webHIDRoute(.unavailable), .webLoadingCover(.timeout),
+             .nativeRelayRefresh(false), .cloudAccessRefresh(false):
             return .warning
+        case .nativeRelayPreflight(_, _, _, _, _, let category):
+            switch category {
+            case .gateway, .network: return .error
+            case .routeMissing, .cancelled: return .warning
+            case .success: return .info
+            }
         case .cloudLoginError, .cloudOTPError, .cloudDevicesError, .cloudAccessError,
              .keychainSessionLoad(false), .keychainSessionSave(false), .keychainSessionClear(false),
              .keychainCredentialLoad(_, false), .keychainCredentialSave(_, false),
@@ -386,6 +446,8 @@ extension DiagnosticEvent {
         case .cloudAccessStart: return "开始请求设备中继地址"
         case .cloudAccessResult: return "设备中继地址获取成功"
         case let .cloudAccessError(kind): return "设备中继地址获取失败：\(kind.label)"
+        case let .cloudAccessRefresh(success):
+            return "刷新国内云设备中继访问：\(success ? "成功" : "失败")"
         case .cloudSessionExpired: return "国内云会话已过期"
         case .cloudLogout: return "已退出国内云登录"
         case let .cloudRememberOptIn(enabled): return "记住云密码选项：\(enabled ? "开启" : "关闭")"
@@ -412,6 +474,12 @@ extension DiagnosticEvent {
         case let .consoleAdminFill(outcome): return "管理员密码填入：\(outcome.label)"
         case let .nativeRelayBootstrap(statusCode, category):
             return "设备中继引导：HTTP \(statusCode)，\(category.label)"
+        case let .nativeRelayPreflight(statusCode, probe, route, routeCookie, cloudSession, category):
+            return "设备中继预检：\(probe.label) / \(route.label)，HTTP \(statusCode)，" +
+                "路由Cookie \(routeCookie ? "有" : "无")，云会话Cookie \(cloudSession ? "有" : "无")，" +
+                category.label
+        case let .nativeRelayRefresh(success):
+            return "刷新设备中继票据：\(success ? "成功" : "失败")"
         case let .nativeDeviceAuth(statusCode, category):
             return "设备登录认证：HTTP \(statusCode)，\(category.label)"
         case let .webHIDRoute(status): return "网页同源输入通道：\(status.label)"
@@ -445,6 +513,8 @@ extension DiagnosticEvent {
             return "触控板\(kind.label)\(down ? "按下" : "松开")"
         case let .trackpadScroll(ticks, durationMs):
             return "触控板滚动结束，共 \(ticks) 个刻度，持续 \(durationMs) 毫秒"
+        case let .trackpadGesture(kind, steps, durationMs):
+            return "触控板手势摘要：\(kind.label)，移动 \(steps) 步，持续 \(durationMs) 毫秒"
         case let .hardwareMode(enabled):
             return "外接键鼠模式\(enabled ? "开启" : "关闭")"
         case .keyboardOpened: return "打开远程键盘面板"

@@ -69,6 +69,19 @@ final class DeviceAuthTests: XCTestCase {
                     "route=alpha; Path=/; Secure; HttpOnly, session=beta; Path=/; Max-Age=60"]
                 return (Data(), try makeResponse(request, 200, headers: headers))
             case 2:
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(url.absoluteString, "https://desk.glkvm.cn/api/init/is_inited")
+                XCTAssertNil(url.query)
+                XCTAssertNil(request.value(forHTTPHeaderField: "token"))
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertNil(request.httpBody)
+                let cookies = cookieValues(request)
+                XCTAssertTrue(cookies.contains("route=alpha"))
+                XCTAssertTrue(cookies.contains("session=beta"))
+                XCTAssertFalse(cookies.contains { $0.hasPrefix("auth_token=") })
+                let data = try jsonData(["ok": true, "result": ["is_inited": true]])
+                return (data, try makeResponse(request, 200))
+            case 3:
                 XCTAssertEqual(request.httpMethod, "POST")
                 XCTAssertEqual(url.absoluteString, "https://desk.glkvm.cn/api/auth/login")
                 XCTAssertNil(request.url?.query)
@@ -84,7 +97,7 @@ final class DeviceAuthTests: XCTestCase {
                 let data = try jsonData(["ok": true, "result": ["token": deviceToken, "expire": 0]])
                 let headers = ["Set-Cookie": "auth_token=ignored; Path=/, postroute=gamma; Path=/"]
                 return (data, try makeResponse(request, 200, headers: headers))
-            case 3:
+            case 4:
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(url.absoluteString, "https://desk.glkvm.cn/api/turn/get_turn")
                 XCTAssertNil(request.url?.query)
@@ -109,11 +122,11 @@ final class DeviceAuthTests: XCTestCase {
         let client = NativeKVMDClient(endpoint: endpoint, transport: transport)
         let token = try await client.login(password: "admin-pass")
         XCTAssertEqual(token, deviceToken)
-        XCTAssertEqual(transport.requests.count, 2)
+        XCTAssertEqual(transport.requests.count, 3)
         let servers = await client.turnServers()
         XCTAssertEqual(servers.count, 1)
         XCTAssertEqual(servers.first?.urls, ["turn:relay.example:3478"])
-        XCTAssertEqual(transport.requests.count, 3)
+        XCTAssertEqual(transport.requests.count, 4)
         let wsURL = try XCTUnwrap(URL(string: "wss://desk.glkvm.cn/api/ws?auth_token=\(deviceToken)&stream=false"))
         let wsCookie = client.routingCookie(for: wsURL) ?? ""
         let wsValues = Set(wsCookie.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) })
@@ -173,7 +186,7 @@ final class DeviceAuthTests: XCTestCase {
         XCTAssertEqual(noAttrs.map { $0.name }, ["a", "b"])
     }
 
-    func testRelayRedirectFollowsSameOriginGETWithoutQueryAndPreservesCookie() async throws {
+    func testRelayRedirectQueryPrefixCookiesAndPrefixedEndpoints() async throws {
         let relay = try XCTUnwrap(URL(string: relayEntryString))
         let endpoint = try XCTUnwrap(NativeEndpoint.make(local: nil, relay: relay))
         let transport = FakeDeviceTransport { request in
@@ -183,21 +196,40 @@ final class DeviceAuthTests: XCTestCase {
                 XCTAssertEqual(request.httpMethod, "GET")
                 XCTAssertEqual(url.query, "token=cloud-secret&device=AA%3ABB")
                 return (Data(), try makeResponse(request, 302, headers: [
-                    "Location": "/remote/step?secret=redirect-query",
-                    "Set-Cookie": "route=step; Path=/; Secure"
+                    "Location": "/access/device/index.html?secret=redirect-query%2Fkeep",
+                    "Set-Cookie": "cloud-session=parent-session; Domain=.glkvm.cn; Path=/access/device; Secure, route=step; Path=/access/device; Secure"
                 ]))
-            case "/remote/step":
+            case "/access/device/index.html":
                 XCTAssertEqual(request.httpMethod, "GET")
-                XCTAssertEqual(url.absoluteString, "https://desk.glkvm.cn/remote/step")
-                XCTAssertNil(url.query)
-                XCTAssertEqual(cookieValues(request), Set(["route=step"]))
+                XCTAssertEqual(url.absoluteString,
+                               "https://desk.glkvm.cn/access/device/index.html?secret=redirect-query%2Fkeep")
+                XCTAssertEqual(cookieValues(request), Set(["route=step", "cloud-session=parent-session"]))
+                XCTAssertNil(request.value(forHTTPHeaderField: "token"))
                 return (Data(), try makeResponse(request, 200))
-            case "/api/auth/login":
+            case "/access/device/api/init/is_inited":
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertNil(url.query)
+                XCTAssertEqual(cookieValues(request), Set(["route=step", "cloud-session=parent-session"]))
+                XCTAssertNil(request.value(forHTTPHeaderField: "token"))
+                return (try jsonData(["ok": true, "result": ["is_inited": false, "country_code": "CN"]]),
+                        try makeResponse(request, 200))
+            case "/access/device/api/auth/login":
                 XCTAssertEqual(request.httpMethod, "POST")
                 XCTAssertNil(url.query)
-                XCTAssertEqual(cookieValues(request), Set(["route=step"]))
-                XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"), "https://desk.glkvm.cn/")
+                XCTAssertEqual(cookieValues(request), Set(["route=step", "cloud-session=parent-session"]))
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://desk.glkvm.cn")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Referer"),
+                               "https://desk.glkvm.cn/access/device/")
                 return (try jsonData(["ok": true, "result": ["token": "token-after-redirect"]]),
+                        try makeResponse(request, 200))
+            case "/access/device/api/turn/get_turn":
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "token"), "token-after-redirect")
+                let cookies = cookieValues(request)
+                XCTAssertTrue(cookies.contains("route=step"))
+                XCTAssertTrue(cookies.contains("cloud-session=parent-session"))
+                XCTAssertTrue(cookies.contains("auth_token=token-after-redirect"))
+                return (try jsonData(["ok": true, "result": ["uris": ["turn:x"]]]),
                         try makeResponse(request, 200))
             default:
                 XCTFail("unexpected path \(url.path)")
@@ -207,8 +239,101 @@ final class DeviceAuthTests: XCTestCase {
         let client = NativeKVMDClient(endpoint: endpoint, transport: transport)
         let token = try await client.login(password: "secret-pass")
         XCTAssertEqual(token, "token-after-redirect")
-        XCTAssertEqual(transport.requests.count, 3)
+        XCTAssertEqual(client.endpoint.routePrefix, "/access/device/")
+        XCTAssertEqual(client.endpoint.httpURL(path: "/api/auth/login")?.path,
+                       "/access/device/api/auth/login")
+        XCTAssertEqual(client.endpoint.websocketURL(path: "/api/ws", token: token)?.path,
+                       "/access/device/api/ws")
+        XCTAssertEqual(client.endpoint.websocketURL(path: "/api/media/ws", token: token)?.path,
+                       "/access/device/api/media/ws")
+        XCTAssertEqual(client.endpoint.websocketURL(path: "/janus/ws", token: token)?.path,
+                       "/access/device/janus/ws")
+        XCTAssertEqual(client.endpoint.refererString, "https://desk.glkvm.cn/access/device/")
+        let wsURL = try XCTUnwrap(client.endpoint.websocketURL(path: "/api/ws", token: token))
+        let wsCookie = client.routingCookie(for: wsURL) ?? ""
+        XCTAssertTrue(wsCookie.contains("route=step"))
+        XCTAssertTrue(wsCookie.contains("cloud-session=parent-session"))
+        XCTAssertFalse(wsCookie.contains("auth_token"))
+        let servers = await client.turnServers()
+        XCTAssertEqual(servers.first?.urls, ["turn:x"])
+        XCTAssertEqual(transport.requests.count, 5)
+        XCTAssertEqual(transport.requests.filter { $0.httpMethod == "POST" }.count, 1)
+        XCTAssertEqual(transport.requests.filter { $0.httpMethod == "GET" }.count, 4)
         client.close()
+    }
+
+    func testCookieJarCloudSessionParentNarrowedAndEmptyMaxAgeRemoval() throws {
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        let jar = NativeCookieJar(now: { now })
+        let entry = try XCTUnwrap(URL(string: "https://desk.glkvm.cn/remote/start?x=1"))
+        jar.absorb(headers: [
+            "route=abc; Path=/remote; Secure",
+            "cloud-session=parent-session; Domain=.glkvm.cn; Path=/remote/start; Secure",
+            "other=evil; Domain=.glkvm.cn; Path=/",
+            "auth_token=parent-token; Domain=.glkvm.cn; Path=/"
+        ], for: entry)
+        let desk = jar.cookieHeader(for: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/remote/start/api"))) ?? ""
+        XCTAssertTrue(desk.contains("route=abc"))
+        XCTAssertTrue(desk.contains("cloud-session=parent-session"))
+        XCTAssertFalse(desk.contains("other=evil"))
+        XCTAssertFalse(desk.contains("auth_token"))
+        XCTAssertNil(jar.cookieHeader(for: try XCTUnwrap(URL(string:
+            "https://other.glkvm.cn/remote/start/api"))))
+        XCTAssertNil(jar.cookieHeader(for: try XCTUnwrap(URL(string:
+            "https://api.glkvm.cn/remote/start/api"))))
+        XCTAssertEqual(jar.cookieFlags(for: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/remote/start/api"))).routeCookie, true)
+        XCTAssertEqual(jar.cookieFlags(for: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/remote/start/api"))).cloudSession, true)
+        jar.absorb(headers: [
+            "cloud-session=; Domain=.glkvm.cn; Path=/remote/start; Max-Age="
+        ], for: entry)
+        let removed = jar.cookieHeader(for: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/remote/start/api"))) ?? ""
+        XCTAssertFalse(removed.contains("cloud-session"))
+        XCTAssertTrue(removed.contains("route=abc"))
+        now = now.addingTimeInterval(60)
+        jar.absorb(headers: ["route=abc; Path=/remote; Secure; Max-Age=0"], for: entry)
+        XCTAssertNil(jar.cookieHeader(for: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/remote/start/api"))))
+    }
+
+    func testRedirectAndRoutePrefixSafetyRejectsAmbiguityAndTraversal() throws {
+        let relay = try XCTUnwrap(URL(string: relayEntryString))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: nil, relay: relay))
+        let current = try XCTUnwrap(URL(string: "https://desk.glkvm.cn/remote?token=old"))
+        let explicit = try XCTUnwrap(NativeRelayBootstrap.redirectURL(
+            "/access/device/index.html?x=a%2Fb#frag", relativeTo: current, endpoint: endpoint))
+        XCTAssertEqual(explicit.absoluteString, "https://desk.glkvm.cn/access/device/index.html?x=a%2Fb")
+        XCTAssertNil(explicit.fragment)
+        for bad in ["https://evil.example/x", "http://desk.glkvm.cn/x", "https://user@desk.glkvm.cn/x",
+                    "https://desk.glkvm.cn:8443/x", "//evil.example/x", "//desk.glkvm.cn/x",
+                    "\\\\evil.example\\x", "https://desk.glkvm.cn\\@evil/x",
+                    "https://desk.glkvm.cn/a%5cb", "#fragment", ""] {
+            XCTAssertNil(NativeRelayBootstrap.redirectURL(bad, relativeTo: current, endpoint: endpoint), bad)
+        }
+        XCTAssertEqual(NativeEndpoint.directoryPrefix(from: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/access/device/index.html?x=1"))), "/access/device/")
+        XCTAssertEqual(NativeEndpoint.directoryPrefix(from: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/access/device/"))), "/access/device/")
+        XCTAssertNil(NativeEndpoint.directoryPrefix(from: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/connect/?ticket=x"))))
+        XCTAssertNil(NativeEndpoint.directoryPrefix(from: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/access/a%2Fb/index.html"))))
+        XCTAssertNil(NativeEndpoint.directoryPrefix(from: try XCTUnwrap(URL(string:
+            "https://desk.glkvm.cn/access/%2e%2e/device/"))))
+        XCTAssertEqual(NativeEndpoint.sanitizeRoutePrefix("/"), "/")
+        XCTAssertEqual(NativeEndpoint.sanitizeRoutePrefix("/access/device-1/"), "/access/device-1/")
+        for bad in ["/access/../x/", "/access/a%2Fb/", "/access/a%5Cb/", "/access//x/",
+                    "/connect/", "/access/x?y/", "/access/x#y/", "access/x/", "//"] {
+            XCTAssertNil(NativeEndpoint.sanitizeRoutePrefix(bad), bad)
+        }
+        XCTAssertNil(endpoint.withRoutePrefix("/connect/"))
+        let prefixed = try XCTUnwrap(endpoint.withRoutePrefix("/access/device/"))
+        XCTAssertEqual(prefixed.refererString, "https://desk.glkvm.cn/access/device/")
+        XCTAssertNil(prefixed.httpURL(path: "//evil.example/api"))
+        XCTAssertNil(prefixed.websocketURL(path: "/api/ws?x=1", token: "t"))
     }
 
     func testBlockedCrossOriginOrDowngradeRedirectsAndRedirectLimitNeverPostLogin() async throws {
@@ -216,7 +341,7 @@ final class DeviceAuthTests: XCTestCase {
         let endpoint = try XCTUnwrap(NativeEndpoint.make(local: nil, relay: relay))
         for location in ["https://evil.example/x", "http://desk.glkvm.cn/x",
                          "https://user@desk.glkvm.cn/x", "https://desk.glkvm.cn:8443/x",
-                         "//evil.example/x"] {
+                         "//evil.example/x", "\\\\evil.example\\x", "https://desk.glkvm.cn\\@evil/x"] {
             let transport = FakeDeviceTransport { request in
                 (Data(), try makeResponse(request, 302, headers: ["Location": location]))
             }
@@ -243,8 +368,179 @@ final class DeviceAuthTests: XCTestCase {
         }
         XCTAssertEqual(loop.requests.count, 1 + NativeRelayBootstrap.maxRedirects)
         XCTAssertTrue(loop.requests.allSatisfy { $0.httpMethod == "GET" })
-        XCTAssertTrue(loop.requests.dropFirst().allSatisfy { $0.url?.query == nil })
+        XCTAssertTrue(loop.requests.allSatisfy { !($0.url?.absoluteString.contains("cloud-secret") ?? false) })
+        XCTAssertTrue(loop.requests.dropFirst().allSatisfy { $0.url?.query == "leak=1" })
         loopClient.close()
+    }
+
+    func testPreflightFailsClosedOnHTMLAndNeverPostsPassword() async throws {
+        let relay = try XCTUnwrap(URL(string: relayEntryString))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: nil, relay: relay))
+        let html = Data("<html><body>gateway login</body></html>".utf8)
+        let gateway = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.httpBody)
+            if url.path == "/remote" {
+                return (Data(), try makeResponse(request, 302, headers: [
+                    "Location": "/access/device/index.html"
+                ]))
+            }
+            if url.path == "/access/device/index.html" {
+                return (Data(), try makeResponse(request, 200))
+            }
+            if url.path == "/access/device/api/init/is_inited" {
+                return (html, try makeResponse(request, 200))
+            }
+            XCTFail("unexpected request \(url.path)")
+            return (html, try makeResponse(request, 500))
+        }
+        let gatewayClient = NativeKVMDClient(endpoint: endpoint, transport: gateway)
+        do {
+            _ = try await gatewayClient.login(password: "p")
+            XCTFail("expected gateway failure")
+        } catch let error as NativeSessionError {
+            XCTAssertEqual(error, .relayUnavailable)
+        }
+        XCTAssertEqual(gateway.requests.count, 3)
+        XCTAssertTrue(gateway.requests.allSatisfy { $0.httpMethod == "GET" })
+        gatewayClient.close()
+
+        let missing = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            if url.path == "/remote" {
+                return (Data(), try makeResponse(request, 302, headers: [
+                    "Location": "/access/device/"
+                ]))
+            }
+            if url.path == "/access/device/" {
+                return (Data(), try makeResponse(request, 200))
+            }
+            switch url.path {
+            case "/access/device/api/init/is_inited", "/access/device/api/auth/check",
+                 "/api/init/is_inited", "/api/auth/check":
+                return (Data("not found".utf8), try makeResponse(request, 404))
+            default:
+                XCTFail("unexpected path \(url.path)")
+                return (Data(), try makeResponse(request, 500))
+            }
+        }
+        let missingClient = NativeKVMDClient(endpoint: endpoint, transport: missing)
+        do {
+            _ = try await missingClient.login(password: "p")
+            XCTFail("expected route failure")
+        } catch let error as NativeSessionError {
+            XCTAssertEqual(error, .relayUnavailable)
+        }
+        XCTAssertEqual(missing.requests.count, 6)
+        XCTAssertTrue(missing.requests.allSatisfy { $0.httpMethod == "GET" })
+        XCTAssertTrue(missing.requests.allSatisfy { $0.httpBody == nil })
+        missingClient.close()
+    }
+
+    func testPreflightAuthCheckFallbackAndRootFallbackSingleCredentialPost() async throws {
+        let relay = try XCTUnwrap(URL(string: relayEntryString))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: nil, relay: relay))
+        let authCheck = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            switch url.path {
+            case "/remote":
+                return (Data(), try makeResponse(request, 302, headers: [
+                    "Location": "/access/device/index.html",
+                    "Set-Cookie": "route=r1; Path=/access/device; Secure"
+                ]))
+            case "/access/device/index.html":
+                return (Data(), try makeResponse(request, 200))
+            case "/access/device/api/init/is_inited":
+                XCTAssertEqual(cookieValues(request), Set(["route=r1"]))
+                return (Data(), try makeResponse(request, 404))
+            case "/access/device/api/auth/check":
+                XCTAssertEqual(cookieValues(request), Set(["route=r1"]))
+                return (try jsonData(["ok": false, "result": ["error": "unauthorized"]]),
+                        try makeResponse(request, 401))
+            case "/access/device/api/auth/login":
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(cookieValues(request), Set(["route=r1"]))
+                return (try jsonData(["ok": true, "result": ["token": "auth-check-token"]]),
+                        try makeResponse(request, 200))
+            default:
+                XCTFail("unexpected path \(url.path)")
+                return (Data(), try makeResponse(request, 500))
+            }
+        }
+        let authClient = NativeKVMDClient(endpoint: endpoint, transport: authCheck)
+        let token = try await authClient.login(password: "pw")
+        XCTAssertEqual(token, "auth-check-token")
+        XCTAssertEqual(authCheck.requests.filter { $0.httpMethod == "POST" }.count, 1)
+        XCTAssertEqual(authCheck.requests.filter { $0.httpMethod == "POST" }.first?.url?.path,
+                       "/access/device/api/auth/login")
+        authClient.close()
+
+        let rootFallback = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            switch url.path {
+            case "/remote":
+                return (Data(), try makeResponse(request, 302, headers: [
+                    "Location": "/access/device/"
+                ]))
+            case "/access/device/":
+                return (Data(), try makeResponse(request, 200))
+            case "/access/device/api/init/is_inited", "/access/device/api/auth/check":
+                return (Data(), try makeResponse(request, 404))
+            case "/api/init/is_inited":
+                XCTAssertEqual(request.httpMethod, "GET")
+                return (try jsonData(["ok": true, "result": ["is_inited": true]]),
+                        try makeResponse(request, 200))
+            case "/api/auth/login":
+                XCTAssertEqual(request.httpMethod, "POST")
+                return (try jsonData(["ok": true, "result": ["token": "root-token"]]),
+                        try makeResponse(request, 200))
+            default:
+                XCTFail("unexpected path \(url.path)")
+                return (Data(), try makeResponse(request, 500))
+            }
+        }
+        let rootClient = NativeKVMDClient(endpoint: endpoint, transport: rootFallback)
+        let rootToken = try await rootClient.login(password: "pw")
+        XCTAssertEqual(rootToken, "root-token")
+        XCTAssertEqual(rootClient.endpoint.routePrefix, "/")
+        XCTAssertEqual(rootFallback.requests.filter { $0.httpMethod == "POST" }.count, 1)
+        rootClient.close()
+    }
+
+    func testRelayCancellationAndClosePreventFurtherRequests() async throws {
+        let relay = try XCTUnwrap(URL(string: relayEntryString))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: nil, relay: relay))
+        let cancelled = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path == "/remote" { return (Data(), try makeResponse(request, 200)) }
+            throw CancellationError()
+        }
+        let cancelledClient = NativeKVMDClient(endpoint: endpoint, transport: cancelled)
+        do {
+            _ = try await cancelledClient.login(password: "pw")
+            XCTFail("expected cancellation")
+        } catch let error as NativeSessionError {
+            XCTAssertEqual(error, .cancelled)
+        }
+        XCTAssertEqual(cancelled.requests.count, 2)
+        XCTAssertTrue(cancelled.requests.allSatisfy { $0.httpMethod == "GET" })
+        cancelledClient.close()
+
+        let unused = FakeDeviceTransport { request in
+            XCTFail("no request expected after close")
+            return (Data(), try makeResponse(request, 200))
+        }
+        let closedClient = NativeKVMDClient(endpoint: endpoint, transport: unused)
+        closedClient.close()
+        do {
+            _ = try await closedClient.login(password: "pw")
+            XCTFail("expected cancelled")
+        } catch let error as NativeSessionError {
+            XCTAssertEqual(error, .cancelled)
+        }
+        XCTAssertTrue(unused.requests.isEmpty)
     }
 
     func testBootstrapFailureAndHttpErrorsDoNotPostLoginOrRetry() async throws {
@@ -309,12 +605,19 @@ final class DeviceAuthTests: XCTestCase {
                     "Set-Cookie": "route=r1; Path=/; Secure"
                 ]))
             case 2:
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.path, "/api/init/is_inited")
+                let cookies = cookieValues(request)
+                XCTAssertEqual(cookies, Set(["route=r1"]))
+                return (try jsonData(["ok": true, "result": ["is_inited": true]]), try makeResponse(request, 200))
+            case 3:
+                XCTAssertEqual(request.httpMethod, "POST")
                 let cookies = cookieValues(request)
                 XCTAssertEqual(cookies, Set(["route=r1"]))
                 return (try jsonData(["ok": true, "result": [:]]), try makeResponse(request, 200, headers: [
                     "Set-Cookie": "auth_token=cookie-token; Path=/; HttpOnly"
                 ]))
-            case 3:
+            case 4:
                 XCTAssertEqual(request.value(forHTTPHeaderField: "token"), "cookie-token")
                 let cookies = cookieValues(request)
                 XCTAssertTrue(cookies.contains("route=r1"))
@@ -331,7 +634,7 @@ final class DeviceAuthTests: XCTestCase {
         XCTAssertEqual(token, "cookie-token")
         let servers = await client.turnServers()
         XCTAssertEqual(servers.count, 1)
-        XCTAssertEqual(transport.requests.count, 3)
+        XCTAssertEqual(transport.requests.count, 4)
         client.close()
     }
 
@@ -402,6 +705,10 @@ final class DeviceAuthTests: XCTestCase {
 
         let failedLogin = FakeDeviceTransport { request in
             if request.httpMethod == "GET" {
+                if request.url?.path == "/api/init/is_inited" {
+                    return (try jsonData(["ok": true, "result": ["is_inited": true]]),
+                            try makeResponse(request, 200))
+                }
                 return (Data(), try makeResponse(request, 200))
             }
             return (try jsonData(["ok": false]), try makeResponse(request, 401))
@@ -422,7 +729,7 @@ final class DeviceAuthTests: XCTestCase {
             exp.fulfill()
         }
         wait(for: [exp], timeout: 3)
-        XCTAssertEqual(failedLogin.requests.count, 2)
+        XCTAssertEqual(failedLogin.requests.count, 3)
         XCTAssertEqual(failedLogin.requests.filter { $0.httpMethod == "POST" }.count, 1)
         client.close()
     }

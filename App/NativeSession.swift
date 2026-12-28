@@ -4,7 +4,7 @@ import CoreImage
 import WebRTC
 
 final class NativeKVMDClient {
-    let endpoint: NativeEndpoint
+    private(set) var endpoint: NativeEndpoint
     private let transport: NativeDeviceTransport
     private let ownsTransport: Bool
     private let cookieJar: NativeCookieJar
@@ -55,8 +55,14 @@ final class NativeKVMDClient {
         Diagnostics.shared.record(.nativeDeviceAuth(statusCode: statusCode, category: category))
     }
 
-    private func bootstrapRelayIfNeeded() async throws {
-        guard !endpoint.isLocal else { return }
+    private func ensureActive() throws {
+        if closed || Task.isCancelled { throw NativeSessionError.cancelled }
+    }
+
+    private func bootstrapRelayIfNeeded() async throws -> URL {
+        guard !endpoint.isLocal else {
+            return endpoint.relayEntry ?? endpoint.origin
+        }
         guard let entry = endpoint.relayEntry else {
             recordBootstrap(0, .httpFailure)
             throw NativeSessionError.relayUnavailable
@@ -64,6 +70,7 @@ final class NativeKVMDClient {
         var current = entry
         var redirects = 0
         while true {
+            try ensureActive()
             var request = URLRequest(url: current)
             request.httpMethod = "GET"
             request.timeoutInterval = 15
@@ -75,6 +82,7 @@ final class NativeKVMDClient {
             let response: HTTPURLResponse
             do {
                 let output = try await transport.send(request)
+                try ensureActive()
                 response = output.1
             } catch is CancellationError {
                 recordBootstrap(0, .cancelled)
@@ -100,7 +108,7 @@ final class NativeKVMDClient {
             cookieJar.absorb(response: response, for: current)
             if (300..<400).contains(response.statusCode) {
                 guard let location = NativeSetCookieParser.header("Location", from: response),
-                      let next = NativeRelayBootstrap.strippedRedirectURL(
+                      let next = NativeRelayBootstrap.redirectURL(
                         location, relativeTo: current, endpoint: endpoint) else {
                     recordBootstrap(response.statusCode, .redirectBlocked)
                     throw NativeSessionError.relayUnavailable
@@ -118,14 +126,138 @@ final class NativeKVMDClient {
                 throw NativeSessionError.relayUnavailable
             }
             recordBootstrap(response.statusCode, redirects > 0 ? .redirectFollowed : .success)
-            return
+            return current
         }
+    }
+
+    private func recordPreflight(_ statusCode: Int, probe: NativeRelayProbe, route: NativeRelayRoute,
+                                 flags: (routeCookie: Bool, cloudSession: Bool),
+                                 category: NativeRelayPreflightCategory) {
+        Diagnostics.shared.record(.nativeRelayPreflight(statusCode: statusCode, probe: probe, route: route,
+                                                       routeCookie: flags.routeCookie,
+                                                       cloudSession: flags.cloudSession,
+                                                       category: category))
+    }
+
+    private func probeRequest(_ candidate: NativeEndpoint, path: String, probe: NativeRelayProbe,
+                              route: NativeRelayRoute) async throws -> (Data, HTTPURLResponse) {
+        try ensureActive()
+        guard let url = candidate.httpURL(path: path) else {
+            throw NativeSessionError.invalidOrigin
+        }
+        let flags = cookieJar.cookieFlags(for: url)
+        let request = NativeHTTP.request(url: url, method: "GET", accept: "application/json",
+                                         timeout: 10, routingCookie: cookieJar.cookieHeader(for: url))
+        let output: (Data, HTTPURLResponse)
+        do {
+            output = try await transport.send(request)
+            try ensureActive()
+        } catch is CancellationError {
+            recordPreflight(0, probe: probe, route: route, flags: flags, category: .cancelled)
+            throw NativeSessionError.cancelled
+        } catch let error as URLError where error.code == .cancelled {
+            recordPreflight(0, probe: probe, route: route, flags: flags, category: .cancelled)
+            throw NativeSessionError.cancelled
+        } catch let error as NativeSessionError {
+            if error == .cancelled {
+                recordPreflight(0, probe: probe, route: route, flags: flags, category: .cancelled)
+                throw error
+            }
+            recordPreflight(0, probe: probe, route: route, flags: flags, category: .network)
+            throw NativeSessionError.loginUnavailable
+        } catch {
+            recordPreflight(0, probe: probe, route: route, flags: flags, category: .network)
+            throw NativeSessionError.loginUnavailable
+        }
+        let (data, http) = output
+        guard sameOrigin(http.url ?? url) else {
+            recordPreflight(http.statusCode, probe: probe, route: route, flags: flags, category: .gateway)
+            throw NativeSessionError.invalidOrigin
+        }
+        cookieJar.absorb(response: http, for: url)
+        return (data, http)
+    }
+
+    private static func isKVMDInitResponse(_ data: Data, statusCode: Int) -> Bool {
+        guard statusCode == 200,
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let object = raw as? [String: Any],
+              object["ok"] as? Bool == true,
+              let result = object["result"] as? [String: Any],
+              result["is_inited"] as? Bool != nil else { return false }
+        return true
+    }
+
+    private static func isKVMDAuthCheckResponse(_ data: Data, statusCode: Int) -> Bool {
+        guard let raw = try? JSONSerialization.jsonObject(with: data),
+              let object = raw as? [String: Any],
+              let ok = object["ok"] as? Bool,
+              let result = object["result"] as? [String: Any] else { return false }
+        if statusCode == 200, ok { return true }
+        guard statusCode == 401 || statusCode == 403, !ok,
+              let error = result["error"] as? String, !error.isEmpty else { return false }
+        return true
+    }
+
+    private func probeBase(_ candidate: NativeEndpoint, route: NativeRelayRoute) async throws -> Bool {
+        let initProbe = try await probeRequest(candidate, path: "/api/init/is_inited",
+                                               probe: .initState, route: route)
+        let status = initProbe.1.statusCode
+        if Self.isKVMDInitResponse(initProbe.0, statusCode: status) {
+            let flags = cookieJar.cookieFlags(for: candidate.httpURL(path: "/api/auth/login") ?? candidate.origin)
+            recordPreflight(status, probe: .initState, route: route, flags: flags, category: .success)
+            return true
+        }
+        guard status == 404 || status == 405 else {
+            let flags = cookieJar.cookieFlags(for: candidate.httpURL(path: "/api/auth/login") ?? candidate.origin)
+            recordPreflight(status, probe: .initState, route: route, flags: flags, category: .gateway)
+            throw NativeSessionError.relayUnavailable
+        }
+        let missingFlags = cookieJar.cookieFlags(for: candidate.httpURL(path: "/api/auth/check") ?? candidate.origin)
+        recordPreflight(status, probe: .initState, route: route, flags: missingFlags, category: .routeMissing)
+        let checkProbe = try await probeRequest(candidate, path: "/api/auth/check",
+                                                probe: .authCheck, route: route)
+        let checkStatus = checkProbe.1.statusCode
+        let checkFlags = cookieJar.cookieFlags(for: candidate.httpURL(path: "/api/auth/check") ?? candidate.origin)
+        if Self.isKVMDAuthCheckResponse(checkProbe.0, statusCode: checkStatus) {
+            recordPreflight(checkStatus, probe: .authCheck, route: route, flags: checkFlags, category: .success)
+            return true
+        }
+        if checkStatus == 404 || checkStatus == 405 {
+            recordPreflight(checkStatus, probe: .authCheck, route: route, flags: checkFlags, category: .routeMissing)
+            return false
+        }
+        recordPreflight(checkStatus, probe: .authCheck, route: route, flags: checkFlags, category: .gateway)
+        throw NativeSessionError.relayUnavailable
+    }
+
+    private func preflightRelay(landingURL: URL) async throws -> NativeEndpoint {
+        var prefixes: [String] = []
+        if let directory = NativeEndpoint.directoryPrefix(from: landingURL) {
+            prefixes.append(directory)
+        }
+        if !prefixes.contains("/") { prefixes.append("/") }
+        for prefix in prefixes {
+            try ensureActive()
+            guard let candidate = endpoint.withRoutePrefix(prefix) else { continue }
+            let route: NativeRelayRoute = prefix == "/" ? .root : .prefixed
+            if try await probeBase(candidate, route: route) {
+                return candidate
+            }
+        }
+        throw NativeSessionError.relayUnavailable
     }
 
     func login(password: String) async throws -> String {
         do {
-            try Task.checkCancellation()
-            try await bootstrapRelayIfNeeded()
+            try ensureActive()
+            if !endpoint.isLocal {
+                let landing = try await bootstrapRelayIfNeeded()
+                try ensureActive()
+                let verified = try await preflightRelay(landingURL: landing)
+                try ensureActive()
+                endpoint = verified
+            }
             guard let url = endpoint.httpURL(path: "/api/auth/login") else {
                 throw NativeSessionError.invalidOrigin
             }
@@ -136,11 +268,13 @@ final class NativeKVMDClient {
                 routingCookie: cookieJar.cookieHeader(for: url))
             if !endpoint.isLocal {
                 request.setValue("https://\(endpoint.host)", forHTTPHeaderField: "Origin")
-                request.setValue("https://\(endpoint.host)/", forHTTPHeaderField: "Referer")
+                request.setValue(endpoint.refererString, forHTTPHeaderField: "Referer")
             }
+            try ensureActive()
             let output: (Data, HTTPURLResponse)
             do {
                 output = try await transport.send(request)
+                try ensureActive()
             } catch is CancellationError {
                 recordAuth(0, .cancelled)
                 throw NativeSessionError.cancelled
@@ -184,11 +318,14 @@ final class NativeKVMDClient {
     }
 
     func turnServers() async -> [NativeIceServer] {
-        guard let token, let url = endpoint.httpURL(path: "/api/turn/get_turn") else { return [] }
+        guard !closed, !Task.isCancelled, let token,
+              let url = endpoint.httpURL(path: "/api/turn/get_turn") else { return [] }
         let request = NativeHTTP.request(url: url, method: "GET", token: token, timeout: 8,
                                          routingCookie: cookieJar.cookieHeader(for: url))
         do {
+            try ensureActive()
             let (data, response) = try await transport.send(request)
+            try ensureActive()
             guard let http = response as? HTTPURLResponse, sameOrigin(http.url) else { return [] }
             cookieJar.absorb(response: http, for: url)
             return NativeTurnParser.parse(data: data, statusCode: http.statusCode)
@@ -661,7 +798,7 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
 }
 
 final class NativeWebRTCSession {
-    private let endpoint: NativeEndpoint
+    private var endpoint: NativeEndpoint
     private let preference: NativeTransportPreference
     private var peer: NativeWebRTCPeer?
     private var direct: NativeDirectStream?
@@ -703,8 +840,10 @@ final class NativeWebRTCSession {
         Task { [weak self] in
             do {
                 let token = try await client.login(password: password)
+                let verifiedEndpoint = client.endpoint
                 DispatchQueue.main.async {
                     guard let self, !self.closed else { return }
+                    self.endpoint = verifiedEndpoint
                     self.token = token
                     self.startFallbackSocket(token: token)
                     let initial = NativeTransportPolicy.initial(preference: self.preference)

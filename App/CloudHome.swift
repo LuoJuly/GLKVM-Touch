@@ -1,5 +1,13 @@
 import UIKit
 
+enum CloudRelayRefreshError: Error, Equatable {
+    case unavailable
+    case cancelled
+    case expired
+    case originChanged
+    case failed
+}
+
 @MainActor
 final class CloudHome: UIView, UITextFieldDelegate {
     private enum Busy: Equatable {
@@ -29,6 +37,9 @@ final class CloudHome: UIView, UITextFieldDelegate {
     private var remembered: RememberedCredential?
     private var remember = false
     private(set) var openedIdentity: DeviceCredentialIdentity?
+    private var openedMAC: String?
+    private var relayRefreshTask: Task<Void, Never>?
+    private var relayRefreshGeneration = 0
     private var devices: [ChinaCloudDevice] = []
     private var restored = false
     private var listLoaded = false
@@ -118,6 +129,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
     func configure(store: CloudSessionStore? = nil, client: ChinaCloudClient? = nil,
                    credentials: CredentialStore? = nil) {
         stopTask()
+        cancelRelayRefresh()
         if let store { self.store = store }
         if let client { self.client = client }
         if let credentials { self.credentialStore = credentials }
@@ -130,6 +142,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
         remember = false
         rememberSwitch.isOn = false
         openedIdentity = nil
+        openedMAC = nil
         devices = []
         listLoaded = false
         busy = .none
@@ -769,7 +782,9 @@ final class CloudHome: UIView, UITextFieldDelegate {
             return
         }
         stopTask()
+        cancelRelayRefresh()
         openedIdentity = nil
+        openedMAC = nil
         let gen = generation
         let token = session.token
         var requestClient = client
@@ -785,6 +800,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
                 self.task = nil
                 self.busy = .none
                 self.openedIdentity = DeviceCredentialIdentity.cloud(account: session.account, deviceID: device.id)
+                self.openedMAC = mac
                 Diagnostics.shared.record(.cloudAccessResult)
                 self.render()
                 self.onRelay(url)
@@ -801,11 +817,88 @@ final class CloudHome: UIView, UITextFieldDelegate {
         }
     }
 
+    func cancelRelayRefresh() {
+        relayRefreshGeneration += 1
+        relayRefreshTask?.cancel()
+        relayRefreshTask = nil
+    }
+
+    func refreshRelayAccess(expectedOrigin: URL,
+                            completion: @escaping (Result<URL, CloudRelayRefreshError>) -> Void) {
+        cancelRelayRefresh()
+        let refreshGen = relayRefreshGeneration
+        guard let session, let mac = openedMAC, !mac.isEmpty,
+              let identity = openedIdentity else {
+            Diagnostics.shared.record(.cloudAccessRefresh(success: false))
+            completion(.failure(.unavailable))
+            return
+        }
+        guard expectedOrigin.scheme?.lowercased() == "https",
+              let expectedHost = expectedOrigin.host?.lowercased(), !expectedHost.isEmpty,
+              Cloud.allowed(expectedOrigin) else {
+            Diagnostics.shared.record(.cloudAccessRefresh(success: false))
+            completion(.failure(.unavailable))
+            return
+        }
+        let expectedPort = expectedOrigin.port ?? 443
+        let token = session.token
+        var requestClient = client
+        requestClient.token = token
+        relayRefreshTask = Task { [weak self] in
+            do {
+                let url = try await requestClient.access(mac: mac)
+                guard let self else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                guard !Task.isCancelled, self.relayRefreshGeneration == refreshGen,
+                      self.session?.token == token, self.openedMAC == mac,
+                      self.openedIdentity == identity else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                self.relayRefreshTask = nil
+                guard Cloud.allowed(url), url.scheme?.lowercased() == "https",
+                      url.host?.lowercased() == expectedHost, (url.port ?? 443) == expectedPort,
+                      url.user == nil, url.password == nil else {
+                    Diagnostics.shared.record(.cloudAccessRefresh(success: false))
+                    completion(.failure(.originChanged))
+                    return
+                }
+                Diagnostics.shared.record(.cloudAccessRefresh(success: true))
+                completion(.success(url))
+            } catch {
+                guard let self else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                guard !Task.isCancelled, self.relayRefreshGeneration == refreshGen,
+                      self.session?.token == token, self.openedMAC == mac,
+                      self.openedIdentity == identity else {
+                    completion(.failure(.cancelled))
+                    return
+                }
+                self.relayRefreshTask = nil
+                if Self.expired(error) {
+                    Diagnostics.shared.record(.cloudAccessRefresh(success: false))
+                    self.expireSession()
+                    completion(.failure(.expired))
+                } else if let cloud = error as? ChinaCloudError, cloud == .cancelled {
+                    completion(.failure(.cancelled))
+                } else {
+                    Diagnostics.shared.record(.cloudAccessRefresh(success: false))
+                    completion(.failure(.failed))
+                }
+            }
+        }
+    }
+
     func signOut() { _ = resetSession(notifyWeb: true, clearCredentials: false) }
     @discardableResult func forgetSession() -> Bool { resetSession(notifyWeb: false, clearCredentials: true) }
 
     private func resetSession(notifyWeb: Bool, clearCredentials: Bool) -> Bool {
         stopTask()
+        cancelRelayRefresh()
         session = nil
         pending = nil
         pendingAccount = ""
@@ -825,6 +918,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
         passwordField.remask()
         otpField.text = nil
         openedIdentity = nil
+        openedMAC = nil
         var cleared = true
         do {
             try store.clear()
@@ -859,6 +953,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
 
     private func expireSession() {
         stopTask()
+        cancelRelayRefresh()
         session = nil
         pending = nil
         pendingAccount = ""
@@ -882,6 +977,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
             Diagnostics.shared.record(.keychainSessionClear(success: false))
         }
         openedIdentity = nil
+        openedMAC = nil
         fillRememberedForm()
         Diagnostics.shared.record(.cloudSessionExpired)
         notice = "登录已过期，请重新登录。"
