@@ -1,0 +1,88 @@
+GLKVM Touch 非商用源码共享许可 1.0
+GLKVM Touch Noncommercial Source-Sharing License 1.0
+
+版权所有 © 2026 LuoJuly 及各贡献者。保留未明确授予的权利。
+
+1. 适用范围
+本许可适用于以本许可发布的 GLKVM Touch 原创代码、资源及文档（以下称“本软件”）。
+第三方组件、独立依赖和商标仍受其各自条款约束。本许可不授予商标权。
+
+2. 非商用授权
+在遵守本许可的前提下，各权利人就其有权授权的部分，授予你全球性、免费、
+非独占的许可，允许出于非商业目的使用、复制、研究、修改、构建和分发本软件
+及其衍生作品。衍生作品指基于本软件创作、包含或改编本软件受著作权保护的
+部分的作品。仅通过公开协议互操作的独立程序不因此成为衍生作品。
+
+3. 禁止商用
+未经相关权利人另行书面授权，禁止以取得商业利益、收入、报酬或竞争优势为目的
+使用本软件或其衍生作品。禁止的行为包括销售、收费代签或分发、付费服务、
+广告变现、商业产品捆绑，以及用于营利性业务运营。免费提供不当然构成非商业用途。
+
+4. 源码公开和相同许可
+私人修改且仅供本人非商业自用时，无须公开。向他人提供本软件或衍生作品的
+副本、安装包或下载，或通过网络向他人提供其功能时，必须同时履行以下义务。
+  a. 保留原有著作权声明、署名和本许可全文，明确标示修改内容和日期。
+  b. 按本许可原文许可本软件及衍生作品，不得附加限制本许可所授权利的条款。
+  c. 从首次提供时起，在公开、免费、无须注册的网址提供与所提供版本完全对应的
+     完整源码，并在分发页面、应用内或服务界面显著提供该链接。链接须在提供期间
+     及最后一次提供该版本后至少三年内保持可用。
+  d. 完整源码包括适合修改的原始文件、全部改动、构建脚本、依赖版本与构建说明。
+     仅提供二进制、混淆代码或补丁不符合要求。可独立取得的第三方依赖可提供其
+     来源及版本。无须公开私人密钥、账号凭据、签名证书或用户数据。
+
+5. 终止及免责
+违反本许可时，所获授权自动终止。法律强制允许的使用不受本许可限制。
+在法律允许的最大范围内，本软件按现状提供，不提供任何明示或默示担保。
+权利人及贡献者不承担因使用或无法使用本软件产生的损害责任。
+中英文如有不一致，以中文为准。
+
+English translation
+
+Copyright © 2026 LuoJuly and contributors. All rights not expressly granted are reserved.
+
+1. Scope
+This license applies to the original code, assets and documentation of GLKVM Touch
+released under it (the Software). Third-party components, independent dependencies
+and trademarks remain subject to their own terms. No trademark rights are granted.
+
+2. Noncommercial grant
+Subject to these terms, each rights holder grants you a worldwide, royalty-free,
+nonexclusive license, to the extent of their rights, to use, copy, study, modify,
+build and distribute the Software and derivative works for noncommercial purposes.
+A derivative work is one based on the Software that incorporates or adapts its
+copyrightable expression. An independent program does not become a derivative
+work solely through interoperability over a public protocol.
+
+3. No commercial use
+Separate written permission from the relevant rights holders is required for use
+of the Software or derivatives to obtain commercial benefit, revenue, compensation
+or competitive advantage. Examples include sales, paid signing or distribution,
+paid services, advertising revenue, commercial bundling and operating a for-profit
+business. Offering the Software free of charge does not by itself make a use
+noncommercial.
+
+4. Public source and same license
+Private modifications solely for your own noncommercial use need not be published.
+If you provide others with copies, builds, downloads or network access to the
+functionality of the Software or a derivative, you must do all of the following.
+  a. Retain copyright notices, attribution and this complete license. Identify and
+     date your changes.
+  b. License the Software and derivative works under these unchanged terms, with
+     no additional restrictions on the rights granted here.
+  c. From the first offering, make the complete corresponding source for the exact
+     version offered publicly available at no cost, without registration. Display
+     the link prominently on the distribution page, in the app or in the service.
+     Keep it available throughout the offering and for at least three years after
+     the last time you offer that version.
+  d. Include preferred editable sources, all modifications, build scripts, dependency
+     versions and build instructions. Binaries, obfuscated files or patches alone do
+     not qualify. For independently available third-party dependencies, references
+     to sources and versions suffice. Private keys, account credentials, signing
+     certificates and user data need not be published.
+
+5. Termination and disclaimer
+Your rights under this license terminate automatically upon violation. Mandatory
+statutory rights are unaffected. To the fullest extent allowed by law, the Software
+is provided as is, without express or implied warranties. Rights holders and
+contributors are not liable for damages arising from use or inability to use the
+Software. In case of conflict, the Chinese text controls.

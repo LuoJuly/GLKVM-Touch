@@ -1,0 +1,61 @@
+name: GLKVMTouch
+options:
+  deploymentTarget:
+    iOS: '16.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    TARGETED_DEVICE_FAMILY: '1'
+    DEVELOPMENT_LANGUAGE: zh-Hans
+    MARKETING_VERSION: '0.4.0'
+    CURRENT_PROJECT_VERSION: '20'
+    GENERATE_INFOPLIST_FILE: YES
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: 159.0.0
+targets:
+  GLKVMTouch:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: [Resources]
+      - path: App/Resources
+        buildPhase: resources
+      - path: LICENSE
+        buildPhase: resources
+    dependencies:
+      - package: WebRTC
+        product: WebRTC
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.luojuly.GLKVMTouch
+        TARGETED_DEVICE_FAMILY: '1'
+        OTHER_LDFLAGS: "$(inherited) -ObjC"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: GLKVM Touch
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连接你手动指定的局域网 KVM 设备。
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  TouchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        excludes: ["*.cjs"]
+    dependencies:
+      - target: GLKVMTouch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.luojuly.GLKVMTouch.Tests
+schemes:
+  GLKVMTouch:
+    build:
+      targets:
+        GLKVMTouch: all
+    test:
+      targets: [TouchTests]

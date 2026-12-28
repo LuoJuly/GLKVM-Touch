@@ -1,0 +1,130 @@
+import UIKit
+
+final class Keys: UIViewController {
+    var send: ([String]) -> Void = { _ in }
+    var closed: (Int) -> Void = { _ in }
+    var closeRequested: (() -> Void)?
+    private let compact: Bool
+    private var sent = 0
+    private var didNotifyClosed = false
+    private let rows = UIStackView()
+    private let pagePicker = UISegmentedControl(items:["PC","快捷键","功能键"])
+    private var modifiers: [String] = []
+    private let map = ["Ctrl":"ControlLeft","Alt":"AltLeft","Win":"MetaLeft","Shift":"ShiftLeft",
+                       "Esc":"Escape","退格":"Backspace","空格":"Space","回车":"Enter","Del":"Delete",
+                       "↑":"ArrowUp","←":"ArrowLeft","↓":"ArrowDown","→":"ArrowRight",
+                       "PgUp":"PageUp","PgDn":"PageDown","Caps":"CapsLock","菜单":"ContextMenu"]
+    init(compact: Bool = false) {
+        self.compact = compact
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    static func compactPanelHeight(for size: CGSize) -> CGFloat {
+        let portrait = size.width <= size.height
+        return max(180, (size.height * (portrait ? 0.34 : 0.55)).rounded())
+    }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = compact ? UIColor(white:0.075,alpha:1) : UIColor(white:0.115,alpha:1)
+        let root = UIStackView()
+        root.axis = .vertical; root.spacing = compact ? 4 : 8
+        root.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(root)
+        let safe = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            root.leadingAnchor.constraint(equalTo:safe.leadingAnchor,constant: compact ? 5 : 8),
+            root.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant: compact ? -5 : -8),
+            root.topAnchor.constraint(equalTo:safe.topAnchor,constant: compact ? 4 : 10),
+            root.bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant: compact ? -2 : -5)
+        ])
+        pagePicker.selectedSegmentIndex = 0
+        pagePicker.addAction(UIAction { [weak self] _ in self?.render() }, for:.valueChanged)
+        pagePicker.accessibilityIdentifier = compact ? "compactKeyboardPage" : "keyboardPage"
+        if compact {
+            pagePicker.selectedSegmentTintColor = UIColor(white:0.27,alpha:1)
+            pagePicker.backgroundColor = UIColor(white:0.14,alpha:1)
+            pagePicker.setTitleTextAttributes([.foregroundColor: UIColor.white.withAlphaComponent(0.62),
+                                               .font: UIFont.systemFont(ofSize:12,weight:.medium)], for:.normal)
+            pagePicker.setTitleTextAttributes([.foregroundColor: UIColor.white,
+                                               .font: UIFont.systemFont(ofSize:12,weight:.semibold)], for:.selected)
+        }
+        let close = action("xmark","关闭键盘") { [weak self] in
+            guard let self else { return }
+            if self.compact { self.closeRequested?() } else { self.dismiss(animated:true) }
+        }
+        close.accessibilityIdentifier = compact ? "compactKeyboardClose" : "keyboardClose"
+        close.widthAnchor.constraint(equalToConstant: compact ? 34 : 44).isActive = true
+        let top = UIStackView(arrangedSubviews:[pagePicker,close])
+        top.spacing = 4
+        top.heightAnchor.constraint(equalToConstant: compact ? 30 : 39).isActive = true
+        root.addArrangedSubview(top)
+        rows.axis = .vertical; rows.spacing = compact ? 3 : 4; rows.distribution = .fillEqually
+        root.addArrangedSubview(rows)
+        render()
+    }
+    func notifyClosed() {
+        guard !didNotifyClosed else { return }
+        didNotifyClosed = true
+        closed(sent)
+    }
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed || presentingViewController == nil { notifyClosed() }
+    }
+    private func code(_ key: String) -> String {
+        if key.count == 1, let c = key.first, c.isASCII && (c.isLetter || c.isNumber) {
+            return (c.isNumber ? "Digit" : "Key") + key.uppercased()
+        }
+        return map[key] ?? key
+    }
+    private func press(_ label: String) {
+        let parts = label.split(separator:"+").map { code(String($0)) }
+        if ["Ctrl","Alt","Shift","Win"].contains(label), let value = parts.first {
+            if let i = modifiers.firstIndex(of:value) { modifiers.remove(at:i) }
+            else { modifiers.append(value) }
+        } else {
+            let all = modifiers + parts.filter { !modifiers.contains($0) }
+            sent += 1
+            send(all)
+            modifiers.removeAll()
+        }
+        render()
+    }
+    private func render() {
+        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let layout: [[String]]
+        if pagePicker.selectedSegmentIndex == 1 {
+            modifiers.removeAll()
+            layout = [["Ctrl+C","Ctrl+V","Ctrl+X"],["Ctrl+A","Ctrl+Z","Ctrl+S"],
+                      ["Alt+F4","Ctrl+W","Win+D"],["Win+Tab","Win+P","Alt+Shift"],
+                      ["Alt+Tab","Ctrl+Alt+Del"]]
+        } else if pagePicker.selectedSegmentIndex == 2 {
+            layout = [["Esc","Ctrl","Shift","Alt","Win","退格"],
+                      ["F1","F2","F3","F4","F5","F6"],["F7","F8","F9","F10","F11","F12"],
+                      ["Insert","Home","PgUp","Del","End","PgDn"],["←","↑","↓","→","回车"]]
+        } else {
+            layout = [["Esc","Ctrl","Shift","Alt","Win","退格"]] +
+                ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"].map { $0.map { String($0) } } +
+                [["Tab","Caps","空格","菜单","回车"]]
+        }
+        for labels in layout {
+            let row = UIStackView()
+            row.spacing = compact ? 3 : 4; row.distribution = .fillEqually
+            for key in labels {
+                let b = UIButton(type:.system)
+                b.setTitle(key,for:.normal)
+                b.titleLabel?.font = .systemFont(ofSize: 14, weight: compact ? .medium : .regular)
+                b.titleLabel?.adjustsFontSizeToFitWidth = true
+                b.titleLabel?.minimumScaleFactor = 0.55
+                b.tintColor = .white
+                b.backgroundColor = modifiers.contains(code(key)) ? .systemIndigo : UIColor(white: compact ? 0.20 : 0.24,alpha:1)
+                b.layer.cornerRadius = compact ? 5 : 6
+                b.accessibilityIdentifier = "\(compact ? "compactKey" : "key")-\(key)"
+                if compact { b.accessibilityLabel = key }
+                b.addAction(UIAction { [weak self] _ in self?.press(key) },for:.touchUpInside)
+                row.addArrangedSubview(b)
+            }
+            rows.addArrangedSubview(row)
+        }
+    }
+}

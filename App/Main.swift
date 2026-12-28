@@ -1,0 +1,1035 @@
+import UIKit
+import WebKit
+
+@main
+final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        Diagnostics.shared.record(.memoryWarning)
+    }
+}
+
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene else { return }
+        Diagnostics.shared.record(.launch)
+        let win = UIWindow(windowScene: scene)
+        win.rootViewController = Desktop()
+        win.makeKeyAndVisible()
+        window = win
+    }
+    func sceneWillResignActive(_ scene: UIScene) {
+        Diagnostics.shared.record(.sceneInactive)
+        (window?.rootViewController as? Desktop)?.suspend()
+    }
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        Diagnostics.shared.record(.sceneActive)
+        (window?.rootViewController as? Desktop)?.refresh()
+    }
+}
+
+func textLabel(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight = .regular, _ color: UIColor = .white) -> UILabel {
+    let v = UILabel()
+    v.font = .systemFont(ofSize: size, weight: weight)
+    v.textColor = color
+    v.text = text
+    v.numberOfLines = 0
+    return v
+}
+func action(_ icon: String, _ title: String, _ callback: @escaping () -> Void) -> UIButton {
+    var style = UIButton.Configuration.plain()
+    style.image = UIImage(systemName: icon)
+    style.baseForegroundColor = .white
+    style.contentInsets = .zero
+    let button = UIButton(configuration: style, primaryAction: UIAction { _ in callback() })
+    button.accessibilityLabel = title
+    return button
+}
+
+final class Desktop: UIViewController, UIGestureRecognizerDelegate {
+    let trackpad = Trackpad()
+    let cursor = NativeCursorView()
+    let hardware = Hardware(frame:.zero)
+    let floating = LiveFloatingControl()
+    private var capturing = false
+    private var nativeModeSent: Bool?
+    let home = Home()
+    let message = textLabel("", 14, .medium)
+    let loader = UIActivityIndicatorView(style: .medium)
+    private(set) var console: Console?
+    private var directTouch = false
+    private(set) var pointer = CGPoint(x: 0.5, y: 0.5)
+    private var initialPointerPending = false
+    private(set) var manualBounds: CGRect?
+    private var manualRevision: Int?
+    private var manualViewport: CGSize?
+    private var trimView: ScreenTrimView?
+    private var editorRevision: Int?
+    private var editorViewport: CGSize?
+    private var lastPreview: (point: CGPoint, viewport: CGRect, bounds: CGRect, revision: Int)?
+    private var dismissTask: DispatchWorkItem?
+    private var didAnnounceDesktop = false
+    private var externalInputEvents = 0
+    private var lastLoggedViewportSize = CGSize.zero
+    private var twoFingerMenuGesture: UITapGestureRecognizer?
+    private var blankMenuGesture: UITapGestureRecognizer?
+    private var embeddedKeys: Keys?
+    private var refreshing = false
+    private var refreshAgain = false
+    private let prefs = UserDefaults.standard
+    var keyboardPanel: Keys? { embeddedKeys }
+    lazy var exit = action("rectangle.portrait.and.arrow.right", "退出控制台") { [weak self] in self?.stop() }
+    lazy var menu = action("line.3.horizontal", "菜单") { [weak self] in self?.showMenu() }
+    override var prefersStatusBarHidden: Bool { console != nil }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = ink
+        prefs.register(defaults: ["trackpadSpeed": 1.0,"trackpadScrollSpeed": 1.0,
+                                  "trackpadLeftHanded": false,"trackpadLoupe": true])
+        view.addSubview(home)
+        home.portal = { [weak self] in self?.start(false) }
+        home.relay = { [weak self] url in
+            guard let self else { return }
+            self.start(false, relay: url, deviceIdentity: self.home.cloudHome.openedIdentity)
+        }
+        home.practice = { [weak self] in self?.start(true, desktopOverride: true) }
+        home.local = { [weak self] url in
+            self?.start(false, local: url, deviceIdentity: DeviceCredentialIdentity.local(url: url))
+        }
+        home.clear = { [weak self] in self?.confirmClear() }
+        home.prefs = { [weak self] in self?.settings() }
+        home.logs = { [weak self] in self?.showLogs() }
+        home.onLogoutWeb = { [weak self] in self?.clearCloudWebData() }
+        for b in [exit, menu] {
+            b.layer.cornerRadius = 22; b.layer.cornerCurve = .circular; b.clipsToBounds = true
+            b.backgroundColor = UIColor(white:0.14,alpha:0.86)
+        }
+        exit.configuration?.baseForegroundColor = .systemPink
+        message.backgroundColor = ink.withAlphaComponent(0.95)
+        message.textAlignment = .center
+        message.layer.cornerRadius = 14
+        message.clipsToBounds = true
+        message.isHidden = true
+        message.isUserInteractionEnabled = false
+        loader.color = mint
+        floating.onKeyboard = { [weak self] in
+            guard let self else { return }
+            self.floating.setExpanded(false, animated: true)
+            self.keyboard()
+        }
+        floating.onMouse = { [weak self] in
+            guard let self else { return }
+            self.floating.setExpanded(false, animated: true)
+            self.toggleDirectTouch()
+        }
+        floating.onMore = { [weak self] in
+            guard let self else { return }
+            self.floating.setExpanded(false, animated: true)
+            self.showMenu()
+        }
+        floating.onExpansionChanged = { [weak self] _ in self?.layoutFloating(animated: true) }
+        [hardware, trackpad, cursor, exit, menu, floating, message, loader].forEach(view.addSubview)
+        hardware.send = { [weak self] c in
+            guard let self else { return }
+            self.externalInputEvents += 1
+            if c.op == "down" || c.op == "wheel" {
+                self.floating.setExpanded(false, animated: true)
+            }
+            self.console?.send(c)
+        }
+        trackpad.onRelativeMove = { [weak self] delta in self?.follow(delta) }
+        trackpad.onButton = { [weak self] button, down in
+            self?.trackpadButton(button, down: down)
+        }
+        trackpad.onClick = { [weak self] count in self?.clickCurrent(count: count) }
+        trackpad.onScrollStep = { [weak self] steps in self?.scrollBy(steps: steps) }
+        trackpad.onScrollSummary = { ticks, durationMs in
+            Diagnostics.shared.record(.trackpadScroll(ticks: ticks, durationMs: durationMs))
+        }
+        trackpad.onMenu = { [weak self] in self?.showMenu() }
+        trackpad.onPinchBegan = { [weak self] point in
+            guard let self, let site = self.console else { return }
+            site.trackpadPinchBegan(at: site.container.convert(point, from: self.trackpad))
+        }
+        trackpad.onPinchChanged = { [weak self] scale, point in
+            guard let self, let site = self.console else { return }
+            site.trackpadPinchChanged(scale, at: site.container.convert(point, from: self.trackpad))
+        }
+        trackpad.onPinchEnded = { [weak self] in self?.console?.trackpadPinchEnded() }
+        trackpad.onPanBegan = { [weak self] in self?.console?.trackpadPanBegan() }
+        trackpad.onPanChanged = { [weak self] translation in self?.console?.trackpadPanChanged(translation) }
+        trackpad.onPanEnded = { [weak self] in self?.console?.trackpadPanEnded() }
+        trackpad.pointerLocation = { [weak self] in self?.pointerInTrackpad() ?? .zero }
+        trackpad.snapshotProvider = { [weak self] point, completion in
+            guard let self, let site = self.console else { completion(nil); return }
+            let containerPoint = site.container.convert(point, from: self.trackpad)
+            site.snapshotForLoupe(atContainerPoint: containerPoint, completion: completion)
+        }
+        let twoFinger = UITapGestureRecognizer(target: self, action: #selector(twoFingerMenu(_:)))
+        twoFinger.numberOfTapsRequired = 1
+        twoFinger.numberOfTouchesRequired = 2
+        twoFinger.cancelsTouchesInView = true
+        twoFinger.delegate = self
+        view.addGestureRecognizer(twoFinger)
+        twoFingerMenuGesture = twoFinger
+        let blank = UITapGestureRecognizer(target: self, action: #selector(blankMenu(_:)))
+        blank.numberOfTapsRequired = 1
+        blank.numberOfTouchesRequired = 1
+        blank.cancelsTouchesInView = false
+        blank.delegate = self
+        view.addGestureRecognizer(blank)
+        blankMenuGesture = blank
+        refresh()
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard touch.type == .direct || touch.type == .pencil else { return false }
+        guard let site = console, site.isDesktopActive, presentedViewController == nil else { return false }
+        let location = touch.location(in: view)
+        if let keys = embeddedKeys, keys.view.frame.contains(location) { return false }
+        if !floating.isHidden, floating.frame.contains(location) { return false }
+        if gestureRecognizer === twoFingerMenuGesture {
+            if !capturing, contentFrame.contains(location) { return false }
+            return true
+        }
+        if gestureRecognizer === blankMenuGesture {
+            return !usable.contains(location)
+        }
+        return true
+    }
+    @objc private func twoFingerMenu(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, console?.isDesktopActive == true else { return }
+        showMenu()
+    }
+    @objc private func blankMenu(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, console?.isDesktopActive == true else { return }
+        showMenu()
+    }
+    private func clearCloudWebData(completion: (() -> Void)? = nil) {
+        WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+                                                modifiedSince: .distantPast) {
+            DispatchQueue.main.async { completion?() }
+        }
+    }
+    private func confirmClear() {
+        let dialog = UIAlertController(title: "清除本机云登录数据？",
+            message: "将退出原生登录、删除保存的账号、会话令牌、已记住的云密码和设备管理员密码，并清除此 App 的网页缓存、Cookie 和登录信息。再次连接需要重新登录，不会解绑 RM10。", preferredStyle: .alert)
+        dialog.addAction(UIAlertAction(title: "取消", style: .cancel))
+        dialog.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
+            guard let self else { return }
+            self.home.isUserInteractionEnabled = false
+            let cleared = self.home.cloudHome.forgetSession()
+            Diagnostics.shared.record(.clearLocalData(cleared))
+            self.clearCloudWebData { [weak self] in
+                self?.home.isUserInteractionEnabled = true
+                self?.toast(cleared ? "已清除本机云登录数据" : "云网页数据已清除，但钥匙串中的登录信息可能未删除")
+            }
+        })
+        present(dialog, animated: true)
+    }
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let bounds = view.safeAreaLayoutGuide.layoutFrame
+        let loggedSize = CGSize(width: CGFloat(Int(bounds.width.rounded())), height: CGFloat(Int(bounds.height.rounded())))
+        if loggedSize != lastLoggedViewportSize {
+            lastLoggedViewportSize = loggedSize
+            Diagnostics.shared.record(.viewport(width: Int(loggedSize.width), height: Int(loggedSize.height),
+                                                landscape: bounds.width > bounds.height))
+        }
+        home.frame = bounds
+        exit.frame = CGRect(x:bounds.minX+12,y:bounds.minY+4,width:44,height:44)
+        menu.frame = CGRect(x:bounds.maxX-56,y:bounds.minY+4,width:44,height:44)
+        message.frame = CGRect(x: bounds.minX + 10, y: bounds.minY + 12, width: bounds.width - 20, height: 65)
+        loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        if let keys = embeddedKeys { keys.view.frame = keyboardFrame }
+        console?.container.frame = contentFrame
+        trackpad.frame = contentFrame
+        hardware.frame = contentFrame
+        console?.containerDidResize()
+        clearTrimIfStale()
+        guard trimView == nil else { return }
+        applyInitialPointerIfNeeded()
+        layoutTrackpad()
+        layoutFloating()
+        layoutTrackpad()
+        updateNativeCursor()
+    }
+    private var usable: CGRect {
+        view.safeAreaLayoutGuide.layoutFrame
+    }
+    private var compactKeyboardHeight: CGFloat {
+        Keys.compactPanelHeight(for: view.bounds.size)
+    }
+    private var keyboardFrame: CGRect {
+        guard embeddedKeys != nil else { return .zero }
+        let height = compactKeyboardHeight
+        return CGRect(x: view.bounds.minX, y: view.bounds.maxY - height, width: view.bounds.width, height: height)
+    }
+    private var contentFrame: CGRect {
+        guard embeddedKeys != nil else { return usable }
+        let bottom = min(usable.maxY, view.bounds.maxY - compactKeyboardHeight)
+        return CGRect(x: usable.minX, y: usable.minY, width: usable.width, height: max(0, bottom - usable.minY))
+    }
+    private var activeViewport: CGRect {
+        if let frame = console?.container.frame, frame.width > 1, frame.height > 1 { return frame }
+        return contentFrame
+    }
+    private var visibleDesktopRect: CGRect {
+        let viewport = activeViewport
+        let bounds = pointerBounds
+        return CGRect(x: viewport.minX + bounds.minX * viewport.width,
+                      y: viewport.minY + bounds.minY * viewport.height,
+                      width: bounds.width * viewport.width,
+                      height: bounds.height * viewport.height)
+    }
+    private var reportedBounds: CGRect {
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard let raw = console?.visibleBounds else { return unit }
+        let x = raw.minX, y = raw.minY, w = raw.width, h = raw.height
+        guard x.isFinite, y.isFinite, w.isFinite, h.isFinite, w > 0, h > 0 else { return unit }
+        let left = min(1, max(0, x)), top = min(1, max(0, y))
+        let width = min(w, 1 - left), height = min(h, 1 - top)
+        guard width > 0, height > 0 else { return unit }
+        return CGRect(x: left, y: top, width: width, height: height)
+    }
+    private var pointerBounds: CGRect {
+        let visible = reportedBounds
+        guard let trim = manualBounds else { return visible }
+        let clipped = trim.intersection(visible)
+        return clipped.isNull || clipped.width <= 0.0001 || clipped.height <= 0.0001 ? visible : clipped
+    }
+    private func clearTrimIfStale() {
+        let revision = console?.boundsRevision
+        let size = activeViewport.size
+        let ready = console?.ready == true
+        if manualBounds != nil && (!ready || manualRevision != revision || manualViewport != size) {
+            manualBounds = nil
+            manualRevision = nil
+            manualViewport = nil
+            lastPreview = nil
+        }
+        if trimView != nil && (!ready || editorRevision != revision || editorViewport != size) {
+            closeTrim()
+            lastPreview = nil
+        }
+    }
+    private func clearManualTrim() {
+        manualBounds = nil
+        manualRevision = nil
+        manualViewport = nil
+        lastPreview = nil
+        closeTrim()
+    }
+    private func closeTrim() {
+        guard let editor = trimView else { return }
+        editor.removeFromSuperview()
+        trimView = nil
+        editorRevision = nil
+        editorViewport = nil
+    }
+    private func clampPointer() {
+        let bounds = pointerBounds
+        pointer.x = min(bounds.maxX, max(bounds.minX, pointer.x))
+        pointer.y = min(bounds.maxY, max(bounds.minY, pointer.y))
+    }
+    private func applyInitialPointerIfNeeded() {
+        guard initialPointerPending, console != nil else { return }
+        let viewport = activeViewport
+        guard view.bounds.width > 1, view.bounds.height > 1,
+              viewport.width > 1, viewport.height > 1,
+              let site = console, site.ready, !site.loading, site.isDesktopActive else { return }
+        initialPointerPending = false
+        let bounds = pointerBounds
+        pointer = CGPoint(x: bounds.midX, y: bounds.midY)
+        clampPointer()
+        lastPreview = nil
+    }
+    private func pointerInTrackpad() -> CGPoint {
+        let viewport = activeViewport
+        guard viewport.width > 1, viewport.height > 1 else { return .zero }
+        let tip = CGPoint(x: viewport.minX + pointer.x * viewport.width,
+                          y: viewport.minY + pointer.y * viewport.height)
+        return trackpad.convert(tip, from: view)
+    }
+    private func layoutTrackpad() {
+        guard trackpad.bounds.width > 1, trackpad.bounds.height > 1 else { return }
+        clampPointer()
+        let desktopLocal = trackpad.convert(visibleDesktopRect, from: view)
+        var avoid: [CGRect] = []
+        if !floating.isHidden, floating.bounds.width > 1 {
+            let expandedHeight = max(floating.frame.height, LiveFloatingControl.expandedHeight)
+            let expandedRect = CGRect(x: floating.frame.minX, y: floating.frame.maxY - expandedHeight,
+                                      width: floating.frame.width, height: expandedHeight)
+            avoid.append(trackpad.convert(expandedRect, from: view))
+        }
+        if !exit.isHidden { avoid.append(trackpad.convert(exit.frame, from: view)) }
+        if !menu.isHidden { avoid.append(trackpad.convert(menu.frame, from: view)) }
+        trackpad.configure(visibleDesktop: desktopLocal)
+        trackpad.avoidFrames = avoid
+    }
+    private func layoutFloating(animated: Bool = false) {
+        guard console?.isDesktopActive == true, trimView == nil, contentFrame.width > 1, contentFrame.height > 1 else {
+            floating.deactivate()
+            floating.isHidden = true
+            return
+        }
+        floating.isHidden = false
+        floating.alpha = 1
+        let area = contentFrame
+        let margin: CGFloat = 6
+        let width: CGFloat = 44
+        let desiredHeight = floating.isExpanded ? LiveFloatingControl.expandedHeight : 44
+        let height = min(desiredHeight, max(44, area.height - margin * 2))
+        let x = area.maxX - margin - width
+        let minY = area.minY + 4
+        let maxY = max(minY, area.maxY - margin - height)
+        var y = maxY
+        let occupied = trackpad.occupiedControlFrame
+        if !trackpad.isHidden, occupied.width > 1, occupied.height > 1 {
+            let controlRect = trackpad.convert(occupied, to: view).insetBy(dx: -2, dy: -2)
+            func overlaps(_ candidateY: CGFloat) -> Bool {
+                CGRect(x: x, y: candidateY, width: width, height: height).intersects(controlRect)
+            }
+            if overlaps(y) {
+                let above = controlRect.minY - margin - height
+                let below = controlRect.maxY + margin
+                if above >= minY, above <= maxY, !overlaps(above) {
+                    y = above
+                } else if below >= minY, below <= maxY, !overlaps(below) {
+                    y = below
+                } else {
+                    var candidate = maxY
+                    while candidate >= minY {
+                        if !overlaps(candidate) { y = candidate; break }
+                        candidate -= 10
+                    }
+                }
+            }
+        }
+        let target = CGRect(x: x, y: y, width: width, height: height)
+        if animated, !UIAccessibility.isReduceMotionEnabled, floating.frame != target {
+            UIView.animate(withDuration: 0.18, delay: 0,
+                           options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+                self.floating.frame = target
+                self.floating.layoutIfNeeded()
+            }
+        } else {
+            floating.frame = target
+            floating.setNeedsLayout()
+            floating.layoutIfNeeded()
+        }
+    }
+    private func updateNativeCursor() {
+        guard trimView == nil, let site = console, site.ready, !site.loading, !capturing,
+              site.isDesktopActive else {
+            cursor.isHidden = true
+            return
+        }
+        let viewport = activeViewport
+        let bounds = pointerBounds
+        let clip = visibleDesktopRect
+        guard clip.width >= 1, clip.height >= 1 else { cursor.isHidden = true; return }
+        let tip = CGPoint(x: viewport.minX + (min(bounds.maxX, max(bounds.minX, pointer.x))) * viewport.width,
+                          y: viewport.minY + (min(bounds.maxY, max(bounds.minY, pointer.y))) * viewport.height)
+        cursor.isHidden = false
+        cursor.update(clip: clip, tip: tip, pixelScale: 1)
+    }
+    private func follow(_ delta: CGPoint) {
+        let viewport = activeViewport
+        guard viewport.width > 1, viewport.height > 1, trimView == nil,
+              let site = console, site.ready, !site.loading, site.isDesktopActive else { return }
+        let bounds = pointerBounds
+        pointer.x = min(bounds.maxX, max(bounds.minX, pointer.x + delta.x / viewport.width))
+        pointer.y = min(bounds.maxY, max(bounds.minY, pointer.y + delta.y / viewport.height))
+        syncPointerMove(force: true)
+        updateNativeCursor()
+    }
+    private func trackpadButton(_ button: Int, down: Bool) {
+        guard trimView == nil, let console, console.ready, !console.loading else { return }
+        if down {
+            floating.setExpanded(false, animated: true)
+            syncPointerMove(force: true)
+            console.send(Command(op: "down", button: button))
+        } else {
+            console.send(Command(op: "up", button: button))
+        }
+        if let kind = InputButtonKind(rawValue: button == 0 ? "left" : (button == 2 ? "right" : "")) {
+            Diagnostics.shared.record(.trackpadButton(kind: kind, down: down))
+        }
+    }
+    private func clickCurrent(count: Int) {
+        guard trimView == nil, let console, console.ready, !console.loading, !capturing else { return }
+        floating.setExpanded(false, animated: true)
+        syncPointerMove(force: true)
+        let taps = max(1, min(2, count))
+        for _ in 0..<taps {
+            console.send(Command(op: "down", button: 0))
+            console.send(Command(op: "up", button: 0))
+        }
+    }
+    private func scrollBy(steps: Int) {
+        guard trimView == nil, let console, console.ready, !console.loading, steps != 0 else { return }
+        let bounded = max(-8, min(8, steps))
+        console.send(Command(op: "wheel", y: CGFloat(bounded * 120)))
+    }
+    private func syncPointerMove(force: Bool = false) {
+        guard trimView == nil, let console, console.ready else { return }
+        clampPointer()
+        let viewport = activeViewport
+        let bounds = pointerBounds
+        let revision = console.boundsRevision
+        guard viewport.width > 1, viewport.height > 1 else { return }
+        if !force, let last = lastPreview, last.point == pointer, last.viewport == viewport,
+           last.bounds == bounds, last.revision == revision { return }
+        lastPreview = (point: pointer, viewport: viewport, bounds: bounds, revision: revision)
+        console.send(Command(op: "point", x: pointer.x, y: pointer.y))
+    }
+    private func syncPreview(force: Bool) {
+        guard trimView == nil, let console, console.ready else { return }
+        clampPointer()
+        let viewport = activeViewport
+        let bounds = pointerBounds
+        let revision = console.boundsRevision
+        guard viewport.width > 1, viewport.height > 1 else { return }
+        if !force, let last = lastPreview, last.point == pointer, last.viewport == viewport,
+           last.bounds == bounds, last.revision == revision { return }
+        lastPreview = (point: pointer, viewport: viewport, bounds: bounds, revision: revision)
+        console.send(Command(op: "preview", x: pointer.x, y: pointer.y))
+    }
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        suspend()
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.refresh() }
+    }
+    func start(_ practice: Bool, local: URL? = nil, relay: URL? = nil,
+               deviceIdentity: DeviceCredentialIdentity? = nil, desktopOverride: Bool = false) {
+        stop()
+        didAnnounceDesktop = false
+        pointer = CGPoint(x: 0.5, y: 0.5)
+        initialPointerPending = true
+        clearManualTrim()
+        lastPreview = nil
+        nativeModeSent = nil
+        cursor.isHidden = true
+        let site = Console(practice: practice, local: local, relay: relay,
+                           deviceIdentity: deviceIdentity, desktopOverride: desktopOverride)
+        console = site
+        view.insertSubview(site.container, belowSubview: hardware)
+        view.insertSubview(trackpad, aboveSubview: site.container)
+        site.container.frame = usable
+        trackpad.frame = contentFrame
+        site.stateChanged = { [weak self] in self?.refresh() }
+        site.failed = { [weak self] msg in self?.toast(msg) }
+        site.onMenuRequest = { [weak self] in self?.showMenu() }
+        site.onDirectTap = { [weak self] point in self?.directTap(at: point) }
+        site.onRetryNative = { [weak self, weak site] in
+            guard let self, let site, self.console === site else { return }
+            self.presentNativeLogin(for: site)
+        }
+        site.onExitConsole = { [weak self] in self?.stop() }
+        site.open()
+        refresh()
+        if site.canUseNative, site.isNativeTransport {
+            presentNativeLogin(for: site)
+        }
+    }
+    private func presentNativeLogin(for site: Console) {
+        guard console === site, let identity = site.deviceIdentity,
+              presentedViewController == nil else { return }
+        let sheet = AdminPasswordSheet(identity: identity, filler: site, purpose: .nativeWebRTC)
+        sheet.isModalInPresentation = true
+        sheet.onCancel = { [weak self, weak site] in
+            guard let self, let site, self.console === site else { return }
+            self.stop()
+        }
+        sheet.onFallback = { [weak self, weak site] in
+            guard let self, let site, self.console === site else { return }
+            site.switchToWebKit(fullPage: false)
+        }
+        present(sheet, animated: true)
+    }
+    private func directTap(at normalized: CGPoint) {
+        guard let site = console, site.isDesktopActive, site.ready, !site.loading,
+              !capturing, trimView == nil,
+              normalized.x.isFinite, normalized.y.isFinite else { return }
+        let containerSize = site.container.bounds.size
+        guard containerSize.width > 1, containerSize.height > 1 else { return }
+        let containerPoint = CGPoint(x: normalized.x * containerSize.width,
+                                     y: normalized.y * containerSize.height)
+        let rootPoint = site.container.convert(containerPoint, to: view)
+        if let keys = embeddedKeys, keys.view.frame.contains(rootPoint) { return }
+        if let presented = presentedViewController {
+            guard let keys = presented as? Keys, keys.isViewLoaded, keys.view.window != nil else { return }
+            let keysPoint = keys.view.convert(rootPoint, from: view)
+            if keys.view.bounds.contains(keysPoint) { return }
+        }
+        if !directTouch, !trackpad.isHidden {
+            let trackpadPoint = trackpad.convert(rootPoint, from: view)
+            if trackpad.point(inside: trackpadPoint, with: nil) { return }
+        }
+        let bounds = pointerBounds
+        guard normalized.x >= bounds.minX - 0.001, normalized.x <= bounds.maxX + 0.001,
+              normalized.y >= bounds.minY - 0.001, normalized.y <= bounds.maxY + 0.001 else { return }
+        pointer = CGPoint(x: min(bounds.maxX, max(bounds.minX, normalized.x)),
+                          y: min(bounds.maxY, max(bounds.minY, normalized.y)))
+        floating.setExpanded(false, animated: true)
+        lastPreview = nil
+        layoutTrackpad()
+        layoutFloating()
+        lastPreview = (point: pointer, viewport: activeViewport, bounds: bounds,
+                       revision: site.boundsRevision)
+        updateNativeCursor()
+        site.send(Command(op: "point", x: pointer.x, y: pointer.y))
+        site.send(Command(op: "down", button: 0))
+        site.send(Command(op: "up", button: 0))
+    }
+    func suspend() {
+        hardware.releaseAll()
+        trackpad.cancel(fold: true)
+        lastPreview = nil
+        nativeModeSent = nil
+        cursor.isHidden = true
+        closeTrim()
+        console?.send(Command(op: "hide"))
+    }
+    func refresh() {
+        guard isViewLoaded else { return }
+        if refreshing {
+            refreshAgain = true
+            return
+        }
+        refreshing = true
+        defer { refreshing = false }
+        repeat {
+            refreshAgain = false
+            refreshNow()
+        } while refreshAgain
+    }
+    private func refreshNow() {
+        guard isViewLoaded else { return }
+        clearTrimIfStale()
+        let liveDesktop = console?.isDesktopActive == true
+        if embeddedKeys != nil, !liveDesktop {
+            closeKeyboardPanel()
+            view.layoutIfNeeded()
+        }
+        guard trimView == nil else { return }
+        applyInitialPointerIfNeeded()
+        clampPointer()
+        let connected = console != nil
+        view.backgroundColor = connected ? .black : UIColor(white:0.977,alpha:1)
+        setNeedsStatusBarAppearanceUpdate()
+        home.isHidden = connected
+        exit.isHidden = !connected || liveDesktop
+        menu.isHidden = !connected || liveDesktop
+        if liveDesktop, !didAnnounceDesktop {
+            didAnnounceDesktop = true
+            toast("单指滑动移动指针并轻点点击，双指捏合缩放或轻点打开菜单")
+        }
+        if console?.ready != true || console?.loading == true { capturing = false }
+        hardware.isHidden = !capturing
+        if capturing {
+            if !hardware.isFirstResponder { hardware.becomeFirstResponder() }
+        } else {
+            hardware.releaseAll(); hardware.resignFirstResponder()
+        }
+        let speed = CGFloat(prefs.double(forKey: "trackpadSpeed"))
+        trackpad.sensitivity = speed.isFinite && speed > 0 ? min(2.2, max(0.35, speed)) : 1
+        let scrollSpeed = CGFloat(prefs.double(forKey: "trackpadScrollSpeed"))
+        trackpad.scrollSpeed = scrollSpeed.isFinite && scrollSpeed > 0 ? min(2.5, max(0.25, scrollSpeed)) : 1
+        trackpad.leftHanded = prefs.bool(forKey: "trackpadLeftHanded")
+        trackpad.loupeEnabled = prefs.bool(forKey: "trackpadLoupe")
+        hardware.scrollFactor = trackpad.scrollSpeed
+        trackpad.isHidden = capturing || directTouch || !liveDesktop ||
+            console?.ready != true || console?.loading == true
+        if trackpad.isHidden {
+            trackpad.cancel(fold: true)
+            lastPreview = nil
+        }
+        floating.setDirectTouch(directTouch)
+        let ready = console?.ready == true && console?.loading == false
+        if ready {
+            let native = !capturing
+            if nativeModeSent != native {
+                console?.send(Command(op: native ? "native" : "remote"))
+                nativeModeSent = native
+            }
+        } else {
+            nativeModeSent = nil
+        }
+        let interactive = ready && liveDesktop && !capturing && trimView == nil
+        console?.send(Command(op: interactive ? "show" : "hide"))
+        if console?.ready == true, !trackpad.isHidden { syncPreview(force: false) }
+        if !liveDesktop { floating.deactivate() }
+        layoutTrackpad()
+        layoutFloating()
+        layoutTrackpad()
+        updateNativeCursor()
+        if console?.loading == true, console?.isNativeTransport != true {
+            loader.startAnimating()
+        } else {
+            loader.stopAnimating()
+        }
+        view.setNeedsLayout()
+    }
+    private func back() {
+        suspend()
+        if console?.back() != true { stop() }
+    }
+    func stop() {
+        suspend()
+        closeKeyboardPanel()
+        initialPointerPending = false
+        directTouch = false
+        clearManualTrim()
+        console?.close(); console = nil
+        trackpad.cancel(fold: true)
+        trackpad.isHidden = true
+        message.isHidden = true
+        setNeedsStatusBarAppearanceUpdate(); setNeedsUpdateOfHomeIndicatorAutoHidden()
+        refresh()
+    }
+    private func reload() {
+        suspend()
+        console?.page?.reload()
+    }
+    func toggleDirectTouch() {
+        guard console?.ready == true else { toast("尚未识别到远程画面\n请先登录并打开 RM10 控制台"); return }
+        if capturing { toggleHardware(); return }
+        directTouch.toggle()
+        refresh()
+        Diagnostics.shared.record(.trackpadVisibility(!trackpad.isHidden))
+    }
+    func toggleHardware() {
+        guard console?.ready == true else { toast("请先打开设备控制画面"); return }
+        if closeKeyboardPanel() { view.layoutIfNeeded() }
+        floating.setExpanded(false, animated: true)
+        suspend()
+        capturing.toggle()
+        directTouch = false
+        refresh()
+        Diagnostics.shared.record(.hardwareMode(capturing))
+        if !capturing {
+            Diagnostics.shared.record(.externalInputSummary(events: externalInputEvents))
+            externalInputEvents = 0
+        }
+        toast(capturing ? "外接键鼠已开启，画面内输入发往远端\n从菜单可退出外接键鼠" : "已恢复触控板")
+    }
+    private func menuActions(site: Console) -> [LiveMenuAction] {
+        var items: [LiveMenuAction] = [
+            LiveMenuAction(id: "keyboard", icon: "keyboard", title: "远程键盘", destructive: false) { [weak self] in
+                self?.keyboard()
+            },
+            LiveMenuAction(id: "tools", icon: "slider.horizontal.3", title: "工具", destructive: false) { [weak self] in
+                self?.settings()
+            }
+        ]
+        let trackpadTitle = directTouch ? "恢复触控板模式" : "切换到直接触摸"
+        items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
+                                     destructive: false) { [weak self] in
+            self?.toggleDirectTouch()
+        })
+        if capturing {
+            items.append(LiveMenuAction(id: "hardware", icon: "rectangle.and.hand.point.up.left",
+                                        title: "退出外接键鼠模式", destructive: false) { [weak self] in
+                self?.toggleHardware()
+            })
+        }
+        items.append(LiveMenuAction(id: "status", icon: "wifi", title: "连接状态", destructive: false) { [weak self] in
+            self?.showStatus()
+        })
+        items.append(LiveMenuAction(id: "reset", icon: "scope", title: "指针和缩放复位", destructive: false) { [weak self] in
+            self?.centerPointer()
+        })
+        if site.canFillAdminPassword, !site.isNativeTransport {
+            items.append(LiveMenuAction(id: "admin", icon: "key", title: "设备管理员密码", destructive: false) { [weak self] in
+                self?.showAdminPassword()
+            })
+        }
+        if site.isNativeTransport {
+            let title = site.isDesktopActive ? "显示完整网页（WebKit）" : "切换网页版（WebKit）"
+            let fullPage = site.isDesktopActive
+            items.append(LiveMenuAction(id: "full", icon: "globe", title: title,
+                                        destructive: false) { [weak self] in
+                self?.console?.switchToWebKit(fullPage: fullPage)
+            })
+        } else if site.canToggleDesktopPresentation {
+            if site.isDesktopActive {
+                items.append(LiveMenuAction(id: "full", icon: "rectangle.on.rectangle", title: "显示完整网页",
+                                            destructive: false) { [weak self] in
+                    self?.console?.setFullWebPage(true)
+                })
+            } else if site.isFullWebPagePreferred {
+                items.append(LiveMenuAction(id: "full", icon: "rectangle.on.rectangle", title: "仅显示远程桌面",
+                                            destructive: false) { [weak self] in
+                    self?.console?.setFullWebPage(false)
+                })
+            } else if site.isWebDesktopPending {
+                items.append(LiveMenuAction(id: "full", icon: "rectangle.on.rectangle", title: "显示完整网页",
+                                            destructive: false) { [weak self] in
+                    self?.console?.setFullWebPage(true)
+                })
+            }
+        }
+        items.append(LiveMenuAction(id: "logs", icon: "doc.text", title: "运行日志", destructive: false) { [weak self] in
+            self?.showLogs()
+        })
+        items.append(LiveMenuAction(id: "exit", icon: "rectangle.portrait.and.arrow.right", title: "退出控制台",
+                                    destructive: true) { [weak self] in
+            self?.stop()
+        })
+        return items
+    }
+    private func showMenu() {
+        guard let site = console, presentedViewController == nil else { return }
+        if site.isDesktopActive {
+            if closeKeyboardPanel() { view.layoutIfNeeded() }
+            showMoreMenu(site: site)
+            return
+        }
+        Diagnostics.shared.record(.consoleMenuOpened)
+        hardware.releaseAll()
+        trackpad.cancel(fold: true)
+        let sheet = UIAlertController(title: "菜单", message: nil, preferredStyle: .actionSheet)
+        for item in menuActions(site: site) {
+            let style: UIAlertAction.Style = item.destructive ? .destructive : .default
+            sheet.addAction(UIAlertAction(title: item.title, style: style) { _ in
+                DispatchQueue.main.async { item.run() }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        let source: UIView = menu.isHidden ? view : menu
+        sheet.popoverPresentationController?.sourceView = source
+        sheet.popoverPresentationController?.sourceRect = menu.isHidden
+            ? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1) : menu.bounds
+        present(sheet, animated: true)
+    }
+    private func showMoreMenu(site: Console) {
+        Diagnostics.shared.record(.consoleMenuOpened)
+        hardware.releaseAll()
+        trackpad.cancel(fold: true)
+        floating.setExpanded(false, animated: false)
+        present(MoreMenuController(items: menuActions(site: site)), animated: true)
+    }
+    func centerPointer() {
+        guard let site = console else { return }
+        initialPointerPending = false
+        clearManualTrim()
+        directTouch = false
+        let bounds = pointerBounds
+        pointer = CGPoint(x: bounds.midX, y: bounds.midY)
+        clampPointer()
+        lastPreview = nil
+        site.resetViewing()
+        refresh()
+        if site.ready { site.send(Command(op: "point", x: pointer.x, y: pointer.y)) }
+        updateNativeCursor()
+    }
+    func beginTrim() {
+        guard let site = console, site.ready, !capturing, trimView == nil else { return }
+        if closeKeyboardPanel() { view.layoutIfNeeded() }
+        floating.deactivate()
+        floating.isHidden = true
+        site.container.frame = contentFrame
+        hardware.frame = contentFrame
+        trackpad.frame = contentFrame
+        suspend()
+        trackpad.isHidden = true
+        let viewport = contentFrame
+        let visible = reportedBounds
+        guard viewport.width > 1, viewport.height > 1,
+              visible.width > 0.01, visible.height > 0.01 else { return }
+        let editor = ScreenTrimView(viewport: viewport, visibleBounds: visible, existing: manualBounds)
+        editor.frame = view.bounds
+        editor.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        editorRevision = site.boundsRevision
+        editorViewport = viewport.size
+        editor.onCancel = { [weak self] in
+            guard let self else { return }
+            self.closeTrim()
+            self.refresh()
+        }
+        editor.onReset = { [weak self] in self?.applyTrim(nil) }
+        editor.onApply = { [weak self] rect in self?.applyTrim(rect) }
+        view.addSubview(editor)
+        trimView = editor
+        updateNativeCursor()
+        view.setNeedsLayout()
+    }
+    func applyTrim(_ normalized: CGRect?) {
+        guard console != nil else { return }
+        closeTrim()
+        if let normalized {
+            let clipped = normalized.intersection(reportedBounds)
+            if !clipped.isNull, clipped.width > 0.0001, clipped.height > 0.0001 {
+                manualBounds = clipped
+                manualRevision = console?.boundsRevision
+                manualViewport = activeViewport.size
+            } else {
+                manualBounds = nil
+                manualRevision = nil
+                manualViewport = nil
+            }
+        } else {
+            manualBounds = nil
+            manualRevision = nil
+            manualViewport = nil
+        }
+        lastPreview = nil
+        refresh()
+        updateNativeCursor()
+        Diagnostics.shared.record(.trimChanged(normalized != nil))
+    }
+    private func closeKeyboardForModal() {
+        if closeKeyboardPanel() { view.layoutIfNeeded() }
+    }
+    private func showLogs() {
+        closeKeyboardForModal()
+        let sheet = DiagnosticsController()
+        sheet.sheetPresentationController?.prefersGrabberVisible = true
+        present(sheet, animated: true)
+    }
+    private func toast(_ text: String) {
+        message.text = text; message.isHidden = false
+        dismissTask?.cancel()
+        let task = DispatchWorkItem { [weak self] in self?.message.isHidden = true }
+        dismissTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now()+4, execute: task)
+    }
+    private func settings() {
+        closeKeyboardForModal()
+        Diagnostics.shared.record(.settingsOpened)
+        hardware.releaseAll()
+        trackpad.cancel(fold: true)
+        let sheet = Preferences()
+        if console?.ready == true {
+            sheet.hardwareTitle = capturing ? "退出外接键鼠模式" : "开启外接键鼠模式"
+            sheet.hardwareAction = { [weak self] in self?.toggleHardware() }
+        }
+        if console?.ready == true, !capturing {
+            sheet.trimTitle = "框选画面范围"
+            sheet.trimAction = { [weak self] in self?.beginTrim() }
+        }
+        if console != nil {
+            sheet.tools = [
+                ("指针和缩放复位", { [weak self] in self?.centerPointer() }),
+                ("返回上一页", { [weak self] in self?.back() }),
+                ("刷新页面", { [weak self] in self?.reload() }),
+                ("退出控制台", { [weak self] in self?.stop() })
+            ]
+        }
+        sheet.changed = { [weak self] in self?.refresh() }
+        sheet.sheetPresentationController?.prefersGrabberVisible = true
+        present(sheet, animated: true)
+    }
+    private func showStatus() {
+        closeKeyboardForModal()
+        hardware.releaseAll()
+        guard let site = console else { return }
+        let mode: String
+        if site.practice { mode = "离线练习" }
+        else if site.local != nil { mode = "本地连接" }
+        else if site.relay != nil { mode = "国内云设备" }
+        else { mode = "国内云网页版" }
+        let state = site.loading ? "连接中" : (site.ready ? "已识别画面" : "等待画面")
+        let detail: String
+        if let source = site.sourceSize, source.width > 0, source.height > 0 {
+            detail = "画面分辨率 \(Int(source.width.rounded()))×\(Int(source.height.rounded()))"
+        } else {
+            detail = "未检测到可控制的画面"
+        }
+        let transport = site.transportLabel
+        let alert = UIAlertController(title:"\(mode) · \(transport)",
+            message:state + "\n传输方式：\(transport)\n" + detail + "\n设备在线状态和码率请在控制台查看", preferredStyle:.alert)
+        alert.addAction(UIAlertAction(title:"关闭",style:.cancel))
+        present(alert,animated:true)
+    }
+    private func showAdminPassword() {
+        guard let site = console, site.canFillAdminPassword, !site.isNativeTransport,
+              let identity = site.deviceIdentity else { return }
+        closeKeyboardForModal()
+        Diagnostics.shared.record(.consoleAdminPasswordSheet)
+        hardware.releaseAll()
+        trackpad.cancel(fold: true)
+        let sheet = AdminPasswordSheet(identity: identity, filler: site)
+        sheet.sheetPresentationController?.prefersGrabberVisible = true
+        present(sheet, animated: true)
+    }
+    func keyboard() {
+        guard let site = console, site.ready else {
+            toast("请先打开设备控制画面")
+            return
+        }
+        if site.isDesktopActive {
+            floating.setExpanded(false, animated: true)
+            setKeyboardPanel(visible: embeddedKeys == nil)
+            return
+        }
+        presentLegacyKeyboard()
+    }
+    private func presentLegacyKeyboard() {
+        guard let site = console else { return }
+        if let presented = presentedViewController {
+            if let alert = presented as? UIAlertController {
+                alert.dismiss(animated: true) { [weak self] in self?.keyboard() }
+            }
+            return
+        }
+        Diagnostics.shared.record(.keyboardOpened)
+        trackpad.cancel(fold: true)
+        hardware.releaseAll()
+        let keys = Keys()
+        keys.send = { [weak site] codes in site?.send(Command(op:"keys", codes: codes)) }
+        keys.closed = { count in Diagnostics.shared.record(.keyboardClosed(keys: count)) }
+        keys.sheetPresentationController?.detents = [.medium(),.large()]
+        keys.sheetPresentationController?.selectedDetentIdentifier = .medium
+        keys.sheetPresentationController?.largestUndimmedDetentIdentifier = .medium
+        keys.sheetPresentationController?.prefersGrabberVisible = true
+        present(keys,animated:true)
+    }
+    private func setKeyboardPanel(visible: Bool) {
+        guard let site = console, site.isDesktopActive, site.ready, !site.loading else { return }
+        if visible {
+            guard embeddedKeys == nil else { return }
+            Diagnostics.shared.record(.keyboardOpened)
+            let keys = Keys(compact: true)
+            keys.send = { [weak site] codes in site?.send(Command(op:"keys", codes: codes)) }
+            keys.closed = { count in Diagnostics.shared.record(.keyboardClosed(keys: count)) }
+            keys.closeRequested = { [weak self] in self?.setKeyboardPanel(visible: false) }
+            addChild(keys)
+            embeddedKeys = keys
+            keys.view.frame = keyboardFrame
+            keys.view.autoresizingMask = []
+            view.insertSubview(keys.view, belowSubview: message)
+            keys.didMove(toParent: self)
+            trackpad.cancel(fold: true)
+            hardware.releaseAll()
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            refresh()
+        } else {
+            guard closeKeyboardPanel() else { return }
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+            refresh()
+        }
+    }
+    @discardableResult
+    private func closeKeyboardPanel() -> Bool {
+        guard let keys = embeddedKeys else { return false }
+        embeddedKeys = nil
+        keys.willMove(toParent: nil)
+        keys.view.removeFromSuperview()
+        keys.removeFromParent()
+        keys.notifyClosed()
+        view.setNeedsLayout()
+        return true
+    }
+}

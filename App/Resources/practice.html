@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4,user-scalable=yes">
+<title>鼠标练习</title>
+<style>html,body{margin:0;background:#102441;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style>
+</head>
+<body>
+<div id="stream-box"><canvas id="stream-canvas"></canvas></div>
+<script>
+const board = document.querySelector('canvas'), ctx = board.getContext('2d');
+let w, h, target, folder, moving, clicks = 0, scroll = 0, feedback = '试试按住左键，把文件拖入文件夹', lastClick = 0;
+function resize() {
+  w = innerWidth; h = innerHeight;
+  board.width = w * devicePixelRatio; board.height = h * devicePixelRatio;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  target = { x: w * .24, y: h * .4 };
+  folder = { x: w * .7, y: h * .4 };
+  moving = null; draw();
+}
+function box(x,y,width,height,r,color) {
+  ctx.beginPath();ctx.roundRect(x,y,width,height,r);ctx.fillStyle=color;ctx.fill();
+}
+function label(t,x,y,size,color,align='center') {
+  ctx.fillStyle=color;ctx.font='600 '+size+'px -apple-system,sans-serif';
+  ctx.textAlign=align;ctx.fillText(t,x,y);
+}
+function draw() {
+  const grad = ctx.createLinearGradient(0,0,w,h);
+  grad.addColorStop(0,'#183660');grad.addColorStop(1,'#0b5e67');
+  ctx.fillStyle=grad; ctx.fillRect(0,0,w,h);
+  for(let x=12;x<w;x+=24)for(let y=12;y<h;y+=24)box(x,y,1.6,1.6,0.8,'#ffffff2b');
+  label('离线练习',64,28,15,'white','left');
+  label('滚轮  '+scroll+'    ·    左击  '+clicks,w-16,28,13,'#c5f6f5','right');
+  box(14,52,w-28,36,13,'#08182f96');
+  label(feedback,w/2,75,13,'#8dfce9');
+  const {x,y} = folder;
+  box(x-29,y-18,28,24,5,'#ffb444');
+  box(x-29,y-12,58,35,5,'#ffda7b');
+  label('文件夹',x,y+44,13,'#fff');
+  const a=target.x,b=target.y;
+  if(moving)box(a-34,b-34,68,68,12,'#70efdb44');
+  box(a-18,b-23,36,46,5,'#fff');
+  for(let j=0;j<3;j++)box(a-11,b-11+8*j,22,3,1.5,'#3080a2');
+  label('笔记.txt',a,b+44,13,'#fff');
+  if(h>430) {
+    label('单指滑动移动指针 · 轻点点击 · 长按后拖动',w/2,h*.56,12,'white');
+    label('右侧手柄展开 L / R 与滚动条 · 双指轻点菜单或捏合缩放',w/2,h*.56+24,12,'#c0e4ee');
+  }
+}
+function mouse(e) {
+  const x=e.clientX, y=e.clientY;
+  if(e.type==='mousedown') {
+    if(e.button===0){
+      clicks++;
+      feedback = performance.now()-lastClick<350 && lastClick ? '双击成功' : '左键单击';
+      lastClick=performance.now();
+      if(Math.abs(x-target.x)<33 && Math.abs(y-target.y)<36) {
+        moving={dx:x-target.x,dy:y-target.y};
+        feedback='已抓住，继续滑向文件夹';
+      }
+    } else feedback=e.button===2?'右键成功':'中键成功';
+  } else if(e.type==='mousemove' && moving){
+    target={x:x-moving.dx,y:y-moving.dy};
+  } else if(e.type==='mouseup' && moving) {
+    moving=null;
+    if(Math.hypot(target.x-folder.x,target.y-folder.y)<50){
+      feedback='拖放成功！文件已复位';target={x:w*.24,y:h*.4};
+    } else feedback='已松开左键';
+  } else if(e.type==='wheel') {
+    scroll+=Math.round(e.deltaY/120); feedback='滚轮刻度  '+scroll;
+  } else return;
+  document.body.dataset.result=feedback;
+  document.body.dataset.held=String(!!moving);
+  document.body.dataset.clicks=String(clicks);
+  draw();
+}
+for(const name of ['mousedown','mousemove','mouseup','wheel']) document.querySelector('#stream-box').addEventListener(name,mouse);
+document.addEventListener('keydown',e=>{
+  feedback=[e.ctrlKey?'Ctrl':'',e.altKey?'Alt':'',e.shiftKey?'Shift':'',e.metaKey?'Win':'',e.key].filter(Boolean).join(' + ');
+  document.body.dataset.result=feedback; draw();
+});
+addEventListener('resize',resize);resize();
+</script>
+</body>
+</html>

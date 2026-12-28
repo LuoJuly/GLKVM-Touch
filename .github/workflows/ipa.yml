@@ -1,0 +1,63 @@
+name: Build unsigned IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS builder
+        type: choice
+        default: macos-26-intel
+        options: [macos-26-intel, macos-26, macos-15, macos-15-intel]
+permissions:
+  contents: read
+concurrency:
+  group: ipa-${{ github.ref }}-${{ inputs.runner || 'macos-26-intel' }}
+  cancel-in-progress: true
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: node --test Tests/bridge.test.cjs
+  ipa:
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          uname -m
+          curl -fLsS --retry 3 --max-time 90 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/generator"
+          generator=$(find "$RUNNER_TEMP/generator" -type f -name xcodegen | head -1)
+          "$generator" generate
+          node --check App/Resources/bridge.js
+      - name: Compile and package
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project GLKVMTouch.xcodeproj -scheme GLKVMTouch -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/GLKVMTouch.app Payload/
+          app=Payload/GLKVMTouch.app
+          for asset in Info.plist GLKVMTouch bridge.js practice.html Assets.car; do test -s "$app/$asset"; done
+          plutil -lint "$app/Info.plist"
+          lipo "$app/GLKVMTouch" -verify_arch arm64
+          test ! -e "$app/embedded.mobileprovision"
+          zip -qry GLKVM-Touch-unsigned.ipa Payload
+          shasum -a 256 GLKVM-Touch-unsigned.ipa > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GLKVM-Touch-unsigned
+          path: |
+            GLKVM-Touch-unsigned.ipa
+            SHA256SUMS
+          if-no-files-found: error
