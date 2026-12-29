@@ -79,8 +79,8 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         case pc, shortcuts, system
         var title: String { ["PC", "快捷键", "系统"][rawValue] }
     }
-    private var tab = Tab.pc
-    var usesSystemInput: Bool { tab == .system }
+    private var activeTab = Tab.pc
+    var usesSystemInput: Bool { activeTab == .system }
     static let barHeight: CGFloat = 44
     private let compact: Bool
     private let haptic = UIImpactFeedbackGenerator(style: .light)
@@ -228,7 +228,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         close.frame = CGRect(x: safe.maxX - 44, y: 0, width: 44, height: header)
         tabs.frame = CGRect(x: safe.minX, y: 0, width: max(0, safe.width - 44), height: header)
         let width = tabs.bounds.width / 3
-        let center = tabs.frame.minX + (CGFloat(tab.rawValue) + 0.5) * width
+        let center = tabs.frame.minX + (CGFloat(activeTab.rawValue) + 0.5) * width
         underline.frame = CGRect(x: center - 32, y: header - 7, width: 64, height: 2)
         guard !usesSystemInput else { return }
         let y = bar.frame.maxY + 4
@@ -250,9 +250,9 @@ final class Keys: UIViewController, UIScrollViewDelegate {
 
     private func select(_ item: Tab) {
         guard !didNotifyClosed else { return }
-        if item != tab {
+        if item != activeTab {
             let wasSystem = usesSystemInput
-            tab = item
+            activeTab = item
             modifiers.removeAll()
             updateModifiers()
             if wasSystem { input.endInput() }
@@ -264,11 +264,11 @@ final class Keys: UIViewController, UIScrollViewDelegate {
 
     private func updateTab() {
         for (index, button) in tabs.arrangedSubviews.enumerated() {
-            (button as? UIButton)?.isSelected = index == tab.rawValue
+            (button as? UIButton)?.isSelected = index == activeTab.rawValue
         }
-        pager.isHidden = tab != .pc
-        indicators.isHidden = tab != .pc
-        shortcuts.isHidden = tab != .shortcuts
+        pager.isHidden = activeTab != .pc
+        indicators.isHidden = activeTab != .pc
+        shortcuts.isHidden = activeTab != .shortcuts
         input.isHidden = !usesSystemInput
         view.setNeedsLayout()
     }
@@ -302,7 +302,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     }
 
     private func press(_ label: String) {
-        guard !usesSystemInput, tab != .pc || (!pager.isDragging && !pager.isDecelerating) else { return }
+        guard !usesSystemInput, activeTab != .pc || (!pager.isDragging && !pager.isDecelerating) else { return }
         if let code = KeyboardInput.modifiers[label] {
             if let i = modifiers.firstIndex(of: code) { modifiers.remove(at: i) }
             else { modifiers.append(code) }
