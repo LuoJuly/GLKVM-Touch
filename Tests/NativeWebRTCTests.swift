@@ -1,12 +1,37 @@
 import XCTest
+import AVFoundation
 import UIKit
 @testable import GLKVMTouch
+
+private func makeTestPixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    var buffer: CVPixelBuffer?
+    let attributes: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+    guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                              attributes as CFDictionary, &buffer) == kCVReturnSuccess else { return nil }
+    return buffer
+}
 
 private final class EmptyCredentialStore: CredentialStore {
     func loadCloudCredential() throws -> RememberedCredential? { nil }
     func saveCloudCredential(account: String, password: String) throws {}
     func clearCloudCredential() throws {}
     func loadDevicePassword(key: String) throws -> String? { nil }
+    func saveDevicePassword(key: String, password: String) throws {}
+    func clearDevicePassword(key: String) throws {}
+    func clearAllCredentials() throws {}
+}
+
+private final class CountingCredentialStore: CredentialStore {
+    var deviceLoads = 0
+    var loadError: Error?
+    func loadCloudCredential() throws -> RememberedCredential? { nil }
+    func saveCloudCredential(account: String, password: String) throws {}
+    func clearCloudCredential() throws {}
+    func loadDevicePassword(key: String) throws -> String? {
+        deviceLoads += 1
+        if let loadError { throw loadError }
+        return nil
+    }
     func saveDevicePassword(key: String, password: String) throws {}
     func clearDevicePassword(key: String) throws {}
     func clearAllCredentials() throws {}
@@ -193,6 +218,7 @@ final class NativeWebRTCTests: XCTestCase {
                        [0x03, 0x00, 0x00, 0xff, 0xff])
         XCTAssertEqual(Array(NativeHIDEvent.wheel(dx: 0, dy: 1).binary), [0x05, 0x01, 0x00, 0x01])
         XCTAssertEqual(Array(NativeHIDEvent.wheel(dx: 0, dy: -2).binary), [0x05, 0x01, 0x00, 0xfe])
+        XCTAssertEqual(Array(NativeHIDEvent.wheel(dx: 2, dy: -1).binary), [0x05, 0x01, 0x02, 0xff])
 
         let moveJSON = NativeHIDEvent.move(x: -123, y: 456).jsonObject
         XCTAssertEqual(moveJSON["event_type"] as? String, "mouse_move")
@@ -205,6 +231,10 @@ final class NativeWebRTCTests: XCTestCase {
         XCTAssertEqual(event?["squash"] as? Bool, true)
         let delta = event?["delta"] as? [[String: Any]]
         XCTAssertEqual(delta?.first?["y"] as? Int, -1)
+        let wheelXYJSON = NativeHIDEvent.wheel(dx: 2, dy: -1).jsonObject
+        let xyDelta = (wheelXYJSON["event"] as? [String: Any])?["delta"] as? [[String: Any]]
+        XCTAssertEqual(xyDelta?.first?["x"] as? Int, 2)
+        XCTAssertEqual(xyDelta?.first?["y"] as? Int, -1)
         let keyJSON = NativeHIDEvent.key(code: "KeyA", down: true).jsonObject
         XCTAssertEqual(keyJSON["event_type"] as? String, "key")
         XCTAssertEqual((keyJSON["event"] as? [String: Any])?["key"] as? String, "KeyA")
@@ -229,12 +259,20 @@ final class NativeWebRTCTests: XCTestCase {
 
         XCTAssertEqual(mapper.handle(Command(op: "wheel", y: 120)), [.wheel(dx: 0, dy: 1)])
         XCTAssertEqual(mapper.handle(Command(op: "wheel", y: -240)), [.wheel(dx: 0, dy: -2)])
+        XCTAssertEqual(mapper.handle(Command(op: "wheel", x: 120)), [.wheel(dx: 1, dy: 0)])
+        XCTAssertEqual(mapper.handle(Command(op: "wheel", x: -240, y: 120)),
+                       [.wheel(dx: -2, dy: 1)])
         XCTAssertEqual(mapper.handle(Command(op: "wheel", y: 99999)), [.wheel(dx: 0, dy: 127)])
         XCTAssertEqual(mapper.handle(Command(op: "wheel", y: -99999)), [.wheel(dx: 0, dy: -128)])
+        XCTAssertEqual(mapper.handle(Command(op: "wheel", x: 99999)), [.wheel(dx: 127, dy: 0)])
+        XCTAssertEqual(mapper.handle(Command(op: "wheel", x: -99999)), [.wheel(dx: -128, dy: 0)])
         XCTAssertEqual(mapper.handle(Command(op: "wheel", y: 0)), [])
         XCTAssertEqual(NativeHIDMapper.wheelStep(forDOMY: .greatestFiniteMagnitude), 127)
         XCTAssertEqual(NativeHIDMapper.wheelStep(forDOMY: -.greatestFiniteMagnitude), -128)
         XCTAssertEqual(NativeHIDMapper.wheelStep(forDOMY: .infinity), 0)
+        XCTAssertEqual(NativeHIDMapper.wheelStep(forDOMX: .greatestFiniteMagnitude), 127)
+        XCTAssertEqual(NativeHIDMapper.wheelStep(forDOMX: -.greatestFiniteMagnitude), -128)
+        XCTAssertEqual(NativeHIDMapper.wheelStep(forDOMX: -.infinity), 0)
 
         XCTAssertEqual(mapper.handle(Command(op: "keys", codes: ["ControlLeft", "AltLeft", "Delete"])), [
             .key(code: "ControlLeft", down: true),
@@ -459,12 +497,13 @@ final class NativeWebRTCTests: XCTestCase {
         sheet.loadViewIfNeeded()
         let fill = try XCTUnwrap(find(UIButton.self, id: "adminFill", in: sheet.view))
         XCTAssertEqual(fill.configuration?.title, "连接并登录")
-        XCTAssertNotNil(find(UIButton.self, id: "adminFallback", in: sheet.view))
+        XCTAssertNil(find(UIButton.self, id: "adminFallback", in: sheet.view))
         let picker = try XCTUnwrap(find(UISegmentedControl.self, id: "adminTransport", in: sheet.view))
-        XCTAssertEqual(picker.numberOfSegments, 3)
+        XCTAssertEqual(picker.numberOfSegments, 4)
         XCTAssertEqual(picker.titleForSegment(at: 0), "自动")
-        XCTAssertEqual(picker.titleForSegment(at: 1), "Direct H.264")
+        XCTAssertEqual(picker.titleForSegment(at: 1), "H.264")
         XCTAssertEqual(picker.titleForSegment(at: 2), "WebRTC")
+        XCTAssertEqual(picker.titleForSegment(at: 3), "WebKit")
         XCTAssertEqual(picker.selectedSegmentIndex, 1)
         picker.selectedSegmentIndex = 2
         picker.sendActions(for: .valueChanged)
@@ -480,6 +519,77 @@ final class NativeWebRTCTests: XCTestCase {
         fill.sendActions(for: .touchUpInside)
         XCTAssertEqual(filler.password, "device-pass")
         XCTAssertEqual(NativeTransportPreference.load(from: defaults), .webRTC)
+
+        reopenedPicker.selectedSegmentIndex = 3
+        reopenedPicker.sendActions(for: .valueChanged)
+        XCTAssertTrue(defaults.bool(forKey: AdminPasswordSheet.webKitDefaultsKey))
+        XCTAssertEqual(NativeTransportPreference.load(from: defaults), .webRTC)
+        XCTAssertTrue(reopenedPicker.isEnabled)
+        let reopenedFill = try XCTUnwrap(find(UIButton.self, id: "adminFill", in: reopened.view))
+        XCTAssertEqual(reopenedFill.configuration?.title, "打开网页版")
+        let reopenedField = try XCTUnwrap(find(UITextField.self, id: "adminPassword", in: reopened.view))
+        let reopenedRemember = try XCTUnwrap(find(UISwitch.self, id: "adminRemember", in: reopened.view))
+        let reopenedForget = try XCTUnwrap(find(UIButton.self, id: "adminForget", in: reopened.view))
+        XCTAssertFalse(reopenedField.isEnabled)
+        XCTAssertFalse(reopenedRemember.isEnabled)
+        XCTAssertFalse(reopenedForget.isEnabled)
+        XCTAssertTrue(reopenedField.isSecureTextEntry)
+        let webKitAgain = AdminPasswordSheet(identity: identity, store: EmptyCredentialStore(),
+                                             filler: filler, purpose: .nativeWebRTC, defaults: defaults)
+        webKitAgain.loadViewIfNeeded()
+        let againPicker = try XCTUnwrap(find(UISegmentedControl.self, id: "adminTransport", in: webKitAgain.view))
+        XCTAssertEqual(againPicker.selectedSegmentIndex, 3)
+        againPicker.selectedSegmentIndex = 0
+        againPicker.sendActions(for: .valueChanged)
+        XCTAssertFalse(defaults.bool(forKey: AdminPasswordSheet.webKitDefaultsKey))
+        XCTAssertEqual(NativeTransportPreference.load(from: defaults), .automatic)
+        let againField = try XCTUnwrap(find(UITextField.self, id: "adminPassword", in: webKitAgain.view))
+        let againFill = try XCTUnwrap(find(UIButton.self, id: "adminFill", in: webKitAgain.view))
+        XCTAssertTrue(againField.isEnabled)
+        XCTAssertTrue(againField.isSecureTextEntry)
+        XCTAssertEqual(againFill.configuration?.title, "连接并登录")
+    }
+
+    func testRememberedWebKitSheetDefersKeychainLoadUntilNativeSelected() throws {
+        let url = try XCTUnwrap(URL(string: "https://192.168.1.51"))
+        let identity = try XCTUnwrap(DeviceCredentialIdentity.local(url: url))
+        let suite = "GLKVMTouch-WebKitLazyTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: AdminPasswordSheet.webKitDefaultsKey)
+        let store = CountingCredentialStore()
+        let sheet = AdminPasswordSheet(identity: identity, store: store,
+                                       filler: RecordingFiller(), purpose: .nativeWebRTC, defaults: defaults)
+        sheet.loadViewIfNeeded()
+        XCTAssertEqual(store.deviceLoads, 0)
+        let picker = try XCTUnwrap(find(UISegmentedControl.self, id: "adminTransport", in: sheet.view))
+        XCTAssertEqual(picker.selectedSegmentIndex, 3)
+        let field = try XCTUnwrap(find(UITextField.self, id: "adminPassword", in: sheet.view))
+        XCTAssertFalse(field.isEnabled)
+        picker.selectedSegmentIndex = 0
+        picker.sendActions(for: .valueChanged)
+        XCTAssertEqual(store.deviceLoads, 1)
+        XCTAssertTrue(field.isEnabled)
+        XCTAssertTrue(field.isSecureTextEntry)
+        field.text = "typed-secret"
+        picker.selectedSegmentIndex = 3
+        picker.sendActions(for: .valueChanged)
+        picker.selectedSegmentIndex = 0
+        picker.sendActions(for: .valueChanged)
+        XCTAssertEqual(store.deviceLoads, 1)
+        XCTAssertEqual(field.text, "typed-secret")
+        XCTAssertTrue(field.isSecureTextEntry)
+
+        defaults.set(false, forKey: AdminPasswordSheet.webKitDefaultsKey)
+        let failing = CountingCredentialStore()
+        failing.loadError = NSError(domain: "test", code: 1)
+        let failingSheet = AdminPasswordSheet(identity: identity, store: failing,
+                                              filler: RecordingFiller(), purpose: .nativeWebRTC, defaults: defaults)
+        failingSheet.loadViewIfNeeded()
+        XCTAssertEqual(failing.deviceLoads, 1)
+        let message = find(UILabel.self, id: "adminMessage", in: failingSheet.view)
+        XCTAssertEqual(message?.isHidden, false)
+        XCTAssertTrue(message?.text?.contains("钥匙串") == true)
     }
 
     func testNativeInputLossPolicyGraceRecoveryAndTeardown() {
@@ -492,6 +602,144 @@ final class NativeWebRTCTests: XCTestCase {
         XCTAssertFalse(NativeInputLossPolicy.shouldFail(closed: true, ready: true, inputAvailable: false))
         XCTAssertFalse(NativeInputLossPolicy.shouldSchedule(closed: false, ready: false, inputAvailable: false))
         XCTAssertFalse(NativeInputLossPolicy.shouldFail(closed: false, ready: false, inputAvailable: false))
+    }
+
+    private func waitUntil(_ timeout: TimeInterval = 2, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+        return condition()
+    }
+
+    @MainActor
+    func testNativeWebRTCFrameConverterNV12RespectsStridesAndBounds() throws {
+        let width = 4, height = 4, chroma = 2
+        let strideY = 6, strideU = 4, strideV = 5
+        var y = [UInt8](repeating: 0xEE, count: strideY * height)
+        var u = [UInt8](repeating: 0xEE, count: strideU * chroma)
+        var v = [UInt8](repeating: 0xEE, count: strideV * chroma)
+        for row in 0..<height {
+            for col in 0..<width { y[row * strideY + col] = UInt8(20 + row * 10 + col) }
+        }
+        for row in 0..<chroma {
+            for col in 0..<chroma {
+                u[row * strideU + col] = UInt8(80 + row * 10 + col)
+                v[row * strideV + col] = UInt8(140 + row * 10 + col)
+            }
+        }
+        let output = y.withUnsafeBufferPointer { yPtr in
+            u.withUnsafeBufferPointer { uPtr in
+                v.withUnsafeBufferPointer { vPtr in
+                    NativeWebRTCFrameConverter.makeNV12(
+                        width: width, height: height,
+                        dataY: yPtr.baseAddress!, strideY: strideY,
+                        dataU: uPtr.baseAddress!, strideU: strideU,
+                        dataV: vPtr.baseAddress!, strideV: strideV)
+                }
+            }
+        }
+        let buffer = try XCTUnwrap(output)
+        XCTAssertEqual(CVPixelBufferGetWidth(buffer), width)
+        XCTAssertEqual(CVPixelBufferGetHeight(buffer), height)
+        XCTAssertEqual(CVPixelBufferGetPixelFormatType(buffer),
+                       kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        XCTAssertEqual(CVPixelBufferLockBaseAddress(buffer, .readOnly), kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let baseY = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+        let baseUV = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 1))
+        let dstStrideY = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        let dstStrideUV = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+        for row in 0..<height {
+            let pointer = baseY.advanced(by: row * dstStrideY).assumingMemoryBound(to: UInt8.self)
+            for col in 0..<width {
+                XCTAssertEqual(pointer[col], UInt8(20 + row * 10 + col))
+            }
+        }
+        for row in 0..<chroma {
+            let pointer = baseUV.advanced(by: row * dstStrideUV).assumingMemoryBound(to: UInt8.self)
+            for col in 0..<chroma {
+                XCTAssertEqual(pointer[col * 2], UInt8(80 + row * 10 + col))
+                XCTAssertEqual(pointer[col * 2 + 1], UInt8(140 + row * 10 + col))
+            }
+        }
+        XCTAssertNil(y.withUnsafeBufferPointer { yPtr in
+            u.withUnsafeBufferPointer { uPtr in
+                v.withUnsafeBufferPointer { vPtr in
+                    NativeWebRTCFrameConverter.makeNV12(
+                        width: width, height: height,
+                        dataY: yPtr.baseAddress!, strideY: width - 1,
+                        dataU: uPtr.baseAddress!, strideU: strideU,
+                        dataV: vPtr.baseAddress!, strideV: strideV)
+                }
+            }
+        })
+    }
+
+    @MainActor
+    func testNativeWebRTCVideoRendererReadinessOnlyAfterEnqueuedFrame() async throws {
+        let renderer = NativeWebRTCVideoRenderer(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        var firstSizes: [CGSize] = []
+        var changedSizes: [CGSize] = []
+        var displayFailures = 0
+        renderer.onFirstFrame = { firstSizes.append($0) }
+        renderer.onFrameSize = { changedSizes.append($0) }
+        renderer.onDisplayFailure = { displayFailures += 1 }
+        var allowEnqueue = false
+        renderer.enqueueHandler = { _, _ in allowEnqueue }
+
+        renderer.setSize(CGSize(width: 640, height: 360))
+        renderer.renderFrame(nil)
+        let small = try XCTUnwrap(makeTestPixelBuffer(width: 16, height: 16))
+        renderer.renderTestPixelBuffer(small)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertTrue(firstSizes.isEmpty)
+        XCTAssertTrue(changedSizes.isEmpty)
+
+        allowEnqueue = true
+        renderer.renderTestPixelBuffer(small)
+        let firstSeen = await waitUntil { firstSizes == [CGSize(width: 16, height: 16)] }
+        XCTAssertTrue(firstSeen)
+        renderer.renderTestPixelBuffer(small)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(firstSizes.count, 1)
+        XCTAssertTrue(changedSizes.isEmpty)
+
+        let large = try XCTUnwrap(makeTestPixelBuffer(width: 32, height: 18))
+        renderer.renderTestPixelBuffer(large)
+        let changedSeen = await waitUntil { changedSizes == [CGSize(width: 32, height: 18)] }
+        XCTAssertTrue(changedSeen)
+        XCTAssertEqual(firstSizes.count, 1)
+
+        renderer.clear()
+        renderer.renderTestPixelBuffer(small)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(firstSizes.count, 1)
+        XCTAssertEqual(changedSizes.count, 1)
+        XCTAssertEqual(displayFailures, 0)
+    }
+
+    @MainActor
+    func testNativeSessionPauseAndResumeAreIdempotentWithoutReadySession() async throws {
+        let url = try XCTUnwrap(URL(string: "https://192.168.1.50"))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: url, relay: nil))
+        let session = NativeWebRTCSession(endpoint: endpoint)
+        XCTAssertFalse(session.isBackgroundPaused)
+        XCTAssertFalse(session.isResumeArmed)
+        XCTAssertFalse(session.pauseForBackground())
+        XCTAssertFalse(session.isBackgroundPaused)
+        XCTAssertFalse(session.resumeAfterBackground())
+        session.pauseForBackground()
+        session.resumeAfterBackground()
+        session.close()
+        session.close()
+        XCTAssertFalse(session.isBackgroundPaused)
+        let site = Console(practice: false, local: url, deviceIdentity: DeviceCredentialIdentity.local(url: url))
+        site.open()
+        site.prepareBackgroundPause()
+        XCTAssertFalse(site.resumeAfterBackgroundIfNeeded())
+        site.close()
     }
 
     @MainActor

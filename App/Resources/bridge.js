@@ -344,9 +344,13 @@
     arrow.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + sx + ',' + sy + ')';
     arrow.style.clipPath = 'inset(' + y0 + 'px ' + (14 - x1) + 'px ' + (22 - y1) + 'px ' + x0 + 'px)';
   }
-  function emitAt(el, type, button, buttons, deltaY, clientX, clientY) {
-    const args = {bubbles:true, cancelable:true, composed:true, view:window, clientX, clientY, button, buttons, deltaY};
-    if (type === 'wheel') el.dispatchEvent(new WheelEvent(type,args));
+  const physical = new Set();
+  function emitAt(el, type, button, buttons, deltaY, clientX, clientY, deltaX = 0) {
+    const args = {bubbles:true, cancelable:true, composed:true, view:window, clientX, clientY, button, buttons, deltaX, deltaY};
+    if (type === 'wheel') {
+      const ctrl = physical.has('ControlLeft') || physical.has('ControlRight');
+      el.dispatchEvent(new WheelEvent(type,{...args, ctrlKey:ctrl}));
+    }
     else {
       if (window.PointerEvent) el.dispatchEvent(new PointerEvent(type.replace('mouse','pointer'), {
         ...args, pointerType:'mouse', pointerId:1, isPrimary:true, button:type === 'mousemove' ? -1 : button
@@ -354,12 +358,11 @@
       el.dispatchEvent(new MouseEvent(type,args));
     }
   }
-  function emit(el, type, button, buttons, deltaY = 0) {
+  function emit(el, type, button, buttons, deltaY = 0, deltaX = 0) {
     const p = point(el);
     if (!p) return;
-    emitAt(el, type, button, buttons, deltaY, p.clientX, p.clientY);
+    emitAt(el, type, button, buttons, deltaY, p.clientX, p.clientY, deltaX);
   }
-  const physical = new Set();
   function postHidStatus(status) {
     if (hidStatus === status) return;
     hidStatus = status;
@@ -606,9 +609,11 @@
     const scaled = Math.sign(n) * Math.round(Math.abs(n) / 120);
     return clamp(scaled, -128, 127);
   }
-  function sendHidWheel(step) {
-    if (!step) return false;
-    return hidSend({event_type:'mouse_wheel', event:{delta:[{x:0, y:step}], squash:true}});
+  function sendHidWheel(stepX, stepY) {
+    const x = clamp(Math.round(num(stepX)), -128, 127);
+    const y = clamp(Math.round(num(stepY)), -128, 127);
+    if (!x && !y) return false;
+    return hidSend({event_type:'mouse_wheel', event:{delta:[{x, y}], squash:true}});
   }
   function sendHidKey(code, state) {
     if (typeof code !== 'string' || !code.length || code.length > 40) return false;
@@ -962,10 +967,11 @@
       if (c.op === 'wheel') {
         const p = point(stream);
         if (!p) return;
-        const step = hidWheelStep(c.y);
-        if (!step) return;
+        const stepX = hidWheelStep(c.x);
+        const stepY = hidWheelStep(c.y);
+        if (!stepX && !stepY) return;
         if (!sendHidMove(p.clientX, p.clientY)) return;
-        sendHidWheel(step);
+        sendHidWheel(stepX, stepY);
         return;
       }
       return;
@@ -979,7 +985,7 @@
     if (c.op === 'down') {
       held = {el:stream,b:c.button,route:'dom',clientX:p.clientX,clientY:p.clientY};
       emitAt(stream,'mousedown',c.button,mask(c.button),0,p.clientX,p.clientY);
-    } else if (c.op === 'wheel') emitAt(stream,'wheel',0,0,c.y,p.clientX,p.clientY);
+    } else if (c.op === 'wheel') emitAt(stream,'wheel',0,0,c.y,p.clientX,p.clientY,c.x);
   };
   window.touchViewport = (viewport) => {
     const x = Number(viewport?.x), y = Number(viewport?.y);

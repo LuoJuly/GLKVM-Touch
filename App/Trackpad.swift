@@ -485,7 +485,10 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     var onScrollSummary: ((Int, Int) -> Void)?
     var onGestureSummary: ((TrackpadGestureKind, Int, Int) -> Void)?
     var onDirectTap: ((CGPoint, Int) -> Void)?
-    var onMenu: (() -> Void)?
+    var onRightClick: (() -> Void)?
+    var onWheelBegan: (() -> Void)?
+    var onWheel: ((Int, Int) -> Void)?
+    var onWheelEnded: (() -> Void)?
     var onPinchBegan: ((CGPoint) -> Void)?
     var onPinchChanged: ((CGFloat, CGPoint) -> Void)?
     var onPinchEnded: (() -> Void)?
@@ -522,7 +525,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private(set) var scrollTicks = 0
     var isInteracting: Bool {
         !heldButtons.isEmpty || isScrollActive || longPressHeld || relativeActive ||
-            pinchActive || panActive || movePad.isTrackingTouch
+            pinchActive || panActive || wheelActive || movePad.isTrackingTouch
     }
     var loupeImage: UIImage? { isLoupeVisible ? loupe.displayedImage : nil }
     var isHintVisible: Bool { !hintLabel.isHidden }
@@ -542,11 +545,14 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     private let relativePan = UIPanGestureRecognizer()
     private let pinch = UIPinchGestureRecognizer()
-    private let twoFingerPan = UIPanGestureRecognizer()
+    private let threeFingerPan = UIPanGestureRecognizer()
+    private let parallelScroll = DesktopParallelScrollRecognizer()
     private let singleTap = UITapGestureRecognizer()
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
     private let longPress = UILongPressGestureRecognizer()
+    private var wheelTracker = DesktopWheelTracker()
+    private var wheelActive = false
 
     private var longPressHeld = false
     private var longPressLastPoint: CGPoint = .zero
@@ -685,11 +691,20 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         pinch.addTarget(self, action: #selector(handlePinch(_:)))
         pinch.delegate = self
         addGestureRecognizer(pinch)
-        twoFingerPan.addTarget(self, action: #selector(handleTwoFingerPan(_:)))
-        twoFingerPan.minimumNumberOfTouches = 2
-        twoFingerPan.maximumNumberOfTouches = 2
-        twoFingerPan.delegate = self
-        addGestureRecognizer(twoFingerPan)
+        threeFingerPan.addTarget(self, action: #selector(handleThreeFingerPan(_:)))
+        threeFingerPan.minimumNumberOfTouches = 3
+        threeFingerPan.maximumNumberOfTouches = 3
+        threeFingerPan.delegate = self
+        addGestureRecognizer(threeFingerPan)
+        parallelScroll.onBegan = { [weak self] _ in self?.beginWheelGesture() }
+        parallelScroll.onChanged = { [weak self] delta in self?.handleWheelDelta(delta) }
+        parallelScroll.onEnded = { [weak self] in self?.endWheelGesture() }
+        parallelScroll.canBegin = { [weak self] in
+            guard let self else { return false }
+            return !self.pinchActive && !self.panActive && !self.longPressHeld
+        }
+        parallelScroll.delegate = self
+        addGestureRecognizer(parallelScroll)
         singleTap.addTarget(self, action: #selector(handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
         singleTap.numberOfTouchesRequired = 1
@@ -701,6 +716,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         doubleTap.delegate = self
         addGestureRecognizer(doubleTap)
         singleTap.require(toFail: doubleTap)
+        doubleTap.require(toFail: twoFingerTap)
         twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
@@ -738,11 +754,16 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             ? CGSize(width: pillSize.width, height: capsuleSize.height + gap + pillSize.height)
             : capsuleSize
         let pointer = pointerLocation?() ?? bounds.center
-        let cursorBox = CGRect(x: pointer.x - 2, y: pointer.y - 2, width: 16, height: 16)
+        let arrowSize = CGSize(width: 12, height: 20)
+        let arrowSpacing: CGFloat = 6
+        let cursorBox = CGRect(x: pointer.x - arrowSize.width - arrowSpacing,
+                               y: pointer.y - arrowSize.height - arrowSpacing,
+                               width: arrowSize.width * 2 + arrowSpacing * 2,
+                               height: arrowSize.height * 2 + arrowSpacing * 2)
         let margin: CGFloat = 8
         let side: CGFloat = leftHanded ? -1 : 1
-        let offsetX: CGFloat = 40
-        let pointerGap: CGFloat = 18
+        let offsetX: CGFloat = 60
+        let pointerGap: CGFloat = 26
         let maxOriginX = max(margin, bounds.width - margin - controllerSize.width)
         let maxOriginY = max(margin, bounds.height - margin - controllerSize.height)
         func clamped(_ origin: CGPoint) -> CGPoint {
@@ -906,15 +927,43 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        (gestureRecognizer === pinch && otherGestureRecognizer === twoFingerPan) ||
-            (gestureRecognizer === twoFingerPan && otherGestureRecognizer === pinch)
+        false
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === relativePan {
-            return !longPressHeld
+            return !longPressHeld && !wheelActive && !pinchActive && !panActive
+        }
+        if gestureRecognizer === pinch {
+            return !wheelActive && !panActive && !longPressHeld
+        }
+        if gestureRecognizer === threeFingerPan {
+            return !wheelActive && !pinchActive && !longPressHeld
+        }
+        if gestureRecognizer === parallelScroll {
+            return !pinchActive && !panActive && !longPressHeld
         }
         return true
+    }
+
+    private func beginWheelGesture() {
+        guard !wheelActive else { return }
+        wheelActive = true
+        wheelTracker.begin()
+        onWheelBegan?()
+    }
+
+    private func handleWheelDelta(_ delta: CGPoint) {
+        guard wheelActive else { return }
+        let steps = wheelTracker.consume(delta: delta, speed: scrollSpeed)
+        if steps.x != 0 || steps.y != 0 { onWheel?(steps.x, steps.y) }
+    }
+
+    private func endWheelGesture() {
+        guard wheelActive else { return }
+        wheelActive = false
+        wheelTracker.end()
+        onWheelEnded?()
     }
 
     private func recordGesture(_ kind: TrackpadGestureKind, steps: Int, startedAt: TimeInterval) {
@@ -1042,7 +1091,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        onMenu?()
+        onRightClick?()
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -1057,6 +1106,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     private func beginPinch(at point: CGPoint) {
         guard !pinchActive else { return }
+        endWheelGesture()
         pinchActive = true
         pinchStartedAt = ProcessInfo.processInfo.systemUptime
         pinchSteps = 0
@@ -1082,6 +1132,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     private func beginPan() {
         guard !panActive else { return }
+        endWheelGesture()
         panActive = true
         panStartedAt = ProcessInfo.processInfo.systemUptime
         panSteps = 0
@@ -1115,13 +1166,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         }
     }
 
-    @objc private func handleTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
+    @objc private func handleThreeFingerPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began: beginPan()
         case .changed:
-            let translation = gesture.translation(in: self)
-            gesture.setTranslation(.zero, in: self)
-            changePan(translation)
+            changePan(gesture.translation(in: self))
         case .ended, .cancelled, .failed: endPan()
         default: break
         }
@@ -1149,7 +1198,10 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
                              loupeUpdate: false)
     }
 
-    func simulateTwoFingerMenu() { onMenu?() }
+    func simulateTwoFingerTap() { onRightClick?() }
+    func simulateTwoFingerScrollBegan() { beginWheelGesture() }
+    func simulateTwoFingerScroll(delta: CGPoint) { handleWheelDelta(delta) }
+    func simulateTwoFingerScrollEnded() { endWheelGesture() }
     func simulatePinchBegan(at point: CGPoint) { beginPinch(at: point) }
     func simulatePinchChanged(scale: CGFloat, at point: CGPoint) { changePinch(scale: scale, at: point) }
     func simulatePinchEnded() { endPinch() }
@@ -1334,6 +1386,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             panStartedAt = 0
             panSteps = 0
             onPanEnded?()
+        }
+        if wheelActive {
+            wheelActive = false
+            wheelTracker.end()
+            onWheelEnded?()
         }
         if isScrollActive {
             isScrollActive = false

@@ -275,6 +275,7 @@ final class MoreMenuController: UIViewController {
     private let items: [LiveMenuAction]
     private let backdrop = UIControl()
     private let card = UIView()
+    private let scroll = UIScrollView()
     private let grid = UIStackView()
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
@@ -319,10 +320,22 @@ final class MoreMenuController: UIViewController {
         header.alignment = .center
         header.distribution = .fill
         header.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        scroll.alwaysBounceVertical = false
+        scroll.showsVerticalScrollIndicator = true
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         grid.axis = .vertical
         grid.spacing = 6
         grid.distribution = .fill
-        let content = UIStackView(arrangedSubviews: [header, grid])
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(grid)
+        NSLayoutConstraint.activate([
+            scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            grid.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
+        ])
+        let content = UIStackView(arrangedSubviews: [header, scroll])
         content.axis = .vertical
         content.spacing = 8
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -332,7 +345,13 @@ final class MoreMenuController: UIViewController {
         preferredWidth.priority = .defaultHigh
         let cappedWidth = card.widthAnchor.constraint(equalToConstant: 430)
         cappedWidth.priority = .defaultLow
+        let fitHeight = scroll.heightAnchor.constraint(equalTo: grid.heightAnchor)
+        fitHeight.priority = UILayoutPriority(750)
+        let minScrollHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        minScrollHeight.priority = UILayoutPriority(500)
         NSLayoutConstraint.activate([
+            fitHeight,
+            minScrollHeight,
             backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             backdrop.topAnchor.constraint(equalTo: view.topAnchor),

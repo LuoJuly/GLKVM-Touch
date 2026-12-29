@@ -70,8 +70,9 @@ final class TrackpadTests: XCTestCase {
         trackpad.pointerLocation = { pointer }
         trackpad.configure(visibleDesktop: trackpad.bounds)
         XCTAssertFalse(trackpad.expanded)
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 40, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 60, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.minY - (pointer.y + 20), 6, accuracy: 0.5)
         XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
         XCTAssertEqual(trackpad.occupiedControlFrame, trackpad.controllerFrame)
         let movePad = try XCTUnwrap(find(ThumbMovePad.self, id: "trackpadMovePad", in: trackpad))
@@ -110,8 +111,8 @@ final class TrackpadTests: XCTestCase {
         XCTAssertEqual(scroll.accessibilityLabel, "滚动")
 
         trackpad.leftHanded = true
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x - 40, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x - 60, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
         XCTAssertGreaterThan(trackpad.movementPadFrame.midX, trackpad.capsuleFrame.midX)
         XCTAssertLessThan(trackpad.expandButtonFrame.midX, trackpad.capsuleFrame.midX)
         XCTAssertLessThan(trackpad.scrollControlFrame.midX, trackpad.rightControlFrame.midX)
@@ -132,8 +133,8 @@ final class TrackpadTests: XCTestCase {
         XCTAssertTrue(trackpad.portraitMargin)
         XCTAssertTrue(trackpad.isHintVisible)
         XCTAssertFalse(trackpad.expanded)
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 40, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 60, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
         XCTAssertGreaterThanOrEqual(trackpad.visibleDesktopFrame.maxY, visible.maxY - 0.5)
         XCTAssertTrue(trackpad.point(inside: CGPoint(x: 10, y: 10), with: nil))
 
@@ -163,8 +164,8 @@ final class TrackpadTests: XCTestCase {
 
         pointer = CGPoint(x: 250, y: 400)
         trackpad.configure(visibleDesktop: visible)
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 40, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 54, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 60, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
 
         trackpad.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 390, height: 844))
         XCTAssertFalse(trackpad.portraitMargin)
@@ -184,7 +185,10 @@ final class TrackpadTests: XCTestCase {
         var scrollSteps = 0
         var scrollDeltas: [Int] = []
         var scrollSummary: (ticks: Int, duration: Int)?
-        var menuCount = 0
+        var rightClicks = 0
+        var wheelBegan = 0
+        var wheelEnded = 0
+        var wheelSteps: [(x: Int, y: Int)] = []
         var pinch: [String] = []
         var pan: [String] = []
         var summaries: [(kind: TrackpadGestureKind, steps: Int, duration: Int)] = []
@@ -194,7 +198,10 @@ final class TrackpadTests: XCTestCase {
         trackpad.onScrollStep = { scrollSteps += $0; scrollDeltas.append($0) }
         trackpad.onScrollSummary = { scrollSummary = (ticks: $0, duration: $1) }
         trackpad.onGestureSummary = { summaries.append((kind: $0, steps: $1, duration: $2)) }
-        trackpad.onMenu = { menuCount += 1 }
+        trackpad.onRightClick = { rightClicks += 1 }
+        trackpad.onWheelBegan = { wheelBegan += 1 }
+        trackpad.onWheel = { x, y in wheelSteps.append((x, y)) }
+        trackpad.onWheelEnded = { wheelEnded += 1 }
         trackpad.onPinchBegan = { _ in pinch.append("begin") }
         trackpad.onPinchChanged = { _, _ in pinch.append("change") }
         trackpad.onPinchEnded = { pinch.append("end") }
@@ -205,8 +212,21 @@ final class TrackpadTests: XCTestCase {
         trackpad.handleTap(double: false)
         trackpad.handleTap(double: true)
         XCTAssertEqual(clicks, [1, 2])
-        trackpad.simulateTwoFingerMenu()
-        XCTAssertEqual(menuCount, 1)
+        trackpad.simulateTwoFingerTap()
+        XCTAssertEqual(rightClicks, 1)
+        XCTAssertEqual(clicks, [1, 2])
+        trackpad.simulateTwoFingerScrollBegan()
+        trackpad.simulateTwoFingerScroll(delta: CGPoint(x: 60, y: 0))
+        trackpad.simulateTwoFingerScroll(delta: CGPoint(x: 0, y: 120))
+        trackpad.simulateTwoFingerScrollEnded()
+        XCTAssertEqual(wheelBegan, 1)
+        XCTAssertEqual(wheelEnded, 1)
+        XCTAssertTrue(wheelSteps.contains { $0.x > 0 && $0.y == 0 })
+        XCTAssertFalse(wheelSteps.contains { $0.y != 0 })
+        trackpad.simulateTwoFingerScrollBegan()
+        trackpad.simulateTwoFingerScroll(delta: CGPoint(x: 0, y: 48))
+        trackpad.simulateTwoFingerScrollEnded()
+        XCTAssertTrue(wheelSteps.contains { $0.x == 0 && $0.y > 0 })
         trackpad.simulatePinchBegan(at: .zero)
         trackpad.simulatePinchChanged(scale: 1.4, at: CGPoint(x: 10, y: 10))
         trackpad.simulatePinchEnded()

@@ -1,10 +1,66 @@
 import UIKit
 
+final class KeyboardPressButton: UIButton {
+    var onPressDown: (() -> Void)?
+    private var baseColor: UIColor = .clear
+    private var manualPressed = false
+    private var trackingPress = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = false
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configureBaseColor(_ color: UIColor) {
+        baseColor = color
+        applyPressStyle()
+    }
+
+    private var isPressedDown: Bool { manualPressed }
+
+    private func applyPressStyle() {
+        backgroundColor = isPressedDown
+            ? UIColor(red: 0.16, green: 0.48, blue: 1.0, alpha: 1)
+            : baseColor
+        if isPressedDown, !UIAccessibility.isReduceMotionEnabled {
+            transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        } else {
+            transform = .identity
+        }
+    }
+
+    func setManualPressed(_ value: Bool) {
+        guard manualPressed != value else { return }
+        manualPressed = value
+        applyPressStyle()
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            setManualPressed(isHighlighted)
+        }
+    }
+
+    func simulatePressDown() {
+        guard !trackingPress else { return }
+        trackingPress = true
+        setManualPressed(true)
+        onPressDown?()
+    }
+    func simulatePressMove(inside: Bool) { setManualPressed(inside) }
+    func simulatePressEnd() {
+        trackingPress = false
+        setManualPressed(false)
+    }
+}
+
 final class Keys: UIViewController {
     var send: ([String]) -> Void = { _ in }
     var closed: (Int) -> Void = { _ in }
     var closeRequested: (() -> Void)?
     private let compact: Bool
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var sent = 0
     private var didNotifyClosed = false
     private let rows = UIStackView()
@@ -23,8 +79,13 @@ final class Keys: UIViewController {
         let portrait = size.width <= size.height
         return max(180, (size.height * (portrait ? 0.34 : 0.55)).rounded())
     }
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        haptic.prepare()
+    }
     override func viewDidLoad() {
         super.viewDidLoad()
+        haptic.prepare()
         view.backgroundColor = compact ? UIColor(white:0.075,alpha:1) : UIColor(white:0.115,alpha:1)
         let root = UIStackView()
         root.axis = .vertical; root.spacing = compact ? 4 : 8
@@ -77,18 +138,24 @@ final class Keys: UIViewController {
         }
         return map[key] ?? key
     }
+    private func triggerKeyDownFeedback() {
+        haptic.impactOccurred()
+        haptic.prepare()
+    }
     private func press(_ label: String) {
         let parts = label.split(separator:"+").map { code(String($0)) }
         if ["Ctrl","Alt","Shift","Win"].contains(label), let value = parts.first {
             if let i = modifiers.firstIndex(of:value) { modifiers.remove(at:i) }
             else { modifiers.append(value) }
+            render()
         } else {
             let all = modifiers + parts.filter { !modifiers.contains($0) }
+            let hadModifiers = !modifiers.isEmpty
             sent += 1
             send(all)
             modifiers.removeAll()
+            if hadModifiers { render() }
         }
-        render()
     }
     private func render() {
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -111,16 +178,31 @@ final class Keys: UIViewController {
             let row = UIStackView()
             row.spacing = compact ? 3 : 4; row.distribution = .fillEqually
             for key in labels {
-                let b = UIButton(type:.system)
+                let b = KeyboardPressButton(frame:.zero)
                 b.setTitle(key,for:.normal)
+                b.setTitleColor(.white, for: .normal)
+                b.setTitleColor(.white, for: .highlighted)
                 b.titleLabel?.font = .systemFont(ofSize: 14, weight: compact ? .medium : .regular)
                 b.titleLabel?.adjustsFontSizeToFitWidth = true
                 b.titleLabel?.minimumScaleFactor = 0.55
                 b.tintColor = .white
-                b.backgroundColor = modifiers.contains(code(key)) ? .systemIndigo : UIColor(white: compact ? 0.20 : 0.24,alpha:1)
+                let base = modifiers.contains(code(key)) ? UIColor.systemIndigo
+                    : UIColor(white: compact ? 0.20 : 0.24, alpha: 1)
+                b.configureBaseColor(base)
                 b.layer.cornerRadius = compact ? 5 : 6
                 b.accessibilityIdentifier = "\(compact ? "compactKey" : "key")-\(key)"
                 if compact { b.accessibilityLabel = key }
+                b.onPressDown = { [weak self] in self?.triggerKeyDownFeedback() }
+                b.addAction(UIAction { [weak b] _ in
+                    guard let b else { return }
+                    b.setManualPressed(true)
+                    b.onPressDown?()
+                }, for: .touchDown)
+                b.addAction(UIAction { [weak b] _ in b?.setManualPressed(true) }, for: .touchDragEnter)
+                let releaseEvents: [UIControl.Event] = [.touchDragExit, .touchUpInside, .touchUpOutside, .touchCancel]
+                for event in releaseEvents {
+                    b.addAction(UIAction { [weak b] _ in b?.setManualPressed(false) }, for: event)
+                }
                 b.addAction(UIAction { [weak self] _ in self?.press(key) },for:.touchUpInside)
                 row.addArrangedSubview(b)
             }

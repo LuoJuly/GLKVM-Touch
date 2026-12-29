@@ -159,7 +159,14 @@ struct DesktopPresentation: Equatable {
 
 final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     var onSingleTap: ((CGPoint) -> Void)?
-    var onTwoFingerTap: (() -> Void)?
+    var onDoubleTap: ((CGPoint) -> Void)?
+    var onTwoFingerTap: ((CGPoint) -> Void)?
+    var onLongPressBegan: ((CGPoint) -> Void)?
+    var onLongPressMoved: ((CGPoint) -> Void)?
+    var onLongPressEnded: (() -> Void)?
+    var onScrollBegan: ((CGPoint) -> Void)?
+    var onScrollChanged: ((CGPoint) -> Void)?
+    var onScrollEnded: (() -> Void)?
     var onPinchBegan: ((CGPoint) -> Void)?
     var onPinchChanged: ((CGFloat, CGPoint) -> Void)?
     var onPinchEnded: (() -> Void)?
@@ -167,9 +174,15 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     var onPanChanged: ((CGPoint) -> Void)?
     var onPanEnded: (() -> Void)?
     private let pinch = UIPinchGestureRecognizer()
-    private let pan = UIPanGestureRecognizer()
+    private let threeFingerPan = UIPanGestureRecognizer()
+    private let parallelScroll = DesktopParallelScrollRecognizer()
     private let tap = UITapGestureRecognizer()
+    private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
+    private let longPress = UILongPressGestureRecognizer()
+    private var pinchActive = false
+    private var threeFingerActive = false
+    private var scrollActive = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -181,6 +194,16 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
         tap.numberOfTapsRequired = 1
         tap.numberOfTouchesRequired = 1
         addGestureRecognizer(tap)
+        doubleTap.addTarget(self, action: #selector(handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.numberOfTouchesRequired = 1
+        addGestureRecognizer(doubleTap)
+        tap.require(toFail: doubleTap)
+        longPress.addTarget(self, action: #selector(handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.38
+        longPress.allowableMovement = 8
+        addGestureRecognizer(longPress)
+        tap.require(toFail: longPress)
         twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
@@ -188,22 +211,47 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
         tap.require(toFail: twoFingerTap)
         pinch.addTarget(self, action: #selector(handlePinch(_:)))
         addGestureRecognizer(pinch)
-        pan.addTarget(self, action: #selector(handlePan(_:)))
-        pan.minimumNumberOfTouches = 2
-        pan.maximumNumberOfTouches = 2
-        addGestureRecognizer(pan)
+        threeFingerPan.addTarget(self, action: #selector(handleThreeFingerPan(_:)))
+        threeFingerPan.minimumNumberOfTouches = 3
+        threeFingerPan.maximumNumberOfTouches = 3
+        addGestureRecognizer(threeFingerPan)
+        parallelScroll.onBegan = { [weak self] point in
+            guard let self else { return }
+            self.scrollActive = true
+            self.onScrollBegan?(point)
+        }
+        parallelScroll.onChanged = { [weak self] delta in self?.onScrollChanged?(delta) }
+        parallelScroll.onEnded = { [weak self] in
+            guard let self else { return }
+            self.scrollActive = false
+            self.onScrollEnded?()
+        }
+        parallelScroll.canBegin = { [weak self] in
+            guard let self else { return false }
+            return !self.pinchActive && !self.threeFingerActive
+        }
+        addGestureRecognizer(parallelScroll)
         tap.delegate = self
+        doubleTap.delegate = self
         twoFingerTap.delegate = self
+        longPress.delegate = self
         pinch.delegate = self
-        pan.delegate = self
+        threeFingerPan.delegate = self
+        parallelScroll.delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        return (gestureRecognizer === pinch && otherGestureRecognizer === pan) ||
-            (gestureRecognizer === pan && otherGestureRecognizer === pinch)
+        false
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === pinch { return !scrollActive && !threeFingerActive }
+        if gestureRecognizer === threeFingerPan { return !scrollActive && !pinchActive }
+        if gestureRecognizer === parallelScroll { return !pinchActive && !threeFingerActive }
+        return true
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -211,27 +259,83 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
         onSingleTap?(gesture.location(in: self))
     }
 
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended else { return }
+        onDoubleTap?(gesture.location(in: self))
+    }
+
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: self)
+        switch gesture.state {
+        case .began: onLongPressBegan?(point)
+        case .changed: onLongPressMoved?(point)
+        case .ended, .cancelled, .failed: onLongPressEnded?()
+        default: break
+        }
+    }
+
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended else { return }
-        onTwoFingerTap?()
+        onTwoFingerTap?(gesture.location(in: self))
     }
 
     @objc private func handlePinch(_ gesture: UIPinchGestureRecognizer) {
         switch gesture.state {
-        case .began: onPinchBegan?(gesture.location(in: self))
+        case .began:
+            pinchActive = true
+            onPinchBegan?(gesture.location(in: self))
         case .changed: onPinchChanged?(gesture.scale, gesture.location(in: self))
-        case .ended, .cancelled, .failed: onPinchEnded?()
+        case .ended, .cancelled, .failed:
+            pinchActive = false
+            onPinchEnded?()
         default: break
         }
     }
 
-    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+    @objc private func handleThreeFingerPan(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
-        case .began: onPanBegan?()
+        case .began:
+            threeFingerActive = true
+            onPanBegan?()
         case .changed: onPanChanged?(gesture.translation(in: self))
-        case .ended, .cancelled, .failed: onPanEnded?()
+        case .ended, .cancelled, .failed:
+            threeFingerActive = false
+            onPanEnded?()
         default: break
         }
+    }
+
+    func simulateTwoFingerTap(at point: CGPoint) { onTwoFingerTap?(point) }
+    func simulateDoubleTap(at point: CGPoint) { onDoubleTap?(point) }
+    func simulateLongPressBegan(at point: CGPoint) { onLongPressBegan?(point) }
+    func simulateLongPressMoved(to point: CGPoint) { onLongPressMoved?(point) }
+    func simulateLongPressEnded() { onLongPressEnded?() }
+    func simulateScrollBegan(at point: CGPoint) {
+        scrollActive = true
+        onScrollBegan?(point)
+    }
+    func simulateScrollChanged(delta: CGPoint) { onScrollChanged?(delta) }
+    func simulateScrollEnded() {
+        scrollActive = false
+        onScrollEnded?()
+    }
+    func simulatePinchBegan(at point: CGPoint) {
+        pinchActive = true
+        onPinchBegan?(point)
+    }
+    func simulatePinchChanged(scale: CGFloat, at point: CGPoint) { onPinchChanged?(scale, point) }
+    func simulatePinchEnded() {
+        pinchActive = false
+        onPinchEnded?()
+    }
+    func simulatePanBegan() {
+        threeFingerActive = true
+        onPanBegan?()
+    }
+    func simulatePanChanged(totalTranslation: CGPoint) { onPanChanged?(totalTranslation) }
+    func simulatePanEnded() {
+        threeFingerActive = false
+        onPanEnded?()
     }
 }
 

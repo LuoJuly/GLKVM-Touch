@@ -407,8 +407,14 @@ final class AdminPasswordSheet: UIViewController {
     private let forgetButton = UIButton(type: .system)
     private let fillButton = UIButton(type: .system)
     private let messageLabel = UILabel()
-    private let transportPicker = UISegmentedControl(items: ["自动", "Direct H.264", "WebRTC"])
+    private let transportPicker = UISegmentedControl(items: ["自动", "H.264", "WebRTC", "WebKit"])
+    private let passwordSection = UIStackView()
+    private let transportDescriptionLabel = UILabel()
+    private let securityLabel = UILabel()
     private var hasSaved = false
+    private var pending = false
+    private var didLoadSaved = false
+    static let webKitDefaultsKey = "adminTransportWebKit"
 
     init(identity: DeviceCredentialIdentity, store: CredentialStore = KeychainCredentialStore(),
          filler: AdminPasswordFilling, purpose: Purpose = .fillLoginPage,
@@ -424,71 +430,124 @@ final class AdminPasswordSheet: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = ink
+        let paper = UIColor(white: 0.977, alpha: 1)
+        let dark = UIColor(red: 0.12, green: 0.13, blue: 0.2, alpha: 1)
+        let blue = UIColor(red: 0.31, green: 0.41, blue: 0.94, alpha: 1)
+        view.overrideUserInterfaceStyle = .light
+        view.backgroundColor = paper
         let scroll = UIScrollView()
         scroll.keyboardDismissMode = .onDrag
+        scroll.alwaysBounceVertical = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+            scroll.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
         ])
         let stack = UIStackView()
         stack.axis = .vertical
-        stack.spacing = purpose == .nativeWebRTC ? 10 : 14
+        stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 18),
-            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -24),
-            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -48)
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
         ])
 
+        let iconWrap = UIView()
+        iconWrap.backgroundColor = blue.withAlphaComponent(0.12)
+        iconWrap.layer.cornerRadius = 12
+        iconWrap.layer.cornerCurve = .continuous
+        iconWrap.translatesAutoresizingMaskIntoConstraints = false
+        let icon = UIImageView(image: UIImage(systemName: "lock.shield.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)))
+        icon.tintColor = blue
+        icon.contentMode = .center
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        iconWrap.addSubview(icon)
+        NSLayoutConstraint.activate([
+            iconWrap.widthAnchor.constraint(equalToConstant: 42),
+            iconWrap.heightAnchor.constraint(equalToConstant: 42),
+            icon.centerXAnchor.constraint(equalTo: iconWrap.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconWrap.centerYAnchor)
+        ])
+        let titleLabel = textLabel("设备登录", 22, .bold, dark)
+        let identityLabel = textLabel(identity.label, 12, .regular, .secondaryLabel)
+        let titleColumn = UIStackView(arrangedSubviews: [titleLabel, identityLabel])
+        titleColumn.axis = .vertical
+        titleColumn.spacing = 2
         let close = action("xmark.circle.fill", "关闭") { [weak self] in self?.cancelTapped() }
+        close.configuration?.baseForegroundColor = dark
+        close.backgroundColor = UIColor(white: 0.90, alpha: 1)
+        close.layer.cornerRadius = 22
+        close.layer.cornerCurve = .circular
         close.widthAnchor.constraint(equalToConstant: 44).isActive = true
         close.heightAnchor.constraint(equalToConstant: 44).isActive = true
         close.accessibilityIdentifier = "adminClose"
-        let title = purpose == .nativeWebRTC ? "原生视频登录" : "设备管理员密码"
-        let subtitle = purpose == .nativeWebRTC
-            ? "使用设备管理员密码（用户 admin）登录当前受信任设备，并建立原生视频与输入会话。"
-            : "仅用于显式填入当前设备登录页，不读取网页中的密码。"
-        let header = UIStackView(arrangedSubviews: [textLabel(title, 24, .bold), close])
+        let header = UIStackView(arrangedSubviews: [iconWrap, titleColumn, UIView(), close])
         header.axis = .horizontal
         header.alignment = .center
+        header.spacing = 10
         stack.addArrangedSubview(header)
-        stack.addArrangedSubview(textLabel(identity.label, 12, .regular, .secondaryLabel))
-        stack.addArrangedSubview(textLabel(subtitle, 13, .regular, .secondaryLabel))
+
+        let card = UIView()
+        card.backgroundColor = .white
+        card.layer.cornerRadius = 18
+        card.layer.cornerCurve = .continuous
+        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowOpacity = 0.06
+        card.layer.shadowRadius = 10
+        card.layer.shadowOffset = CGSize(width: 0, height: 3)
+        let inner = UIStackView()
+        inner.axis = .vertical
+        inner.spacing = 10
+        inner.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(inner)
+        NSLayoutConstraint.activate([
+            inner.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            inner.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+            inner.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+            inner.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -16)
+        ])
+        stack.addArrangedSubview(card)
+
         if purpose == .nativeWebRTC {
-            transportPicker.selectedSegmentIndex = NativeTransportPreference.load(from: defaults).segmentIndex
+            inner.addArrangedSubview(textLabel("视频传输", 14, .semibold, dark))
+            let useWebKit = defaults.bool(forKey: Self.webKitDefaultsKey)
+            transportPicker.selectedSegmentIndex = useWebKit ? 3 : NativeTransportPreference.load(from: defaults).segmentIndex
             transportPicker.accessibilityIdentifier = "adminTransport"
-            transportPicker.heightAnchor.constraint(equalToConstant: 32).isActive = true
-            transportPicker.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            transportPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .medium)],
-                                                   for: .normal)
-            transportPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 12, weight: .semibold)],
-                                                   for: .selected)
+            transportPicker.accessibilityLabel = "视频传输"
+            transportPicker.apportionsSegmentWidthsByContent = false
+            transportPicker.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            transportPicker.selectedSegmentTintColor = .white
+            transportPicker.backgroundColor = UIColor(white: 0.91, alpha: 1)
+            transportPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 11, weight: .medium),
+                                                    .foregroundColor: dark], for: .normal)
+            transportPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
+                                                    .foregroundColor: blue], for: .selected)
             transportPicker.addAction(UIAction { [weak self] _ in self?.transportChanged() },
                                       for: .valueChanged)
-            let transportRow = UIStackView(arrangedSubviews: [textLabel("视频传输", 13, .medium),
-                                                               transportPicker])
-            transportRow.axis = .horizontal
-            transportRow.alignment = .center
-            transportRow.spacing = 8
-            stack.addArrangedSubview(transportRow)
-            stack.addArrangedSubview(textLabel(
-                "自动先尝试 Direct H.264，失败时改用 WebRTC（不重新登录）；手动选择会固定并记住。",
-                11, .regular, .secondaryLabel))
+            inner.addArrangedSubview(transportPicker)
+            transportDescriptionLabel.font = .systemFont(ofSize: 12, weight: .regular)
+            transportDescriptionLabel.textColor = .secondaryLabel
+            transportDescriptionLabel.numberOfLines = 0
+            inner.addArrangedSubview(transportDescriptionLabel)
+        } else {
+            transportPicker.isHidden = true
         }
-
-        passwordField.placeholder = "设备管理员密码"
+        passwordSection.axis = .vertical
+        passwordSection.spacing = 10
+        passwordSection.addArrangedSubview(textLabel("设备管理员密码", 14, .semibold, dark))
+        passwordField.placeholder = "设备管理员密码（用户 admin）"
         passwordField.textContentType = .password
         passwordField.accessibilityIdentifier = "adminPassword"
-        passwordField.backgroundColor = UIColor(white: 0.96, alpha: 1)
-        passwordField.textColor = UIColor(red: 0.12, green: 0.13, blue: 0.2, alpha: 1)
+        passwordField.backgroundColor = UIColor(white: 0.945, alpha: 1)
+        passwordField.textColor = dark
         passwordField.font = .systemFont(ofSize: 16)
         passwordField.borderStyle = .none
         passwordField.layer.cornerRadius = 12
@@ -499,56 +558,65 @@ final class AdminPasswordSheet: UIViewController {
         passwordField.autocorrectionType = .no
         passwordField.autocapitalizationType = .none
         passwordField.spellCheckingType = .no
-        stack.addArrangedSubview(passwordField)
+        passwordSection.addArrangedSubview(passwordField)
 
-        rememberSwitch.onTintColor = mint
+        rememberSwitch.onTintColor = blue
         rememberSwitch.accessibilityIdentifier = "adminRemember"
         rememberSwitch.addAction(UIAction { [weak self] _ in self?.rememberChanged() }, for: .valueChanged)
-        let rememberRow = UIStackView(arrangedSubviews: [textLabel("记住密码", 15, .medium), UIView(), rememberSwitch])
+        let rememberLabel = textLabel("记住密码", 14, .medium, dark)
+        let rememberRow = UIStackView(arrangedSubviews: [rememberLabel, UIView(), rememberSwitch])
         rememberRow.axis = .horizontal
         rememberRow.alignment = .center
-        stack.addArrangedSubview(rememberRow)
+        passwordSection.addArrangedSubview(rememberRow)
 
         forgetButton.setTitle("忘记已保存密码", for: .normal)
         forgetButton.setTitleColor(.systemRed, for: .normal)
-        forgetButton.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+        forgetButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        forgetButton.contentHorizontalAlignment = .leading
         forgetButton.accessibilityIdentifier = "adminForget"
         forgetButton.addAction(UIAction { [weak self] _ in self?.forgetSaved() }, for: .touchUpInside)
-        stack.addArrangedSubview(forgetButton)
-
-        var config = UIButton.Configuration.filled()
-        config.title = purpose == .nativeWebRTC ? "连接并登录" : "填入登录页"
-        config.baseBackgroundColor = mint
-        config.baseForegroundColor = ink
-        config.cornerStyle = .large
-        fillButton.configuration = config
-        fillButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
-        fillButton.accessibilityIdentifier = "adminFill"
-        fillButton.addAction(UIAction { [weak self] _ in self?.fillTapped() }, for: .touchUpInside)
-        stack.addArrangedSubview(fillButton)
-        if purpose == .nativeWebRTC {
-            var fallback = UIButton.Configuration.gray()
-            fallback.title = "使用网页版（WebKit）"
-            fallback.baseForegroundColor = .white
-            fallback.cornerStyle = .large
-            let fallbackButton = UIButton(type: .system)
-            fallbackButton.configuration = fallback
-            fallbackButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
-            fallbackButton.accessibilityIdentifier = "adminFallback"
-            fallbackButton.addAction(UIAction { [weak self] _ in self?.fallbackTapped() }, for: .touchUpInside)
-            stack.addArrangedSubview(fallbackButton)
-        }
+        passwordSection.addArrangedSubview(forgetButton)
+        inner.addArrangedSubview(passwordSection)
 
         messageLabel.font = .systemFont(ofSize: 13, weight: .medium)
         messageLabel.textColor = .systemRed
         messageLabel.numberOfLines = 0
         messageLabel.isHidden = true
         messageLabel.accessibilityIdentifier = "adminMessage"
-        stack.addArrangedSubview(messageLabel)
+        inner.addArrangedSubview(messageLabel)
+
+        var config = UIButton.Configuration.filled()
+        config.title = purpose == .nativeWebRTC ? "连接并登录" : "填入登录页"
+        config.baseBackgroundColor = blue
+        config.baseForegroundColor = .white
+        config.cornerStyle = .large
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var copy = incoming
+            copy.font = .systemFont(ofSize: 16, weight: .semibold)
+            return copy
+        }
+        fillButton.configuration = config
+        fillButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 50).isActive = true
+        fillButton.accessibilityIdentifier = "adminFill"
+        fillButton.addAction(UIAction { [weak self] _ in self?.fillTapped() }, for: .touchUpInside)
+        inner.setCustomSpacing(12, after: messageLabel)
+        inner.addArrangedSubview(fillButton)
+
+        securityLabel.font = .systemFont(ofSize: 12, weight: .regular)
+        securityLabel.textColor = .secondaryLabel
+        securityLabel.numberOfLines = 0
+        securityLabel.text = purpose == .nativeWebRTC
+            ? "仅用于向当前受信任设备（用户 admin）登录并建立原生视频与输入会话；密码只保存在本机钥匙串，离开前台会重新隐藏。"
+            : "仅用于显式填入当前设备登录页，不读取网页中的密码；离开前台会重新隐藏。"
+        stack.addArrangedSubview(securityLabel)
 
         NotificationCenter.default.addObserver(self, selector: #selector(remask),
             name: UIApplication.willResignActiveNotification, object: nil)
-        loadSaved()
+        if purpose == .nativeWebRTC {
+            applyTransportSelection()
+        } else {
+            loadSaved()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -563,13 +631,65 @@ final class AdminPasswordSheet: UIViewController {
         dismiss(animated: true) { callback?() }
     }
 
+    private var isWebKitSelected: Bool {
+        purpose == .nativeWebRTC && transportPicker.selectedSegmentIndex == 3
+    }
+
     private func fallbackTapped() {
+        guard !pending else { return }
+        if purpose == .nativeWebRTC { defaults.set(true, forKey: Self.webKitDefaultsKey) }
+        passwordField.remask()
         let callback = onFallback
         dismiss(animated: true) { callback?() }
     }
 
     private func transportChanged() {
-        NativeTransportPreference(segmentIndex: transportPicker.selectedSegmentIndex)?.save(to: defaults)
+        guard purpose == .nativeWebRTC, !pending else { return }
+        let index = transportPicker.selectedSegmentIndex
+        if index == 3 {
+            defaults.set(true, forKey: Self.webKitDefaultsKey)
+        } else {
+            defaults.set(false, forKey: Self.webKitDefaultsKey)
+            NativeTransportPreference(segmentIndex: index)?.save(to: defaults)
+        }
+        showMessage("")
+        applyTransportSelection()
+    }
+
+    private func setFillTitle(_ title: String) {
+        guard var config = fillButton.configuration else {
+            fillButton.setTitle(title, for: .normal)
+            return
+        }
+        config.title = title
+        fillButton.configuration = config
+    }
+
+    private func applyTransportSelection() {
+        guard purpose == .nativeWebRTC else { return }
+        let web = isWebKitSelected
+        if !web && !didLoadSaved { loadSaved() }
+        passwordSection.isHidden = web
+        passwordSection.isUserInteractionEnabled = !web
+        passwordField.isEnabled = !web
+        rememberSwitch.isEnabled = !web
+        forgetButton.isEnabled = !web && hasSaved
+        forgetButton.isHidden = !hasSaved
+        passwordField.remask()
+        if web {
+            view.endEditing(true)
+            messageLabel.text = ""
+            messageLabel.isHidden = true
+            fillButton.isEnabled = !pending
+            setFillTitle("打开网页版")
+            transportDescriptionLabel.text = "只打开设备网页，不会自动填入或提交管理员密码。"
+            securityLabel.text = "只打开设备网页；不会读取或修改钥匙串，也不会提交管理员密码。"
+        } else {
+            fillButton.isEnabled = !pending
+            setFillTitle("连接并登录")
+            transportDescriptionLabel.text = "自动优先使用 H.264，失败时尝试 WebRTC。"
+            securityLabel.text = "仅用于向当前受信任设备（用户 admin）登录并建立原生视频与输入会话；密码只保存在本机钥匙串，离开前台会重新隐藏。"
+        }
     }
 
     private func showMessage(_ text: String) {
@@ -578,6 +698,8 @@ final class AdminPasswordSheet: UIViewController {
     }
 
     private func loadSaved() {
+        guard !didLoadSaved else { return }
+        didLoadSaved = true
         do {
             if let saved = try store.loadDevicePassword(key: identity.storageKey) {
                 passwordField.text = saved
@@ -596,6 +718,7 @@ final class AdminPasswordSheet: UIViewController {
             showMessage("无法读取钥匙串中的已保存密码，请重新输入。")
         }
         forgetButton.isEnabled = hasSaved
+        forgetButton.isHidden = !hasSaved
     }
 
     private func rememberChanged() {
@@ -604,6 +727,7 @@ final class AdminPasswordSheet: UIViewController {
                 try store.clearDevicePassword(key: identity.storageKey)
                 hasSaved = false
                 forgetButton.isEnabled = false
+                forgetButton.isHidden = true
                 Diagnostics.shared.record(.keychainCredentialClear(kind: .devicePassword, success: true))
                 showMessage("已关闭记住密码并删除保存的密码。")
             } catch {
@@ -620,6 +744,7 @@ final class AdminPasswordSheet: UIViewController {
             hasSaved = false
             rememberSwitch.isOn = false
             forgetButton.isEnabled = false
+            forgetButton.isHidden = true
             passwordField.text = nil
             passwordField.remask()
             Diagnostics.shared.record(.keychainCredentialClear(kind: .devicePassword, success: true))
@@ -631,6 +756,12 @@ final class AdminPasswordSheet: UIViewController {
     }
 
     private func fillTapped() {
+        guard !pending else { return }
+        if purpose == .nativeWebRTC, isWebKitSelected {
+            passwordField.remask()
+            fallbackTapped()
+            return
+        }
         if purpose == .nativeWebRTC { transportChanged() }
         let password = passwordField.text ?? ""
         passwordField.remask()
@@ -638,11 +769,15 @@ final class AdminPasswordSheet: UIViewController {
             showMessage("请输入设备管理员密码。")
             return
         }
+        pending = true
         fillButton.isEnabled = false
+        if purpose == .nativeWebRTC { transportPicker.isEnabled = false }
         filler.fillAdminPassword(password) { [weak self] error in
             guard let self else { return }
             DispatchQueue.main.async {
+                self.pending = false
                 self.fillButton.isEnabled = true
+                if self.purpose == .nativeWebRTC { self.transportPicker.isEnabled = true }
                 if let error {
                     self.showMessage(error)
                     return
@@ -652,6 +787,7 @@ final class AdminPasswordSheet: UIViewController {
                         try self.store.saveDevicePassword(key: self.identity.storageKey, password: password)
                         self.hasSaved = true
                         self.forgetButton.isEnabled = true
+                        self.forgetButton.isHidden = false
                         Diagnostics.shared.record(.keychainCredentialSave(kind: .devicePassword, success: true))
                     } catch {
                         Diagnostics.shared.record(.keychainCredentialSave(kind: .devicePassword, success: false))
@@ -663,6 +799,7 @@ final class AdminPasswordSheet: UIViewController {
                         try self.store.clearDevicePassword(key: self.identity.storageKey)
                         self.hasSaved = false
                         self.forgetButton.isEnabled = false
+                        self.forgetButton.isHidden = true
                         Diagnostics.shared.record(.keychainCredentialClear(kind: .devicePassword, success: true))
                     } catch {
                         Diagnostics.shared.record(.keychainCredentialClear(kind: .devicePassword, success: false))

@@ -1,0 +1,250 @@
+import XCTest
+import UIKit
+@testable import GLKVMTouch
+
+@MainActor
+final class GestureTests: XCTestCase {
+    private func findView<T: UIView>(_ type: T.Type, id: String, in view: UIView) -> T? {
+        if let match = view as? T, match.accessibilityIdentifier == id { return match }
+        for child in view.subviews {
+            if let found = findView(type, id: id, in: child) { return found }
+        }
+        return nil
+    }
+
+    private func labels(in view: UIView) -> [String] {
+        var result: [String] = []
+        if let label = view as? UILabel, let text = label.text { result.append(text) }
+        for child in view.subviews { result.append(contentsOf: labels(in: child)) }
+        return result
+    }
+
+    private func rgba(_ color: UIColor?) -> (r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat) {
+        guard let color else { return (0, 0, 0, 0) }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (r, g, b, a)
+    }
+
+    private func sameColor(_ lhs: UIColor?, _ rhs: UIColor?) -> Bool {
+        let a = rgba(lhs), b = rgba(rhs)
+        return abs(a.r - b.r) < 0.01 && abs(a.g - b.g) < 0.01 &&
+            abs(a.b - b.b) < 0.01 && abs(a.a - b.a) < 0.01
+    }
+
+    func testWheelTrackerAxisRemainderSpeedClampAndReset() {
+        var tracker = DesktopWheelTracker()
+        tracker.begin()
+        let dead = tracker.consume(delta: CGPoint(x: 2, y: 1))
+        XCTAssertEqual(dead.x, 0)
+        XCTAssertEqual(dead.y, 0)
+        tracker.end()
+
+        tracker.begin()
+        let first = tracker.consume(delta: CGPoint(x: 36, y: 8), speed: 1)
+        XCTAssertEqual(first.x, 1)
+        XCTAssertEqual(first.y, 0)
+        let lockedAxis = tracker.consume(delta: CGPoint(x: 0, y: 100), speed: 1)
+        XCTAssertEqual(lockedAxis.x, 0)
+        XCTAssertEqual(lockedAxis.y, 0)
+        let remainder = tracker.consume(delta: CGPoint(x: 12, y: 0), speed: 1)
+        XCTAssertEqual(remainder.x, 1)
+        XCTAssertEqual(remainder.y, 0)
+        tracker.end()
+
+        tracker.begin()
+        let clamped = tracker.consume(delta: CGPoint(x: 0, y: 480), speed: 0.5)
+        XCTAssertEqual(clamped.x, 0)
+        XCTAssertEqual(clamped.y, 8)
+        tracker.end()
+
+        tracker.begin()
+        _ = tracker.consume(delta: CGPoint(x: 20, y: 0))
+        tracker.end()
+        tracker.begin()
+        let reset = tracker.consume(delta: CGPoint(x: 20, y: 0))
+        XCTAssertEqual(reset.x, 0)
+        tracker.end()
+
+        tracker.begin()
+        var slowY = 0
+        for _ in 0..<12 {
+            let step = tracker.consume(delta: CGPoint(x: 0, y: 2))
+            XCTAssertEqual(step.x, 0)
+            slowY += step.y
+        }
+        XCTAssertEqual(slowY, 1)
+        tracker.end()
+        tracker.begin()
+        var afterReset = 0
+        for _ in 0..<11 {
+            afterReset += tracker.consume(delta: CGPoint(x: 0, y: 2)).y
+        }
+        XCTAssertEqual(afterReset, 0)
+        let twelfth = tracker.consume(delta: CGPoint(x: 0, y: 2))
+        XCTAssertEqual(twelfth.y, 1)
+        tracker.end()
+    }
+
+    func testLockedZoomAccumulatorAndSwipeThresholds() {
+        var zoom = LockedZoomAccumulator()
+        zoom.begin()
+        XCTAssertEqual(zoom.consume(scale: 2, speed: 1), 4)
+        XCTAssertEqual(zoom.consume(scale: 0.5, speed: 1), -4)
+        zoom.end()
+
+        XCTAssertEqual(LockedGestureRules.longPressDelay, 0.38, accuracy: 0.0001)
+        XCTAssertEqual(LockedGestureRules.scrollSlop, 5)
+        XCTAssertEqual(LockedGestureRules.dragSlop, 8)
+        XCTAssertEqual(LockedGestureRules.swipeMinDistance, 60)
+        XCTAssertNil(LockedGestureRules.threeFingerSwipe(delta: CGPoint(x: 0, y: -90),
+                                                         fingers: 3, maxFingers: 4))
+        XCTAssertEqual(LockedGestureRules.threeFingerSwipe(delta: CGPoint(x: 0, y: -90),
+                                                           fingers: 3, maxFingers: 3), .up)
+        XCTAssertEqual(LockedGestureRules.threeFingerSwipe(delta: CGPoint(x: 0, y: 90),
+                                                           fingers: 3, maxFingers: 3), .down)
+        XCTAssertNil(LockedGestureRules.threeFingerSwipe(delta: CGPoint(x: 70, y: -90),
+                                                         fingers: 3, maxFingers: 3))
+        XCTAssertNil(LockedGestureRules.threeFingerSwipe(delta: CGPoint(x: 0, y: -30),
+                                                         fingers: 3, maxFingers: 3))
+        XCTAssertNil(LockedGestureRules.fourFingerSwipe(delta: CGPoint(x: -90, y: 0),
+                                                        fingers: 4, maxFingers: 3))
+        XCTAssertEqual(LockedGestureRules.fourFingerSwipe(delta: CGPoint(x: -90, y: 0),
+                                                          fingers: 4, maxFingers: 4), .left)
+        XCTAssertEqual(LockedGestureRules.fourFingerSwipe(delta: CGPoint(x: 90, y: 0),
+                                                          fingers: 4, maxFingers: 4), .right)
+        XCTAssertNil(LockedGestureRules.fourFingerSwipe(delta: CGPoint(x: 90, y: 80),
+                                                        fingers: 4, maxFingers: 4))
+    }
+
+    func testLockedSurfaceHonorsAllowedRegionAndCallbacks() {
+        let surface = LockedTouchSurface(frame: CGRect(x: 0, y: 0, width: 300, height: 300))
+        surface.isPointAllowed = { $0.x < 100 }
+        var taps: [CGPoint] = []
+        var rights: [CGPoint] = []
+        var dragEvents: [String] = []
+        var scrollEvents: [String] = []
+        var zooms: [CGFloat] = []
+        var three: [LockedThreeFingerSwipe] = []
+        var four: [LockedFourFingerSwipe] = []
+        surface.onTap = { taps.append($0) }
+        surface.onRightTap = { rights.append($0) }
+        surface.onDragBegan = { _ in dragEvents.append("begin") }
+        surface.onDragMoved = { _ in dragEvents.append("move") }
+        surface.onDragEnded = { dragEvents.append("end") }
+        surface.onScrollBegan = { _ in scrollEvents.append("begin") }
+        surface.onScrollDelta = { _ in scrollEvents.append("delta") }
+        surface.onScrollEnded = { scrollEvents.append("end") }
+        surface.onZoomBegan = { _ in zooms.append(1) }
+        surface.onZoomChanged = { scale, _ in zooms.append(scale) }
+        surface.onZoomEnded = { zooms.append(0) }
+        surface.onThreeSwipe = { three.append($0) }
+        surface.onFourSwipe = { four.append($0) }
+
+        surface.simulateTap(at: CGPoint(x: 150, y: 150))
+        XCTAssertTrue(taps.isEmpty)
+        surface.simulateTap(at: CGPoint(x: 20, y: 20))
+        surface.simulateRightTap(at: CGPoint(x: 30, y: 30))
+        XCTAssertEqual(taps.count, 1)
+        XCTAssertEqual(rights.count, 1)
+        surface.simulateDragBegan(at: CGPoint(x: 20, y: 20))
+        surface.simulateDragMoved(to: CGPoint(x: 40, y: 40))
+        surface.simulateDragEnded()
+        XCTAssertEqual(dragEvents, ["begin", "move", "end"])
+        surface.simulateScrollBegan(at: CGPoint(x: 20, y: 20))
+        surface.simulateScrollDelta(CGPoint(x: 0, y: 24))
+        surface.simulateScrollEnded()
+        XCTAssertEqual(scrollEvents, ["begin", "delta", "end"])
+        surface.simulateZoomBegan(at: CGPoint(x: 20, y: 20))
+        surface.simulateZoomChanged(scale: 1.5, at: CGPoint(x: 20, y: 20))
+        surface.simulateZoomEnded()
+        XCTAssertEqual(zooms.count, 3)
+        XCTAssertEqual(zooms[1], 1.5)
+        surface.simulateThreeSwipe(.up)
+        surface.simulateFourSwipe(.left)
+        XCTAssertEqual(three, [.up])
+        XCTAssertEqual(four, [.left])
+    }
+
+    func testGestureHelpModesVectorCardsAndTabs() throws {
+        let normal = LockedGestureGuideController(mode: .normal)
+        normal.loadViewIfNeeded()
+        XCTAssertTrue(labels(in: normal.view).contains("手势帮助"))
+        XCTAssertNotNil(findView(UIButton.self, id: "lockedGuideClose", in: normal.view))
+        let normalMode = try XCTUnwrap(findView(UISegmentedControl.self, id: "gestureHelpMode", in: normal.view))
+        XCTAssertEqual(normalMode.numberOfSegments, 2)
+        XCTAssertEqual(normalMode.selectedSegmentIndex, 0)
+        for index in 0..<8 {
+            let card = findView(UIView.self, id: "gestureGuideCard\(index)", in: normal.view)
+            XCTAssertNotNil(card, "missing normal card \(index)")
+            XCTAssertTrue(card?.isAccessibilityElement == true)
+            XCTAssertNotNil(findView(GestureIllustrationView.self, id: "gestureDiagram-\(index)", in: normal.view))
+        }
+        XCTAssertTrue(labels(in: normal.view).contains { $0.contains("三指拖动") })
+
+        let guide = LockedGestureGuideController(mode: .locked)
+        guide.loadViewIfNeeded()
+        XCTAssertTrue(labels(in: guide.view).contains("手势帮助"))
+        XCTAssertNotNil(findView(UIButton.self, id: "lockedGuideClose", in: guide.view))
+        let mode = try XCTUnwrap(findView(UISegmentedControl.self, id: "gestureHelpMode", in: guide.view))
+        XCTAssertEqual(mode.numberOfSegments, 2)
+        XCTAssertEqual(mode.selectedSegmentIndex, 1)
+        for index in 0..<8 {
+            let card = findView(UIView.self, id: "lockedGuideCard\(index)", in: guide.view)
+            XCTAssertNotNil(card, "missing locked card \(index)")
+            XCTAssertTrue(card?.isAccessibilityElement == true)
+            XCTAssertFalse((card?.accessibilityLabel ?? "").isEmpty)
+        }
+        let expected = ["鼠标左键", "鼠标右键", "应用内容滚动", "缩放应用内容",
+                        "多选与拖动", "展开所有应用", "显示桌面", "切换虚拟桌面"]
+        for (index, title) in expected.enumerated() {
+            let label = findView(UIView.self, id: "lockedGuideCard\(index)", in: guide.view)?
+                .accessibilityLabel ?? ""
+            XCTAssertTrue(label.hasPrefix(title), "card \(index): \(label)")
+        }
+        mode.selectedSegmentIndex = 0
+        mode.sendActions(for: .valueChanged)
+        XCTAssertNotNil(findView(UIView.self, id: "gestureGuideCard0", in: guide.view))
+        XCTAssertNotNil(findView(GestureIllustrationView.self, id: "gestureDiagram-0", in: guide.view))
+    }
+
+    func testKeyboardPressFeedbackSendsOnlyOnTouchUpInsideAndKeepsModifiers() throws {
+        let keys = Keys(compact: true)
+        var sent: [[String]] = []
+        keys.send = { sent.append($0) }
+        keys.loadViewIfNeeded()
+        keys.view.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        keys.view.layoutIfNeeded()
+
+        let q = try XCTUnwrap(findView(KeyboardPressButton.self, id: "compactKey-q", in: keys.view))
+        let base = q.backgroundColor
+        let brightBlue = UIColor(red: 0.16, green: 0.48, blue: 1.0, alpha: 1)
+        let baseTransform = q.transform
+        q.simulatePressDown()
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(sameColor(q.backgroundColor, brightBlue))
+        if UIAccessibility.isReduceMotionEnabled {
+            XCTAssertEqual(q.transform.a, 1, accuracy: 0.001)
+        } else {
+            XCTAssertLessThan(q.transform.a, 1)
+        }
+        q.simulatePressMove(inside: false)
+        XCTAssertTrue(sameColor(q.backgroundColor, base))
+        XCTAssertEqual(q.transform.a, 1, accuracy: 0.001)
+        q.simulatePressMove(inside: true)
+        XCTAssertTrue(sameColor(q.backgroundColor, brightBlue))
+        q.simulatePressEnd()
+        XCTAssertTrue(sameColor(q.backgroundColor, base))
+        XCTAssertEqual(q.transform.a, baseTransform.a, accuracy: 0.001)
+        q.sendActions(for: .touchUpInside)
+        XCTAssertEqual(sent, [["KeyQ"]])
+
+        let ctrl = try XCTUnwrap(findView(KeyboardPressButton.self, id: "compactKey-Ctrl", in: keys.view))
+        ctrl.sendActions(for: .touchUpInside)
+        let selectedCtrl = try XCTUnwrap(findView(KeyboardPressButton.self, id: "compactKey-Ctrl", in: keys.view))
+        XCTAssertFalse(sameColor(selectedCtrl.backgroundColor, UIColor(white: 0.20, alpha: 1)))
+        let nextQ = try XCTUnwrap(findView(KeyboardPressButton.self, id: "compactKey-q", in: keys.view))
+        nextQ.sendActions(for: .touchUpInside)
+        XCTAssertEqual(sent.last, ["ControlLeft", "KeyQ"])
+    }
+}

@@ -1,5 +1,7 @@
 import Foundation
 import UIKit
+import AVFoundation
+import CoreMedia
 import CoreImage
 import WebRTC
 
@@ -458,30 +460,276 @@ final class NativeFallbackSocket {
     }
 }
 
-final class NativeWebRTCFrameGrabber: NSObject, RTCVideoRenderer {
+enum NativeWebRTCFrameConverter {
+    static func pixelBuffer(from frame: RTCVideoFrame) -> CVPixelBuffer? {
+        pixelBuffer(from: frame.buffer, rotationRawValue: frame.rotation.rawValue)
+    }
+
+    static func pixelBuffer(from buffer: RTCVideoFrameBuffer,
+                            rotationRawValue: Int = 0) -> CVPixelBuffer? {
+        if let cv = buffer as? RTCCVPixelBuffer {
+            let source = cv.pixelBuffer
+            let width = CVPixelBufferGetWidth(source)
+            let height = CVPixelBufferGetHeight(source)
+            if rotationRawValue == 0, !cv.requiresCropping(), width > 0, height > 0 {
+                return source
+            }
+        }
+        let i420 = buffer.toI420()
+        return makeNV12(from: i420)
+    }
+
+    static func makeNV12(from i420: RTCI420Buffer) -> CVPixelBuffer? {
+        let width = Int(i420.width)
+        let height = Int(i420.height)
+        return makeNV12(width: width, height: height,
+                        dataY: i420.dataY, strideY: Int(i420.strideY),
+                        dataU: i420.dataU, strideU: Int(i420.strideU),
+                        dataV: i420.dataV, strideV: Int(i420.strideV))
+    }
+
+    static func makeNV12(width: Int, height: Int,
+                         dataY: UnsafePointer<UInt8>, strideY: Int,
+                         dataU: UnsafePointer<UInt8>, strideU: Int,
+                         dataV: UnsafePointer<UInt8>, strideV: Int) -> CVPixelBuffer? {
+        guard width > 0, height > 0, width <= 8192, height <= 8192 else { return nil }
+        let chromaWidth = (width + 1) / 2
+        let chromaHeight = (height + 1) / 2
+        guard strideY >= width, strideU >= chromaWidth, strideV >= chromaWidth else { return nil }
+        let attributes: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        var created: CVPixelBuffer?
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+                                  kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                                  attributes as CFDictionary, &created) == kCVReturnSuccess,
+              let output = created else { return nil }
+        guard CVPixelBufferLockBaseAddress(output, CVPixelBufferLockFlags(rawValue: 0)) == kCVReturnSuccess else {
+            return nil
+        }
+        defer { CVPixelBufferUnlockBaseAddress(output, []) }
+        guard let baseY = CVPixelBufferGetBaseAddressOfPlane(output, 0),
+              let baseUV = CVPixelBufferGetBaseAddressOfPlane(output, 1) else { return nil }
+        let dstStrideY = CVPixelBufferGetBytesPerRowOfPlane(output, 0)
+        let dstStrideUV = CVPixelBufferGetBytesPerRowOfPlane(output, 1)
+        guard dstStrideY >= width, dstStrideUV >= chromaWidth * 2 else { return nil }
+        for y in 0..<height {
+            let src = dataY.advanced(by: y * strideY)
+            let dst = baseY.advanced(by: y * dstStrideY).assumingMemoryBound(to: UInt8.self)
+            dst.update(from: src, count: width)
+        }
+        for y in 0..<chromaHeight {
+            let srcU = dataU.advanced(by: y * strideU)
+            let srcV = dataV.advanced(by: y * strideV)
+            let dst = baseUV.advanced(by: y * dstStrideUV).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<chromaWidth {
+                dst[x * 2] = srcU[x]
+                dst[x * 2 + 1] = srcV[x]
+            }
+        }
+        return output
+    }
+}
+
+final class NativeWebRTCVideoRenderer: NSObject, RTCVideoRenderer {
+    let videoView: DirectVideoView
+    var onFirstFrame: ((CGSize) -> Void)?
+    var onFrameSize: ((CGSize) -> Void)?
+    var onDisplayFailure: (() -> Void)?
+    var enqueueHandler: (CMSampleBuffer, AVSampleBufferDisplayLayer) -> Bool = {
+        NativeVideoDisplay.enqueue($0, on: $1)
+    }
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "io.github.luojuly.GLKVMTouch.webrtc.snapshot", qos: .userInitiated)
-    private var latestFrame: RTCVideoFrame?
+    private let conversionQueue = DispatchQueue(label: "io.github.luojuly.GLKVMTouch.webrtc.render", qos: .userInitiated)
+    private let snapshotQueue = DispatchQueue(label: "io.github.luojuly.GLKVMTouch.webrtc.snapshot", qos: .userInitiated)
+    private var pendingFrame: (buffer: RTCVideoFrameBuffer, timeStampNs: Int64, rotationRawValue: Int)?
+    private var pendingDisplay: (sample: CMSampleBuffer, size: CGSize, generation: Int)?
+    private var latestSnapshotFrame: RTCVideoFrame?
+    private var processing = false
+    private var displayScheduled = false
+    private var closed = false
     private var generation = 0
+    private var firstReceivedLogged = false
+    private var firstEnqueuedLogged = false
+    private var displayFailureReported = false
+    private var lastNotifiedSize: CGSize?
+
+    init(frame: CGRect = CGRect(x: 0, y: 0, width: 16, height: 16)) {
+        videoView = DirectVideoView(frame: frame)
+        super.init()
+    }
 
     func setSize(_ size: CGSize) {}
 
     func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let frame else { return }
+        accept(buffer: frame.buffer, timeStampNs: frame.timeStampNs,
+               rotationRawValue: frame.rotation.rawValue, snapshotFrame: frame)
+    }
+
+    func renderForTesting(buffer: RTCVideoFrameBuffer, timeStampNs: Int64 = 1) {
+        accept(buffer: buffer, timeStampNs: timeStampNs, rotationRawValue: 0, snapshotFrame: nil)
+    }
+
+    func renderTestPixelBuffer(_ pixelBuffer: CVPixelBuffer) {
+        renderForTesting(buffer: RTCCVPixelBuffer(pixelBuffer: pixelBuffer), timeStampNs: 1)
+    }
+
+    private func accept(buffer: RTCVideoFrameBuffer, timeStampNs: Int64,
+                        rotationRawValue: Int, snapshotFrame: RTCVideoFrame?) {
+        var logFirst = false
         lock.lock()
-        latestFrame = frame
+        if closed {
+            lock.unlock()
+            return
+        }
+        if let snapshotFrame { latestSnapshotFrame = snapshotFrame }
+        if !firstReceivedLogged {
+            firstReceivedLogged = true
+            logFirst = true
+        }
+        pendingFrame = (buffer, timeStampNs, rotationRawValue)
+        let shouldStart = !processing
+        if shouldStart { processing = true }
+        let token = generation
         lock.unlock()
+        if logFirst { Diagnostics.shared.record(.nativeVideoFrame(stage: .firstReceived)) }
+        if shouldStart {
+            conversionQueue.async { [weak self] in self?.drainPendingFrames(generation: token) }
+        }
+    }
+
+    private func drainPendingFrames(generation token: Int) {
+        while true {
+            lock.lock()
+            if closed || generation != token {
+                processing = false
+                pendingFrame = nil
+                lock.unlock()
+                return
+            }
+            guard let frame = pendingFrame else {
+                processing = false
+                lock.unlock()
+                return
+            }
+            pendingFrame = nil
+            lock.unlock()
+            guard let pixelBuffer = NativeWebRTCFrameConverter.pixelBuffer(
+                from: frame.buffer, rotationRawValue: frame.rotationRawValue) else { continue }
+            let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer), height: CVPixelBufferGetHeight(pixelBuffer))
+            guard size.width > 0, size.height > 0 else { continue }
+            let timestamp = max(0, frame.timeStampNs)
+            let sample = NativeVideoDisplay.makeSampleBuffer(
+                pixelBuffer: pixelBuffer,
+                presentationTimeStamp: CMTime(value: timestamp, timescale: 1_000_000_000))
+            guard let sample else { continue }
+            var schedule = false
+            lock.lock()
+            if closed || generation != token {
+                processing = false
+                pendingFrame = nil
+                lock.unlock()
+                return
+            }
+            pendingDisplay = (sample, size, token)
+            if !displayScheduled {
+                displayScheduled = true
+                schedule = true
+            }
+            lock.unlock()
+            if schedule {
+                DispatchQueue.main.async { [weak self] in self?.drainPendingDisplay() }
+            }
+        }
+    }
+
+    private func drainPendingDisplay() {
+        lock.lock()
+        let item = pendingDisplay
+        pendingDisplay = nil
+        displayScheduled = false
+        let token = generation
+        let isClosedNow = closed
+        lock.unlock()
+        guard let item, !isClosedNow, item.generation == token else { return }
+        let layer = videoView.displayLayer
+        if enqueueHandler(item.sample, layer) {
+            var logEnqueued = false
+            var notifyFirst = false
+            var notifySize = false
+            lock.lock()
+            if !closed, generation == token {
+                if !firstEnqueuedLogged {
+                    firstEnqueuedLogged = true
+                    logEnqueued = true
+                }
+                if lastNotifiedSize == nil {
+                    lastNotifiedSize = item.size
+                    notifyFirst = true
+                } else if lastNotifiedSize != item.size {
+                    lastNotifiedSize = item.size
+                    notifySize = true
+                }
+            }
+            lock.unlock()
+            if logEnqueued { Diagnostics.shared.record(.nativeVideoFrame(stage: .firstEnqueued)) }
+            if notifyFirst {
+                onFirstFrame?(item.size)
+            } else if notifySize {
+                onFrameSize?(item.size)
+            }
+        } else if layer.status == .failed {
+            var report = false
+            lock.lock()
+            if !closed, generation == token, !displayFailureReported {
+                displayFailureReported = true
+                report = true
+            }
+            lock.unlock()
+            if report {
+                Diagnostics.shared.record(.nativeVideoFrame(stage: .displayFailed))
+                onDisplayFailure?()
+            }
+        } else {
+            var retry = false
+            lock.lock()
+            if !closed, generation == token, pendingDisplay == nil {
+                pendingDisplay = item
+                if !displayScheduled {
+                    displayScheduled = true
+                    retry = true
+                }
+            }
+            lock.unlock()
+            if retry {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.drainPendingDisplay()
+                }
+            }
+        }
     }
 
     func clear() {
         lock.lock()
-        latestFrame = nil
+        if closed {
+            lock.unlock()
+            return
+        }
+        closed = true
         generation += 1
+        pendingFrame = nil
+        pendingDisplay = nil
+        latestSnapshotFrame = nil
+        processing = false
+        displayScheduled = false
         lock.unlock()
+        DispatchQueue.main.async { [weak self] in self?.videoView.displayLayer.flush() }
     }
 
     func snapshot(centerNormalized: CGPoint, completion: @escaping (UIImage?) -> Void) {
         lock.lock()
-        let frame = latestFrame
+        let frame = closed ? nil : latestSnapshotFrame
         let token = generation
         lock.unlock()
         guard let frame else {
@@ -491,12 +739,12 @@ final class NativeWebRTCFrameGrabber: NSObject, RTCVideoRenderer {
         let buffer = frame.buffer
         let nx = min(1, max(0, centerNormalized.x.isFinite ? centerNormalized.x : 0.5))
         let ny = min(1, max(0, centerNormalized.y.isFinite ? centerNormalized.y : 0.5))
-        queue.async { [weak self] in
+        snapshotQueue.async { [weak self] in
             let image = Self.crop(buffer: buffer, nx: nx, ny: ny)
             DispatchQueue.main.async {
                 guard let self else { completion(nil); return }
                 self.lock.lock()
-                let current = self.generation == token
+                let current = !self.closed && self.generation == token
                 self.lock.unlock()
                 completion(current ? image : nil)
             }
@@ -550,15 +798,16 @@ final class NativeWebRTCFrameGrabber: NSObject, RTCVideoRenderer {
     }
 }
 
-final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoViewDelegate {
+final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate {
     private static let sslInitialized: Bool = RTCInitializeSSL()
-    let videoView = RTCMTLVideoView(frame: .zero)
-    private let frameGrabber = NativeWebRTCFrameGrabber()
+    private let renderer = NativeWebRTCVideoRenderer()
+    var videoView: DirectVideoView { renderer.videoView }
     var onLocalCandidate: ((JanusRemoteCandidate) -> Void)?
     var onConnectionState: ((RTCPeerConnectionState) -> Void)?
     var onIceState: ((RTCIceConnectionState) -> Void)?
     var onDataChannelOpen: ((Bool) -> Void)?
     var onVideoSize: ((CGSize) -> Void)?
+    var onDisplayFailure: (() -> Void)?
     private var factory: RTCPeerConnectionFactory?
     private var peerConnection: RTCPeerConnection?
     private var dataChannel: RTCDataChannel?
@@ -568,14 +817,21 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
     private var pendingLocal: [JanusRemoteCandidate] = []
     private var localTrickleEnabled = false
     private var attachedTracks: [RTCVideoTrack] = []
-    private var lastSize = CGSize.zero
 
     init(iceServers: [NativeIceServer]) {
         super.init()
-        videoView.backgroundColor = .black
-        videoView.videoContentMode = .scaleAspectFit
-        videoView.isEnabled = true
-        videoView.delegate = self
+        renderer.onFirstFrame = { [weak self] size in
+            guard let self, !self.closed else { return }
+            self.onVideoSize?(size)
+        }
+        renderer.onFrameSize = { [weak self] size in
+            guard let self, !self.closed else { return }
+            self.onVideoSize?(size)
+        }
+        renderer.onDisplayFailure = { [weak self] in
+            guard let self, !self.closed else { return }
+            self.onDisplayFailure?()
+        }
         _ = Self.sslInitialized
         let factory = RTCPeerConnectionFactory()
         self.factory = factory
@@ -681,13 +937,12 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
         guard !closed else { return }
         guard !attachedTracks.contains(where: { $0 === track }) else { return }
         attachedTracks.append(track)
-        track.add(videoView)
-        track.add(frameGrabber)
+        track.add(renderer)
     }
 
     func snapshot(centerNormalized: CGPoint, completion: @escaping (UIImage?) -> Void) {
         guard !closed else { completion(nil); return }
-        frameGrabber.snapshot(centerNormalized: centerNormalized, completion: completion)
+        renderer.snapshot(centerNormalized: centerNormalized, completion: completion)
     }
 
     private func deliverLocalCandidate(_ candidate: RTCIceCandidate) {
@@ -704,17 +959,23 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
     func close() {
         guard !closed else { return }
         closed = true
+        onLocalCandidate = nil
+        onConnectionState = nil
+        onIceState = nil
+        onDataChannelOpen = nil
         dataChannel?.delegate = nil
         dataChannel?.close()
         dataChannel = nil
         for track in attachedTracks {
-            track.remove(videoView)
-            track.remove(frameGrabber)
+            track.remove(renderer)
         }
         attachedTracks.removeAll()
-        frameGrabber.clear()
-        videoView.delegate = nil
-        videoView.isEnabled = false
+        renderer.clear()
+        renderer.onFirstFrame = nil
+        renderer.onFrameSize = nil
+        renderer.onDisplayFailure = nil
+        onVideoSize = nil
+        onDisplayFailure = nil
         peerConnection?.delegate = nil
         peerConnection?.close()
         peerConnection = nil
@@ -722,15 +983,6 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
         pendingLocal.removeAll()
         pendingRemote.removeAll()
         videoView.removeFromSuperview()
-    }
-
-    func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.closed else { return }
-            self.lastSize = size
-            self.onVideoSize?(size)
-        }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
@@ -809,14 +1061,23 @@ final class NativeWebRTCSession {
     private var token: String?
     private var closed = false
     private var ready = false
+    private var paused = false
+    private var resumeArmed = false
+    private var mediaGeneration = 0
     private var autoFallbackUsed = false
     private var activeTransport: NativeActiveTransport?
     private var firstFrameSize: CGSize?
     private var firstFrameWork: DispatchWorkItem?
     private var disconnectWork: DispatchWorkItem?
     private var inputLossWork: DispatchWorkItem?
+    var isBackgroundPaused: Bool { paused }
+    var isResumeArmed: Bool { resumeArmed }
 
-    var videoView: UIView? { direct?.videoView ?? peer?.videoView }
+    var videoView: UIView? {
+        if let direct { return direct.videoView }
+        if let peer { return peer.videoView }
+        return nil
+    }
     var onReady: ((CGSize) -> Void)?
     var onFrameSize: ((CGSize) -> Void)?
     var onFailure: ((NativeSessionError) -> Void)?
@@ -876,9 +1137,58 @@ final class NativeWebRTCSession {
         let fallback = NativeFallbackSocket(endpoint: endpoint, token: token, routingCookie: routing)
         self.fallback = fallback
         fallback?.onReady = { [weak self, weak fallback] _ in
-            guard let self, let fallback, self.fallback === fallback, !self.closed else { return }
+            guard let self, let fallback, self.fallback === fallback, !self.closed, !self.paused else { return }
             self.reportInputTransport()
         }
+    }
+
+    func pauseForBackground() -> Bool {
+        guard !closed else { return false }
+        if paused { return resumeArmed }
+        guard client != nil, token != nil else { return false }
+        mediaGeneration += 1
+        let release = mapper.releaseHeld()
+        transmit(release)
+        paused = true
+        cancelFirstFrameTimeout()
+        disconnectWork?.cancel()
+        disconnectWork = nil
+        inputLossWork?.cancel()
+        inputLossWork = nil
+        signaling?.sendStop()
+        signaling?.close()
+        signaling = nil
+        direct?.close()
+        direct = nil
+        peer?.close()
+        peer = nil
+        fallback?.close()
+        fallback = nil
+        onVideoViewChanged?(nil)
+        firstFrameSize = nil
+        ready = false
+        activeTransport = nil
+        autoFallbackUsed = false
+        Diagnostics.shared.record(.nativeSessionPause(resumeArmed: resumeArmed))
+        return resumeArmed
+    }
+
+    func resumeAfterBackground() -> Bool {
+        guard !closed, paused, resumeArmed, let token, client != nil else { return false }
+        mediaGeneration += 1
+        paused = false
+        ready = false
+        firstFrameSize = nil
+        autoFallbackUsed = false
+        activeTransport = nil
+        let initial = NativeTransportPolicy.initial(preference: preference)
+        startFallbackSocket(token: token)
+        if initial == .directH264 {
+            startDirect(token: token, initialCompletion: nil)
+        } else {
+            startWebRTC(token: token, initialCompletion: nil)
+        }
+        return !closed
     }
 
     private func notifyTransport(_ transport: NativeActiveTransport) {
@@ -888,6 +1198,7 @@ final class NativeWebRTCSession {
     }
 
     private func startDirect(token: String, initialCompletion: ((NativeSessionError?) -> Void)?) {
+        mediaGeneration += 1
         notifyTransport(.directH264)
         let wsURL = endpoint.websocketURL(path: "/api/media/ws", token: token)
         let routing = wsURL.flatMap { client?.routingCookie(for: $0) }
@@ -920,6 +1231,7 @@ final class NativeWebRTCSession {
             initialCompletion?(.cancelled)
             return
         }
+        if paused { return }
         cancelFirstFrameTimeout()
         direct?.close()
         direct = nil
@@ -941,6 +1253,8 @@ final class NativeWebRTCSession {
     }
 
     private func startWebRTC(token: String, initialCompletion: ((NativeSessionError?) -> Void)?) {
+        mediaGeneration += 1
+        let generation = mediaGeneration
         notifyTransport(.webRTC)
         guard let client else {
             if let initialCompletion {
@@ -954,7 +1268,8 @@ final class NativeWebRTCSession {
         Task { [weak self] in
             let servers = await client.turnServers()
             DispatchQueue.main.async {
-                guard let self, !self.closed else { return }
+                guard let self, !self.closed, !self.paused,
+                      self.mediaGeneration == generation else { return }
                 let started = self.beginWebRTCMedia(servers: servers, token: token)
                 if started {
                     initialCompletion?(nil)
@@ -970,6 +1285,7 @@ final class NativeWebRTCSession {
 
     @discardableResult
     private func beginWebRTCMedia(servers: [NativeIceServer], token: String) -> Bool {
+        guard !closed, !paused else { return false }
         let peer = NativeWebRTCPeer(iceServers: servers)
         self.peer = peer
         onVideoViewChanged?(peer.videoView)
@@ -992,6 +1308,10 @@ final class NativeWebRTCSession {
         peer.onVideoSize = { [weak self, weak peer] size in
             guard let self, let peer, self.peer === peer else { return }
             self.handleVideoSize(size)
+        }
+        peer.onDisplayFailure = { [weak self, weak peer] in
+            guard let self, let peer, self.peer === peer else { return }
+            self.fail(.videoDisplayUnavailable)
         }
         let janusURL = endpoint.websocketURL(path: "/janus/ws", token: token)
         let routing = janusURL.flatMap { client?.routingCookie(for: $0) }
@@ -1043,11 +1363,13 @@ final class NativeWebRTCSession {
     }
 
     private func handle(_ event: JanusEvent) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         switch event {
         case .offer(let sdp):
-            peer?.acceptOffer(sdp: sdp) { [weak self] answer, error in
-                guard let self, !self.closed else { return }
+            guard let targetPeer = peer else { return }
+            targetPeer.acceptOffer(sdp: sdp) { [weak self, weak targetPeer] answer, error in
+                guard let self, let targetPeer, self.peer === targetPeer,
+                      !self.closed, !self.paused else { return }
                 if let error {
                     self.fail(error)
                     return
@@ -1083,15 +1405,16 @@ final class NativeWebRTCSession {
     }
 
     private func reportInputTransport() {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         onInputTransport?(currentInputTransport())
         maybeCompleteReady()
         updateInputLossTimer()
     }
 
     private func maybeCompleteReady() {
-        guard !closed, !ready, let size = firstFrameSize, hasInputTransport() else { return }
+        guard !closed, !paused, !ready, let size = firstFrameSize, hasInputTransport() else { return }
         ready = true
+        resumeArmed = true
         cancelFirstFrameTimeout()
         onReady?(size)
         onInputTransport?(currentInputTransport())
@@ -1102,8 +1425,9 @@ final class NativeWebRTCSession {
         let available = hasInputTransport()
         if NativeInputLossPolicy.shouldSchedule(closed: closed, ready: ready, inputAvailable: available) {
             guard inputLossWork == nil else { return }
+            let generation = mediaGeneration
             let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
+                guard let self, !self.paused, self.mediaGeneration == generation else { return }
                 let available = self.hasInputTransport()
                 guard NativeInputLossPolicy.shouldFail(closed: self.closed, ready: self.ready,
                                                        inputAvailable: available) else {
@@ -1123,7 +1447,7 @@ final class NativeWebRTCSession {
     }
 
     private func handleVideoSize(_ size: CGSize) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         if !ready {
             firstFrameSize = size
             maybeCompleteReady()
@@ -1133,12 +1457,12 @@ final class NativeWebRTCSession {
     }
 
     private func handleDataChannel(_: Bool) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         reportInputTransport()
     }
 
     private func handleConnectionState(_ state: RTCPeerConnectionState) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         switch state {
         case .failed:
             fail(.connectionFailed)
@@ -1154,7 +1478,7 @@ final class NativeWebRTCSession {
     }
 
     private func handleIceState(_ state: RTCIceConnectionState) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         switch state {
         case .failed:
             fail(.connectionFailed)
@@ -1171,8 +1495,10 @@ final class NativeWebRTCSession {
 
     private func armFirstFrameTimeout(seconds: TimeInterval) {
         cancelFirstFrameTimeout()
+        let generation = mediaGeneration
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.closed, !self.ready else { return }
+            guard let self, !self.closed, !self.paused, !self.ready,
+                  self.mediaGeneration == generation else { return }
             let error: NativeSessionError = self.firstFrameSize == nil ? .firstFrameTimeout : .signalingUnavailable
             if self.activeTransport == .directH264, self.direct != nil {
                 self.handleDirectFailure(error, initialCompletion: nil)
@@ -1191,8 +1517,10 @@ final class NativeWebRTCSession {
 
     private func scheduleDisconnectFailure() {
         guard disconnectWork == nil else { return }
+        let generation = mediaGeneration
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.closed else { return }
+            guard let self, !self.closed, !self.paused,
+                  self.mediaGeneration == generation else { return }
             self.disconnectWork = nil
             if !self.ready || self.peer?.isDataChannelOpen == false {
                 self.fail(.signalLost)
@@ -1213,7 +1541,7 @@ final class NativeWebRTCSession {
             if !closed, ready { transmit(events) }
             return
         }
-        guard !closed, ready else { return }
+        guard !closed, !paused, ready else { return }
         if command.op == "preview" {
             _ = mapper.handle(command)
             return
@@ -1237,7 +1565,7 @@ final class NativeWebRTCSession {
     }
 
     private func fail(_ error: NativeSessionError) {
-        guard !closed else { return }
+        guard !closed, !paused else { return }
         let release = mapper.releaseHeld()
         transmit(release)
         closed = true
@@ -1253,6 +1581,9 @@ final class NativeWebRTCSession {
     }
 
     private func cleanup() {
+        mediaGeneration += 1
+        paused = false
+        resumeArmed = false
         firstFrameWork?.cancel()
         firstFrameWork = nil
         disconnectWork?.cancel()

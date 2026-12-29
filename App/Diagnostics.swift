@@ -156,7 +156,7 @@ enum TrackpadGestureKind: String {
         case .controllerDrag: return "拖动圆点移动"
         case .longPressDrag: return "长按拖动"
         case .pinch: return "双指捏合"
-        case .pan: return "双指平移"
+        case .pan: return "三指平移"
         }
     }
 }
@@ -174,7 +174,7 @@ enum NativeInputTransport: String {
 
 enum NativeSessionFailure: String {
     case origin, loginRejected, rateLimited, relay, twoFactor, loginNetwork, signaling, timeout, peer, signalLost,
-         directUnsupported, directDecoder, directConnection, invalidResponse, cancelled
+         directUnsupported, directDecoder, directConnection, invalidResponse, cancelled, videoDisplay
     var label: String {
         switch self {
         case .origin: return "地址来源被拒绝"
@@ -192,6 +192,18 @@ enum NativeSessionFailure: String {
         case .directConnection: return "Direct H.264 连接失败"
         case .invalidResponse: return "响应无法识别"
         case .cancelled: return "连接已取消"
+        case .videoDisplay: return "视频显示层失败"
+        }
+    }
+}
+
+enum NativeVideoFrameStage: String {
+    case firstReceived, firstEnqueued, displayFailed
+    var label: String {
+        switch self {
+        case .firstReceived: return "首次收到"
+        case .firstEnqueued: return "首次成功入队显示"
+        case .displayFailed: return "显示层失败"
         }
     }
 }
@@ -298,6 +310,9 @@ enum DiagnosticEvent {
     case nativeSessionReady
     case nativeSessionFailure(NativeSessionFailure)
     case nativeSessionInput(NativeInputTransport)
+    case nativeSessionPause(resumeArmed: Bool)
+    case nativeSessionResume(success: Bool)
+    case nativeVideoFrame(stage: NativeVideoFrameStage)
     case consoleNavigationStart(kind: ConsoleKind)
     case consoleNavigationFinish(kind: ConsoleKind)
     case consoleNavigationFailure(ConsoleFailure)
@@ -359,7 +374,8 @@ extension DiagnosticEvent {
              .keychainCredentialLoad, .keychainCredentialSave, .keychainCredentialClear, .keychainClearAll:
             return .keychain
         case .consoleOpen, .consoleTransport, .nativeSessionStart, .nativeSessionReady,
-             .nativeSessionFailure, .nativeSessionInput, .consoleNavigationStart,
+             .nativeSessionFailure, .nativeSessionInput, .nativeSessionPause,
+             .nativeSessionResume, .nativeVideoFrame, .consoleNavigationStart,
              .consoleNavigationFinish, .consoleNavigationFailure, .consoleContentTerminated,
              .consoleClosed, .consoleMenuOpened, .consoleAdminPasswordSheet, .consoleAdminFill,
              .nativeRelayBootstrap, .nativeRelayPreflight, .nativeRelayRefresh,
@@ -392,8 +408,11 @@ extension DiagnosticEvent {
         case .webHIDRoute(.error), .webHIDRoute(.timeout):
             return .error
         case .webHIDRoute(.closed), .webHIDRoute(.unavailable), .webLoadingCover(.timeout),
-             .nativeRelayRefresh(false), .cloudAccessRefresh(false):
+             .nativeRelayRefresh(false), .cloudAccessRefresh(false), .nativeSessionResume(false),
+             .nativeVideoFrame(stage: .displayFailed):
             return .warning
+        case .nativeVideoFrame(stage: .firstReceived), .nativeVideoFrame(stage: .firstEnqueued):
+            return .info
         case .nativeRelayPreflight(_, _, _, _, _, let category):
             switch category {
             case .gateway, .network: return .error
@@ -464,6 +483,12 @@ extension DiagnosticEvent {
         case .nativeSessionReady: return "原生视频首帧就绪"
         case let .nativeSessionFailure(failure): return "原生视频失败：\(failure.label)"
         case let .nativeSessionInput(transport): return "原生输入通道：\(transport.label)"
+        case let .nativeSessionPause(resumeArmed):
+            return "原生会话暂停：已释放媒体与输入，\(resumeArmed ? "可在解锁后恢复" : "不可自动恢复")"
+        case let .nativeSessionResume(success):
+            return "原生会话恢复：\(success ? "已开始重建媒体与输入" : "失败")"
+        case let .nativeVideoFrame(stage):
+            return "原生视频帧：\(stage.label)"
         case let .consoleNavigationStart(kind): return "开始加载\(kind.label)页面"
         case let .consoleNavigationFinish(kind): return "\(kind.label)页面加载完成"
         case let .consoleNavigationFailure(kind): return "控制台异常：\(kind.label)"

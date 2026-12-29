@@ -19,6 +19,7 @@ enum NativeSessionError: Error, Equatable {
     case directConnection
     case invalidResponse
     case cancelled
+    case videoDisplayUnavailable
 
     var userMessage: String {
         switch self {
@@ -54,6 +55,8 @@ enum NativeSessionError: Error, Equatable {
             return "设备返回了无法识别的响应，请返回设备列表重新打开设备，或切换到网页版。"
         case .cancelled:
             return "原生连接已取消。"
+        case .videoDisplayUnavailable:
+            return "原生视频显示层初始化或显示失败，请重试或切换到网页版。"
         }
     }
 
@@ -74,6 +77,7 @@ enum NativeSessionError: Error, Equatable {
         case .directConnection: return .directConnection
         case .invalidResponse: return .invalidResponse
         case .cancelled: return .cancelled
+        case .videoDisplayUnavailable: return .videoDisplay
         }
     }
 }
@@ -567,12 +571,15 @@ struct NativeHIDMapper {
     private var pendingPoint: CGPoint?
     private var sentAbsolute: (x: Int16, y: Int16)?
 
-    static func wheelStep(forDOMY value: CGFloat) -> Int8 {
+    static func wheelStep(forDOM value: CGFloat) -> Int8 {
         guard value.isFinite else { return 0 }
         let scaled = (value / 120).rounded()
         let clamped = max(CGFloat(-128), min(CGFloat(127), scaled))
         return Int8(Int(clamped))
     }
+
+    static func wheelStep(forDOMX value: CGFloat) -> Int8 { wheelStep(forDOM: value) }
+    static func wheelStep(forDOMY value: CGFloat) -> Int8 { wheelStep(forDOM: value) }
 
     private static func buttonName(_ index: Int) -> String? {
         switch index {
@@ -605,9 +612,10 @@ struct NativeHIDMapper {
             heldButtons.remove(at: index)
             return [.button(button: name, down: false)]
         case "wheel":
-            let step = Self.wheelStep(forDOMY: command.y)
-            guard step != 0 else { return [] }
-            return [.wheel(dx: 0, dy: step)]
+            let stepX = Self.wheelStep(forDOMX: command.x)
+            let stepY = Self.wheelStep(forDOMY: command.y)
+            guard stepX != 0 || stepY != 0 else { return [] }
+            return [.wheel(dx: stepX, dy: stepY)]
         case "keys":
             let codes = command.codes.filter { !$0.isEmpty }.prefix(6).map { $0 }
             guard !codes.isEmpty else { return [] }

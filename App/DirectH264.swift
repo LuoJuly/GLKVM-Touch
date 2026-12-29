@@ -160,10 +160,53 @@ final class DirectVideoView: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         isOpaque = true
+        isUserInteractionEnabled = false
         displayLayer.backgroundColor = UIColor.black.cgColor
         displayLayer.videoGravity = .resizeAspect
     }
     required init?(coder: NSCoder) { fatalError() }
+}
+
+enum NativeVideoDisplay {
+    static func makeSampleBuffer(pixelBuffer: CVPixelBuffer,
+                                 presentationTimeStamp: CMTime) -> CMSampleBuffer? {
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { return nil }
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer,
+            formatDescriptionOut: &format) == noErr, let format else { return nil }
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 60),
+            presentationTimeStamp: presentationTimeStamp.isValid ? presentationTimeStamp : .zero,
+            decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateForImageBuffer(
+            allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+            sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
+              let sample else { return nil }
+        return sample
+    }
+
+    static func enqueue(_ sample: CMSampleBuffer, on layer: AVSampleBufferDisplayLayer) -> Bool {
+        if layer.status == .failed { layer.flush() }
+        guard layer.status != .failed, layer.isReadyForMoreMediaData else { return false }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict,
+                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        layer.enqueue(sample)
+        if layer.status == .failed {
+            layer.flush()
+            return false
+        }
+        return true
+    }
 }
 
 final class NativeDirectDecoder {
@@ -192,6 +235,8 @@ final class NativeDirectDecoder {
     private var latestFrame: (sample: CMSampleBuffer, size: CGSize)?
     private var latestPixelBuffer: CVPixelBuffer?
     private var displayScheduled = false
+    private var firstFrameReceivedLogged = false
+    private var firstFrameEnqueuedLogged = false
     private(set) var rebuildCount = 0
 
     deinit {
@@ -411,11 +456,14 @@ final class NativeDirectDecoder {
             lock.unlock()
             return
         }
+        let logReceived = !firstFrameReceivedLogged
+        if logReceived { firstFrameReceivedLogged = true }
         latestFrame = (sampleBuffer, size)
         latestPixelBuffer = imageBuffer
         let schedule = !displayScheduled
         if schedule { displayScheduled = true }
         lock.unlock()
+        if logReceived { Diagnostics.shared.record(.nativeVideoFrame(stage: .firstReceived)) }
         if schedule {
             DispatchQueue.main.async { [weak self] in self?.drainLatestFrame() }
         }
@@ -429,20 +477,21 @@ final class NativeDirectDecoder {
         let isClosedNow = closed
         lock.unlock()
         guard let frame, !isClosedNow else { return }
-        let sample = frame.sample
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
-           CFArrayGetCount(attachments) > 0 {
-            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(dict,
-                                 Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
-                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-        }
         let layer = videoView.displayLayer
-        if layer.status == .failed { layer.flush() }
-        if layer.status != .failed, layer.isReadyForMoreMediaData {
-            layer.enqueue(sample)
-            if layer.status == .failed { layer.flush() }
+        let enqueued = NativeVideoDisplay.enqueue(frame.sample, on: layer)
+        guard enqueued else {
+            if layer.status == .failed {
+                Diagnostics.shared.record(.nativeVideoFrame(stage: .displayFailed))
+                reportFailure(.directDecoderUnavailable)
+            }
+            return
         }
+        let logEnqueued: Bool
+        lock.lock()
+        logEnqueued = !firstFrameEnqueuedLogged
+        if logEnqueued { firstFrameEnqueuedLogged = true }
+        lock.unlock()
+        if logEnqueued { Diagnostics.shared.record(.nativeVideoFrame(stage: .firstEnqueued)) }
         let size = frame.size
         if firstSize == nil {
             firstSize = size

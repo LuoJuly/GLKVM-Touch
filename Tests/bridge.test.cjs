@@ -191,6 +191,13 @@ test('right, middle, wheel and hidden page cleanup',()=>{
   }
   send('wheel',0,-120);
   assert.equal(out.at(-1).deltaY,-120);
+  assert.equal(out.at(-1).deltaX,0);
+  send('wheel',120,0);
+  assert.equal(out.at(-1).deltaY,0);
+  assert.equal(out.at(-1).deltaX,120);
+  send('wheel',-240,240);
+  assert.equal(out.at(-1).deltaX,-240);
+  assert.equal(out.at(-1).deltaY,240);
   send('down');g.document.hidden=true;listeners.visibilitychange();
   assert.equal(out.at(-1).type,'mouseup');
   assert.equal(reports.at(-1).ready,false);
@@ -260,10 +267,29 @@ test('same coords for preview down point and wheel under zoom',()=>{
   g.touchInput(id,{op:'preview',x:0.6,y:0.5});
   assert.equal(out.length,beforePreview);
   g.touchInput(id,{op:'wheel',y:-120,button:0});
-  const wheel=mouseEvents(out.slice(beforePreview));
+  let wheel=mouseEvents(out.slice(beforePreview));
   assert.deepEqual(wheel.map(e=>e.type),['mousemove','wheel']);
   for(const e of wheel){approx(e.clientX,230,1e-4);approx(e.clientY,250,1e-4);}
   assert.equal(wheel[1].deltaY,-120);
+  assert.equal(wheel[1].deltaX,0);
+  const beforeHorizontal=out.length;
+  g.touchInput(id,{op:'wheel',x:240,y:-120,button:0});
+  wheel=mouseEvents(out.slice(beforeHorizontal));
+  assert.deepEqual(wheel.map(e=>e.type),['mousemove','wheel']);
+  assert.equal(wheel[1].deltaX,240);
+  assert.equal(wheel[1].deltaY,-120);
+});
+test('Ctrl+wheel chord keeps ctrlKey for DOM fallback without stuck modifiers',()=>{
+  const {send,out}=load();
+  send('keyDown',0,0,224);
+  send('wheel',0,120);
+  assert.equal(out.at(-1).type,'wheel');
+  assert.equal(out.at(-1).deltaY,120);
+  assert.equal(out.at(-1).ctrlKey,true);
+  send('keyUp',0,0,224);
+  send('wheel',0,120);
+  assert.equal(out.at(-1).ctrlKey,false);
+  assert.deepEqual(out.filter(e=>e.type==='keyup').map(e=>e.code),['ControlLeft']);
 });
 test('left and right held point masks and single release',()=>{
   const {g,reports,out}=load();
@@ -865,6 +891,14 @@ test('HID route opens same-origin socket after live stream, pings, and sends sig
   assert.deepEqual(wheelMsgs[1].event,{delta:[{x:0,y:2}],squash:true});
   loaded.g.touchInput(id,{op:'wheel',y:-60});
   assert.deepEqual(JSON.parse(socket.sent.at(-1)).event,{delta:[{x:0,y:-1}],squash:true});
+  const beforeHorizontalWheel=socket.sent.length;
+  loaded.g.touchInput(id,{op:'wheel',x:240,y:-120});
+  const horizontalMsgs=socket.sent.slice(beforeHorizontalWheel).map(s=>JSON.parse(s));
+  assert.deepEqual(horizontalMsgs.map(m=>m.event_type),['mouse_move','mouse_wheel']);
+  assert.deepEqual(horizontalMsgs[1].event,{delta:[{x:2,y:-1}],squash:true});
+  const beforeZeroWheel=socket.sent.length;
+  loaded.g.touchInput(id,{op:'wheel',x:30,y:30});
+  assert.equal(socket.sent.length,beforeZeroWheel);
   assert.equal(loaded.out.length,0);
   assert.equal(loaded.reports.filter(r=>r.ready===true).length,1);
 });
@@ -1012,6 +1046,19 @@ test('HID socket survives native cursor mode, routes Main keyboard and direct-to
   assert.deepEqual(keyMsgs.map(m=>[m.event.key,m.event.state,m.event.finish]),[
     ['ControlLeft',true,false],['KeyC',true,false],['KeyC',false,false],['ControlLeft',false,false]
   ]);
+  assert.equal(loaded.out.length,0);
+  const beforeChord = socket.sent.length;
+  loaded.g.touchInput(id,{op:'point',x:0.5,y:0.5});
+  loaded.g.touchInput(id,{op:'keyDown',button:224});
+  loaded.g.touchInput(id,{op:'wheel',y:120});
+  loaded.g.touchInput(id,{op:'keyUp',button:224});
+  const chord = socket.sent.slice(beforeChord).map(s=>JSON.parse(s));
+  assert.deepEqual(chord.map(m=>m.event_type),['mouse_move','key','mouse_move','mouse_wheel','key']);
+  assert.equal(chord[1].event.key,'ControlLeft');
+  assert.equal(chord[1].event.state,true);
+  assert.deepEqual(chord[3].event,{delta:[{x:0,y:1}],squash:true});
+  assert.equal(chord[4].event.key,'ControlLeft');
+  assert.equal(chord[4].event.state,false);
   assert.equal(loaded.out.length,0);
   loaded.g.touchInput(id,{op:'native'});
   loaded.g.touchInput(id,{op:'show'});

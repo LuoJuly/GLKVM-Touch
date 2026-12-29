@@ -319,8 +319,8 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(root.trackpad.capsuleFrame.contains(root.trackpad.expandButtonFrame))
         let pointerLocal = CGPoint(x: root.pointer.x * container.width,
                                    y: root.pointer.y * container.height)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midX, pointerLocal.x + 40, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midY, pointerLocal.y + 54, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, pointerLocal.x + 60, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, pointerLocal.y + 62, accuracy: 1)
         let pointerInController = root.trackpad.convert(root.cursor.tipPosition, from: root.view)
         XCTAssertFalse(root.trackpad.controllerFrame.contains(pointerInController))
 
@@ -449,8 +449,10 @@ final class TouchTests: XCTestCase {
         root.trackpad.endScroll()
         XCTAssertFalse(root.trackpad.isScrollActive)
 
-        root.floating.setExpanded(false, animated: false)
-        root.trackpad.simulateTwoFingerMenu()
+        root.floating.setExpanded(true, animated: false)
+        root.view.layoutIfNeeded()
+        let moreButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMore", in: root.floating))
+        moreButton.sendActions(for: .touchUpInside)
         let menuShown = await waitUntil(3) {
             guard let menu = root.presentedViewController as? MoreMenuController else { return false }
             return !menu.isBeingPresented && menu.view.window != nil
@@ -460,6 +462,8 @@ final class TouchTests: XCTestCase {
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-keyboard", in: menu.view))
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-full", in: menu.view))
+        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-lock", in: menu.view))
+        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-lockedGuide", in: menu.view))
         root.dismiss(animated: false)
         _ = await waitUntil(2) { root.presentedViewController == nil }
 
@@ -1256,7 +1260,7 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.floating.isExpanded)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         if let window = root.view.window { captureHierarchy("LiveMoreMenu", view: window) }
-        for id in ["keyboard", "tools", "trackpad", "status", "reset", "full", "logs", "exit"] {
+        for id in ["keyboard", "tools", "trackpad", "lock", "lockedGuide", "status", "reset", "full", "logs", "exit"] {
             XCTAssertNotNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view), "missing \(id)")
         }
         let close = try XCTUnwrap(findView(UIButton.self, id: "liveMoreClose", in: menu.view))
@@ -1476,7 +1480,10 @@ final class TouchTests: XCTestCase {
                                        timestamp: ProcessInfo.processInfo.systemUptime)
         XCTAssertNotEqual(root.pointer.x, beforeSwipe.x)
         XCTAssertNotEqual(root.pointer.y, beforeSwipe.y)
-        root.trackpad.simulateTwoFingerMenu()
+        root.floating.setExpanded(true, animated: false)
+        root.view.layoutIfNeeded()
+        let moreButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMore", in: root.floating))
+        moreButton.sendActions(for: .touchUpInside)
         let menuShown = await waitUntil(3) {
             guard let menu = root.presentedViewController as? MoreMenuController else { return false }
             return !menu.isBeingPresented && menu.view.window != nil
@@ -1494,12 +1501,12 @@ final class TouchTests: XCTestCase {
         let container = try XCTUnwrap(root.console?.container).bounds.size
         let center = CGPoint(x: root.pointer.x * container.width,
                              y: root.pointer.y * container.height)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x + 40, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 54, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x + 60, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 62, accuracy: 1)
         root.trackpad.leftHanded = true
         root.refresh()
-        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x - 40, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 54, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x - 60, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 62, accuracy: 1)
         XCTAssertTrue(root.trackpad.controllerFrame.contains(root.trackpad.movementPadFrame))
         XCTAssertGreaterThan(root.trackpad.movementPadFrame.midX, root.trackpad.capsuleFrame.midX)
         XCTAssertLessThan(root.trackpad.expandButtonFrame.midX, root.trackpad.capsuleFrame.midX)
@@ -1609,6 +1616,12 @@ final class TouchTests: XCTestCase {
         site.send(Command(op: "wheel", y: 120))
         let scroll = try await probe("document.body.dataset.result")
         XCTAssertEqual(scroll, "滚轮刻度  1")
+        site.send(Command(op: "wheel", x: 120))
+        let horizontal = try await probe("document.body.dataset.result")
+        XCTAssertEqual(horizontal, "水平滚轮  1")
+        site.send(Command(op: "wheel", x: -240, y: 120))
+        let both = try await probe("document.body.dataset.result")
+        XCTAssertEqual(both, "滚轮 X -1 · Y 2")
         let width = try await web.evaluateJavaScript("innerWidth") as? Double ?? 0
         site.send(Command(op: "move", x: -0.16 * width))
         site.send(Command(op: "down"))

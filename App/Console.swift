@@ -33,6 +33,10 @@ final class SurfaceHandler: NSObject, WKScriptMessageHandler {
 
 enum NativeConsoleState: Equatable {
     case idle, waitingLogin, connecting, ready, failed(NativeSessionError)
+    var isConnecting: Bool {
+        if case .connecting = self { return true }
+        return false
+    }
 }
 
 enum WebCoverPolicy {
@@ -96,6 +100,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     private var nativePreparationGeneration = 0
     private var relayRefreshRequestGeneration = 0
     private var relaySwitchInProgress = false
+    private var backgroundResumePending = false
+    private var backgroundResuming = false
     private var closed = false
     private static let relayTicketLifetime: TimeInterval = 20
     var relayRefresh: ((URL, @escaping (Result<URL, CloudRelayRefreshError>) -> Void) -> Void)?
@@ -113,6 +119,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     private var panActive = false
     private var ignorePan = false
     private var panStart: CGPoint = .zero
+    private var directLongPressActive = false
+    private var directScrollActive = false
     private var sawStream = false
     private var nativeTransport = false
     private var forceWebKit = false
@@ -147,7 +155,15 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     let stage = UIView()
     let overlay = DesktopTouchOverlay()
     var onMenuRequest: () -> Void = {}
-    var onDirectTap: ((CGPoint) -> Void)?
+    var localGesturesFrozen = false
+    var onDirectTap: ((CGPoint, Int) -> Void)?
+    var onDirectRightTap: ((CGPoint) -> Void)?
+    var onDirectLongPressBegan: ((CGPoint) -> Void)?
+    var onDirectLongPressMoved: ((CGPoint) -> Void)?
+    var onDirectLongPressEnded: (() -> Void)?
+    var onDirectScrollBegan: ((CGPoint) -> Void)?
+    var onDirectScrollDelta: ((CGPoint) -> Void)?
+    var onDirectScrollEnded: (() -> Void)?
     var stateChanged: () -> Void = {}
     var failed: (String) -> Void = { _ in }
     var page: WKWebView? { pages.last }
@@ -229,10 +245,14 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         nativeStatus.onExit = { [weak self] in self?.onExitConsole?() }
         container.addSubview(nativeStatus)
         overlay.onSingleTap = { [weak self] point in self?.overlayTapped(point) }
-        overlay.onTwoFingerTap = { [weak self] in
-            guard let self, self.isDesktopActive, !self.pinchActive, !self.panActive else { return }
-            self.onMenuRequest()
-        }
+        overlay.onDoubleTap = { [weak self] point in self?.overlayDoubleTapped(point) }
+        overlay.onTwoFingerTap = { [weak self] point in self?.overlayRightTapped(point) }
+        overlay.onLongPressBegan = { [weak self] point in self?.overlayLongPressBegan(point) }
+        overlay.onLongPressMoved = { [weak self] point in self?.overlayLongPressMoved(point) }
+        overlay.onLongPressEnded = { [weak self] in self?.overlayLongPressEnded() }
+        overlay.onScrollBegan = { [weak self] point in self?.overlayScrollBegan(point) }
+        overlay.onScrollChanged = { [weak self] delta in self?.overlayScrollChanged(delta) }
+        overlay.onScrollEnded = { [weak self] in self?.overlayScrollEnded() }
         overlay.onPinchBegan = { [weak self] point in self?.overlayPinchBegan(point) }
         overlay.onPinchChanged = { [weak self] scale, point in self?.overlayPinchChanged(scale, point) }
         overlay.onPinchEnded = { [weak self] in self?.overlayPinchEnded() }
@@ -634,10 +654,78 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         finishSwitchToWebKit(fullPage: fullPage)
     }
     private func closeNativeSession() {
+        backgroundResumePending = false
+        backgroundResuming = false
         nativeSession?.close()
         nativeSession = nil
         nativeVideoView?.removeFromSuperview()
         nativeVideoView = nil
+    }
+
+    func prepareBackgroundPause() {
+        guard isNativeTransport, !closed, let session = nativeSession else {
+            backgroundResumePending = false
+            backgroundResuming = false
+            return
+        }
+        let previouslyReady = nativeReady || backgroundResumePending || session.isResumeArmed
+        if session.isBackgroundPaused {
+            backgroundResuming = false
+            backgroundResumePending = previouslyReady && session.isResumeArmed
+            return
+        }
+        guard previouslyReady || nativeState.isConnecting else { return }
+        let resumable = session.pauseForBackground()
+        backgroundResuming = false
+        if session.isBackgroundPaused, previouslyReady, resumable {
+            backgroundResumePending = true
+            nativeState = .connecting
+            nativeReady = false
+            nativeActiveTransport = nil
+            nativeSourceSize = nil
+            nativeBounds = nil
+            loading = true
+            nativeVideoView?.removeFromSuperview()
+            nativeVideoView = nil
+            _ = refreshPresentation(notify: false)
+            stateChanged()
+            return
+        }
+        backgroundResumePending = false
+        if session.isBackgroundPaused {
+            closeNativeSession()
+            nativeDidFail(.cancelled)
+        }
+    }
+
+    @discardableResult
+    func resumeAfterBackgroundIfNeeded() -> Bool {
+        guard !closed, isNativeTransport, backgroundResumePending, !backgroundResuming,
+              let session = nativeSession, session.isBackgroundPaused else { return false }
+        backgroundResuming = true
+        nativeState = .connecting
+        nativeReady = false
+        nativeActiveTransport = nil
+        nativeSourceSize = nil
+        nativeBounds = nil
+        loading = true
+        nativeStatus.frame = container.bounds
+        nativeStatus.apply(.connecting("原生视频"))
+        nativeStatus.isHidden = false
+        _ = refreshPresentation(notify: false)
+        stateChanged()
+        let started = session.resumeAfterBackground()
+        Diagnostics.shared.record(.nativeSessionResume(success: started))
+        if !started {
+            backgroundResuming = false
+            backgroundResumePending = false
+            if nativeSession === session {
+                closeNativeSession()
+                nativeDidFail(.loginUnavailable)
+            }
+            return false
+        }
+        return true
     }
     private func recomputeNativeBounds() {
         guard let source = nativeSourceSize,
@@ -785,8 +873,13 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         nativeVideoView = view
         guard let view, isNativeTransport else { return }
         if view.superview !== stage { stage.addSubview(view) }
-        if isDesktopActive, let layout = desktopPresentation {
+        if nativeState == .ready, isDesktopActive, let layout = desktopPresentation {
             view.frame = layout.rawRect
+            view.isHidden = false
+        } else if nativeState == .waitingLogin || nativeState.isConnecting {
+            let size = container.bounds.size
+            view.frame = CGRect(origin: .zero, size: size.width > 1 && size.height > 1
+                ? size : CGSize(width: 16, height: 16))
             view.isHidden = false
         } else {
             view.isHidden = true
@@ -794,6 +887,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     }
     private func nativeDidBecomeReady(_ size: CGSize) {
         guard isNativeTransport else { return }
+        backgroundResumePending = false
+        backgroundResuming = false
         nativeSourceSize = size
         recomputeNativeBounds()
         nativeReady = true
@@ -803,8 +898,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         sawStream = true
         Diagnostics.shared.record(.nativeSessionReady)
         Diagnostics.shared.record(.streamReady(width: Int(size.width.rounded()), height: Int(size.height.rounded())))
-        installNativeVideoView(nativeSession?.videoView)
         _ = refreshPresentation(notify: false)
+        installNativeVideoView(nativeSession?.videoView)
         stateChanged()
     }
     private func nativeDidResize(_ size: CGSize) {
@@ -812,9 +907,12 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         nativeSourceSize = size
         recomputeNativeBounds()
         _ = refreshPresentation(notify: true)
+        installNativeVideoView(nativeSession?.videoView)
         stateChanged()
     }
     private func nativeDidFail(_ error: NativeSessionError) {
+        backgroundResumePending = false
+        backgroundResuming = false
         let wasReady = nativeReady
         nativeSession = nil
         nativeVideoView?.removeFromSuperview()
@@ -1284,6 +1382,14 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         panActive = false
         ignorePan = false
         pinchAnchor = nil
+        if directLongPressActive {
+            directLongPressActive = false
+            onDirectLongPressEnded?()
+        }
+        if directScrollActive {
+            directScrollActive = false
+            onDirectScrollEnded?()
+        }
     }
     private func applyActive(_ layout: DesktopPresentation, size: CGSize, updateWebViews: Bool) {
         let rect = CGRect(origin: .zero, size: size)
@@ -1403,19 +1509,71 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             }
         }
     }
+    private func normalizedContainerPoint(_ point: CGPoint) -> CGPoint? {
+        let size = container.bounds.size
+        guard size.width > 1, size.height > 1 else { return nil }
+        let normalized = CGPoint(x: point.x / size.width, y: point.y / size.height)
+        guard normalized.x.isFinite, normalized.y.isFinite else { return nil }
+        return normalized
+    }
+    private func directPointIfInside(_ point: CGPoint) -> CGPoint? {
+        guard isDesktopActive, let layout = desktopPresentation, layout.contains(point) else { return nil }
+        return normalizedContainerPoint(point)
+    }
     private func overlayTapped(_ point: CGPoint) {
-        guard isDesktopActive, let layout = desktopPresentation,
-              !pinchActive, !panActive else { return }
+        guard !localGesturesFrozen, isDesktopActive, let layout = desktopPresentation,
+              !pinchActive, !panActive, !directLongPressActive, !directScrollActive else { return }
         if layout.contains(point) {
-            let size = container.bounds.size
-            guard size.width > 0, size.height > 0 else { return }
-            onDirectTap?(CGPoint(x: point.x / size.width, y: point.y / size.height))
+            guard let normalized = normalizedContainerPoint(point) else { return }
+            onDirectTap?(normalized, 1)
         } else {
             onMenuRequest()
         }
     }
+    private func overlayDoubleTapped(_ point: CGPoint) {
+        guard !localGesturesFrozen, !pinchActive, !panActive, !directLongPressActive, !directScrollActive,
+              let normalized = directPointIfInside(point) else { return }
+        onDirectTap?(normalized, 2)
+    }
+    private func overlayRightTapped(_ point: CGPoint) {
+        guard !localGesturesFrozen, !pinchActive, !panActive, !directLongPressActive, !directScrollActive,
+              let normalized = directPointIfInside(point) else { return }
+        onDirectRightTap?(normalized)
+    }
+    private func overlayLongPressBegan(_ point: CGPoint) {
+        guard !localGesturesFrozen, !pinchActive, !panActive, !directLongPressActive, !directScrollActive,
+              let normalized = directPointIfInside(point) else { return }
+        directLongPressActive = true
+        onDirectLongPressBegan?(normalized)
+    }
+    private func overlayLongPressMoved(_ point: CGPoint) {
+        guard !localGesturesFrozen, isDesktopActive, directLongPressActive,
+              let normalized = normalizedContainerPoint(point) else { return }
+        onDirectLongPressMoved?(normalized)
+    }
+    private func overlayLongPressEnded() {
+        guard directLongPressActive else { return }
+        directLongPressActive = false
+        onDirectLongPressEnded?()
+    }
+    private func overlayScrollBegan(_ point: CGPoint) {
+        guard !localGesturesFrozen, !pinchActive, !panActive, !directLongPressActive, !directScrollActive,
+              let normalized = directPointIfInside(point) else { return }
+        directScrollActive = true
+        onDirectScrollBegan?(normalized)
+    }
+    private func overlayScrollChanged(_ delta: CGPoint) {
+        guard !localGesturesFrozen, directScrollActive, delta.x.isFinite, delta.y.isFinite else { return }
+        onDirectScrollDelta?(delta)
+    }
+    private func overlayScrollEnded() {
+        guard directScrollActive else { return }
+        directScrollActive = false
+        onDirectScrollEnded?()
+    }
     private func overlayPinchBegan(_ point: CGPoint) {
-        guard isDesktopActive, let layout = desktopPresentation else { return }
+        guard !localGesturesFrozen, isDesktopActive, let layout = desktopPresentation,
+              !directLongPressActive, !directScrollActive else { return }
         pinchActive = true
         if panActive { ignorePan = true }
         pinchStartZoom = zoom
@@ -1423,7 +1581,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         Diagnostics.shared.record(.desktopZoomStart)
     }
     private func overlayPinchChanged(_ scale: CGFloat, _ point: CGPoint) {
-        guard isDesktopActive, pinchActive, let anchor = pinchAnchor,
+        guard !localGesturesFrozen, isDesktopActive, pinchActive, let anchor = pinchAnchor,
               let layout = desktopPresentation else { return }
         let result = layout.anchored(hostPoint: anchor, at: point, zoom: pinchStartZoom * scale)
         if abs(result.zoom - zoom) > 0.0001 || hypot(result.pan.x - pan.x, result.pan.y - pan.y) > 0.05 {
@@ -1445,7 +1603,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         }
     }
     private func overlayPanBegan() {
-        guard isDesktopActive else { return }
+        guard !localGesturesFrozen, isDesktopActive, !directLongPressActive, !directScrollActive else { return }
         panActive = true
         if pinchActive {
             ignorePan = true
@@ -1455,7 +1613,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         }
     }
     private func overlayPanChanged(_ translation: CGPoint) {
-        guard isDesktopActive, panActive, !pinchActive, !ignorePan,
+        guard !localGesturesFrozen, isDesktopActive, panActive, !pinchActive, !ignorePan,
               let layout = desktopPresentation else { return }
         let clamped = layout.clampedPan(CGPoint(x: panStart.x + translation.x,
                                                 y: panStart.y + translation.y))

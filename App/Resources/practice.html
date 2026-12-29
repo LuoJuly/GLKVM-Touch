@@ -10,7 +10,7 @@
 <div id="stream-box"><canvas id="stream-canvas"></canvas></div>
 <script>
 const board = document.querySelector('canvas'), ctx = board.getContext('2d');
-let w, h, target, folder, moving, clicks = 0, scroll = 0, feedback = '试试按住左键，把文件拖入文件夹', lastClick = 0;
+let w, h, target, folder, moving, clicks = 0, scroll = 0, scrollX = 0, feedback = '试试按住左键，把文件拖入文件夹', lastClick = 0;
 function resize() {
   w = innerWidth; h = innerHeight;
   board.width = w * devicePixelRatio; board.height = h * devicePixelRatio;
@@ -32,7 +32,7 @@ function draw() {
   ctx.fillStyle=grad; ctx.fillRect(0,0,w,h);
   for(let x=12;x<w;x+=24)for(let y=12;y<h;y+=24)box(x,y,1.6,1.6,0.8,'#ffffff2b');
   label('离线练习',64,28,15,'white','left');
-  label('滚轮  '+scroll+'    ·    左击  '+clicks,w-16,28,13,'#c5f6f5','right');
+  label('滚轮 Y '+scroll+' · X '+scrollX+'    ·    左击  '+clicks,w-16,28,13,'#c5f6f5','right');
   box(14,52,w-28,36,13,'#08182f96');
   label(feedback,w/2,75,13,'#8dfce9');
   const {x,y} = folder;
@@ -45,8 +45,8 @@ function draw() {
   for(let j=0;j<3;j++)box(a-11,b-11+8*j,22,3,1.5,'#3080a2');
   label('笔记.txt',a,b+44,13,'#fff');
   if(h>430) {
-    label('拖动圆点同时移动指针与控制器 · 轻点点击 · 长按拖动',w/2,h*.56,12,'white');
-    label('展开按钮显示 L / R 与上下滚动 · 双指轻点菜单或捏合缩放',w/2,h*.56+24,12,'#c0e4ee');
+    label('拖动圆点移动指针与控制器 · 轻点左击 · 双击两次左击 · 双指轻点右击',w/2,h*.56,12,'white');
+    label('长按拖动左键 · 双指平行滑动滚轮（含横向）· 双指捏合缩放 · 三指拖动平移',w/2,h*.56+24,12,'#c0e4ee');
   }
 }
 function mouse(e) {
@@ -69,7 +69,11 @@ function mouse(e) {
       feedback='拖放成功！文件已复位';target={x:w*.24,y:h*.4};
     } else feedback='已松开左键';
   } else if(e.type==='wheel') {
-    scroll+=Math.round(e.deltaY/120); feedback='滚轮刻度  '+scroll;
+    const stepY=Math.round(e.deltaY/120), stepX=Math.round(e.deltaX/120);
+    scroll+=stepY; scrollX+=stepX;
+    if(stepX && stepY) feedback='滚轮 X '+scrollX+' · Y '+scroll;
+    else if(stepX) feedback='水平滚轮  '+scrollX;
+    else feedback='滚轮刻度  '+scroll;
   } else return;
   document.body.dataset.result=feedback;
   document.body.dataset.held=String(!!moving);
