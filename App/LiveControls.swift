@@ -90,7 +90,7 @@ final class PointerTools: UIView {
         mouseButton.addAction(UIAction { [weak self] _ in self?.onMouse?() }, for: .touchUpInside)
         lockButton.addAction(UIAction { [weak self] _ in self?.onLock?() }, for: .touchUpInside)
         for button in [lockButton, mouseButton] {
-            button.accessibilityHint = "上下拖动可调整本次会话的位置，始终靠右"
+            button.accessibilityHint = "拖动可调整本次会话的位置，松手后吸附到右侧"
             let drag = UIPanGestureRecognizer(target: self, action: #selector(moveTool(_:)))
             drag.maximumNumberOfTouches = 1
             drag.cancelsTouchesInView = true
@@ -107,11 +107,25 @@ final class PointerTools: UIView {
         let maxY: CGFloat
     }
 
+    private struct DragState {
+        let button: UIButton
+        let startCenter: CGPoint
+    }
+
     var onMove: (() -> Void)?
     private var lockPosition: CGFloat?
     private var mousePosition: CGFloat?
-    private var dragStartY: CGFloat = 0
+    private var dragState: DragState?
+    private var snappingButton: UIButton?
+    private var snapGeneration = 0
     private var reserved = CGRect.zero
+    override var isHidden: Bool {
+        didSet {
+            guard isHidden, dragState != nil || snappingButton != nil else { return }
+            resetActiveInteraction()
+            layoutButtons()
+        }
+    }
     var restoreFrame: CGRect? {
         isHidden || restoreButton.isHidden ? nil : restoreButton.frame
     }
@@ -121,11 +135,14 @@ final class PointerTools: UIView {
     }
 
     func resetPositions() {
+        resetActiveInteraction()
         lockPosition = nil
         mousePosition = nil
+        layoutButtons()
     }
 
     func place(in area: CGRect, locked: Bool, mouseVisible: Bool, needsFit: Bool, avoiding menu: CGRect) {
+        if frame != area { resetActiveInteraction() }
         frame = area
         restoreButton.frame = CGRect(x: 8, y: 6, width: 86, height: 44)
         restoreButton.isHidden = locked || !needsFit
@@ -134,9 +151,20 @@ final class PointerTools: UIView {
                              tint: locked ? ThemePalette.accentStrong : ThemePalette.text, pointSize: 18)
         lockButton.accessibilityLabel = "显示锁定"
         lockButton.accessibilityValue = locked ? "已锁定" : "已解锁"
-        lockButton.accessibilityHint = locked ? "轻点解锁，上下拖动调整右侧位置" : "轻点锁定，上下拖动调整右侧位置"
+        lockButton.accessibilityHint = locked ? "轻点解锁，拖动调整位置，松手后靠右" : "轻点锁定，拖动调整位置，松手后靠右"
         mouseButton.isHidden = mouseVisible
         layoutButtons()
+    }
+
+    private func resetActiveInteraction() {
+        dragState = nil
+        cancelSnapAnimations()
+    }
+
+    private func cancelSnapAnimations() {
+        snapGeneration += 1
+        snappingButton?.layer.removeAllAnimations()
+        snappingButton = nil
     }
 
     private func verticalMetrics() -> VerticalMetrics {
@@ -160,8 +188,8 @@ final class PointerTools: UIView {
         return VerticalMetrics(side: side, gap: side + gap, minY: minY, maxY: maxY)
     }
 
-    private func layoutButtons() {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+    private func resolvedCenters() -> (side: CGFloat, lock: CGPoint, mouse: CGPoint)? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
         let metrics = verticalMetrics()
         let lockPreferred = lockPosition.map { $0 * bounds.height } ?? 28
         let mousePreferred = mousePosition.map { $0 * bounds.height } ?? 80
@@ -172,11 +200,22 @@ final class PointerTools: UIView {
         let lower = min(max(lowerPreferred, upper + metrics.gap), metrics.maxY)
         let lockY = lockFirst ? upper : lower
         let mouseY = lockFirst ? lower : upper
-        let size = CGSize(width: metrics.side, height: metrics.side)
-        lockButton.bounds = CGRect(origin: .zero, size: size)
-        mouseButton.bounds = CGRect(origin: .zero, size: size)
-        lockButton.center = CGPoint(x: bounds.maxX - 28, y: lockY)
-        mouseButton.center = CGPoint(x: bounds.maxX - 28, y: mouseY)
+        let centerX = bounds.maxX - 28
+        return (metrics.side, CGPoint(x: centerX, y: lockY), CGPoint(x: centerX, y: mouseY))
+    }
+
+    private func layoutButtons() {
+        guard let resolved = resolvedCenters() else { return }
+        let size = CGSize(width: resolved.side, height: resolved.side)
+        let dragging = dragState?.button
+        if lockButton !== dragging {
+            lockButton.bounds = CGRect(origin: .zero, size: size)
+            if lockButton !== snappingButton { lockButton.center = resolved.lock }
+        }
+        if mouseButton !== dragging {
+            mouseButton.bounds = CGRect(origin: .zero, size: size)
+            if mouseButton !== snappingButton { mouseButton.center = resolved.mouse }
+        }
     }
 
     private func clampedDragY(_ target: CGFloat, other: CGFloat?, metrics: VerticalMetrics) -> CGFloat {
@@ -199,23 +238,87 @@ final class PointerTools: UIView {
         return min(max(target, minY), maxY)
     }
 
-    func moveButton(_ button: UIButton, from startY: CGFloat, by deltaY: CGFloat) {
-        guard bounds.width > 0, bounds.height > 0,
-              button === lockButton || button === mouseButton else { return }
+    @discardableResult
+    func beginDrag(_ button: UIButton) -> Bool {
+        guard bounds.width > 0, bounds.height > 0, dragState == nil,
+              button === lockButton || button === mouseButton else { return false }
+        cancelSnapAnimations()
+        dragState = DragState(button: button, startCenter: button.center)
+        return true
+    }
+
+    func updateDrag(_ button: UIButton, translation: CGPoint) {
+        guard let state = dragState, state.button === button,
+              bounds.width > 0, bounds.height > 0 else { return }
+        let half = min(button.bounds.width, button.bounds.height) / 2
+        let x = clamp(state.startCenter.x + translation.x, half, bounds.width - half)
+        let y = clamp(state.startCenter.y + translation.y, half, bounds.height - half)
+        button.center = CGPoint(x: x, y: y)
+        onMove?()
+    }
+
+    func endDrag(_ button: UIButton) {
+        guard let state = dragState, state.button === button else { return }
         let metrics = verticalMetrics()
         let other = button === lockButton ? mouseButton : lockButton
-        let y = clampedDragY(startY + deltaY, other: other.isHidden ? nil : other.center.y, metrics: metrics)
-        button.bounds = CGRect(x: 0, y: 0, width: metrics.side, height: metrics.side)
-        button.center = CGPoint(x: bounds.maxX - 28, y: y)
-        let normalized = y / bounds.height
-        if button === lockButton { lockPosition = normalized } else { mousePosition = normalized }
-        onMove?()
+        let dropY = clampedDragY(button.center.y, other: other.isHidden ? nil : other.center.y, metrics: metrics)
+        let target = CGPoint(x: bounds.maxX - 28, y: dropY)
+        dragState = nil
+        if bounds.height > 0 {
+            let normalized = dropY / bounds.height
+            if button === lockButton { lockPosition = normalized } else { mousePosition = normalized }
+        }
+        cancelSnapAnimations()
+        let generation = snapGeneration
+        snappingButton = button
+        if UIAccessibility.isReduceMotionEnabled || bounds.width <= 0 || bounds.height <= 0 {
+            button.center = target
+            snappingButton = nil
+            onMove?()
+            return
+        }
+        UIView.animate(withDuration: 0.18, delay: 0,
+                       options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
+            button.center = target
+        } completion: { [weak self] _ in
+            guard let self, self.snapGeneration == generation else { return }
+            guard self.snappingButton === button else { return }
+            self.snappingButton = nil
+            button.center = target
+            self.onMove?()
+        }
+    }
+
+    private func clamp(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {
+        guard lower <= upper else { return (lower + upper) / 2 }
+        return min(max(value, lower), upper)
+    }
+
+    func moveButton(_ button: UIButton, from startY: CGFloat, by deltaY: CGFloat) {
+        guard bounds.width > 0, bounds.height > 0, dragState == nil,
+              button === lockButton || button === mouseButton else { return }
+        cancelSnapAnimations()
+        let start = CGPoint(x: button.center.x, y: startY)
+        dragState = DragState(button: button, startCenter: start)
+        updateDrag(button, translation: CGPoint(x: 0, y: deltaY))
+        endDrag(button)
     }
 
     @objc private func moveTool(_ drag: UIPanGestureRecognizer) {
         guard let button = drag.view as? CircleIconButton else { return }
-        if drag.state == .began { dragStartY = button.center.y }
-        moveButton(button, from: dragStartY, by: drag.translation(in: self).y)
+        switch drag.state {
+        case .began:
+            guard beginDrag(button) else { return }
+            updateDrag(button, translation: drag.translation(in: self))
+        case .changed:
+            updateDrag(button, translation: drag.translation(in: self))
+        case .ended, .cancelled, .failed:
+            guard dragState?.button === button else { return }
+            updateDrag(button, translation: drag.translation(in: self))
+            endDrag(button)
+        default:
+            break
+        }
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {

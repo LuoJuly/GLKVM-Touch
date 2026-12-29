@@ -1282,6 +1282,86 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(mouse.frame.intersects(localLandscapeRail))
     }
 
+    func testPointerToolsFreeDragSnapsRightAndReorders() async throws {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 500, height: 700))
+        let tools = PointerTools()
+        tools.isHidden = false
+        host.addSubview(tools)
+        let area = CGRect(x: 20, y: 40, width: 320, height: 600)
+        let rail = CGRect(x: area.maxX - 50, y: area.maxY - 50, width: 44, height: 44)
+        func place() {
+            tools.place(in: area, locked: false, mouseVisible: false, needsFit: false, avoiding: rail)
+            tools.layoutIfNeeded()
+        }
+        place()
+        let lock = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingLock", in: tools))
+        let mouse = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: tools))
+        let rightX = tools.bounds.maxX - 28
+
+        XCTAssertTrue(tools.beginDrag(mouse))
+        tools.updateDrag(mouse, translation: CGPoint(x: -80, y: 100))
+        XCTAssertEqual(mouse.center.x, rightX - 80, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+        XCTAssertEqual(lock.center.x, rightX, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 28, accuracy: 0.5)
+        place()
+        XCTAssertEqual(mouse.center.x, rightX - 80, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+        tools.endDrag(mouse)
+        XCTAssertEqual(mouse.center.x, rightX, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 28, accuracy: 0.5)
+        try await Task.sleep(nanoseconds: 250_000_000)
+        place()
+        XCTAssertEqual(mouse.center.x, rightX, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+
+        XCTAssertTrue(tools.beginDrag(lock))
+        tools.updateDrag(lock, translation: CGPoint(x: 0, y: 142))
+        XCTAssertEqual(lock.center.y, 170, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+        tools.endDrag(lock)
+        XCTAssertEqual(lock.center.x, rightX, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 128, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+        try await Task.sleep(nanoseconds: 250_000_000)
+        place()
+        XCTAssertEqual(lock.center.y, 128, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 180, accuracy: 0.5)
+
+        XCTAssertTrue(tools.beginDrag(mouse))
+        tools.updateDrag(mouse, translation: CGPoint(x: -60, y: -100))
+        XCTAssertEqual(mouse.center.x, rightX - 60, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 80, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 128, accuracy: 0.5)
+        tools.endDrag(mouse)
+        XCTAssertEqual(mouse.center.x, rightX, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 76, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 128, accuracy: 0.5)
+        try await Task.sleep(nanoseconds: 250_000_000)
+        place()
+        XCTAssertEqual(mouse.center.y, 76, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 128, accuracy: 0.5)
+        XCTAssertLessThan(mouse.center.y, lock.center.y)
+    }
+
+    func testMovePadDotsLayerReadyOnFirstOpen() throws {
+        let trackpad = Trackpad()
+        trackpad.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        trackpad.setControllerVisible(true)
+        trackpad.layoutIfNeeded()
+        let pad = try XCTUnwrap(findView(ThumbMovePad.self, id: "trackpadMovePad", in: trackpad))
+        XCTAssertGreaterThan(pad.bounds.width, 0)
+        XCTAssertGreaterThan(pad.bounds.height, 0)
+        let path = try XCTUnwrap(pad.dotsLayer.path)
+        XCTAssertGreaterThan(path.boundingBoxOfPath.width, 20)
+        XCTAssertGreaterThan(path.boundingBoxOfPath.height, 20)
+        XCTAssertEqual(pad.dotsLayer.frame.size, pad.bounds.size)
+        XCTAssertNotNil(pad.dotsLayer.fillColor)
+        XCTAssertNotEqual(pad.backgroundColor, UIColor.clear)
+        XCTAssertGreaterThan(pad.layer.borderWidth, 0)
+    }
+
     func testLiveFloatingControlStaysOpenUntilManuallyCollapsed() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {

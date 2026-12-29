@@ -657,7 +657,14 @@ final class DirectMediaSocket {
     }
 }
 
+struct DirectStreamMetrics: Equatable {
+    var payloadBytes: UInt64
+    var decodedFrames: UInt64
+    var rttMilliseconds: Double?
+}
+
 final class NativeDirectStream {
+    static let rttFreshness: TimeInterval = 3
     let videoView: DirectVideoView
     var onFirstFrame: ((CGSize) -> Void)?
     var onFrameSize: ((CGSize) -> Void)?
@@ -669,6 +676,12 @@ final class NativeDirectStream {
     private var established = false
     private var heartbeat = DirectHeartbeatTracker()
     private var heartbeatTimer: DispatchSourceTimer?
+    private var heartbeatSentAt: TimeInterval?
+    private var outstandingHeartbeats = 0
+    private var payloadBytes: UInt64 = 0
+    private var decodedFrames: UInt64 = 0
+    private var rttMilliseconds: Double?
+    private var rttUpdatedAt: TimeInterval?
 
     init?(endpoint: NativeEndpoint, token: String, routingCookie: String? = nil) {
         guard let socket = DirectMediaSocket(endpoint: endpoint, token: token, routingCookie: routingCookie) else { return nil }
@@ -686,7 +699,24 @@ final class NativeDirectStream {
             guard let self, !self.closed else { return }
             self.onFrameSize?(size)
         }
+        decoder.onDecodedFrame = { [weak self] _ in
+            guard let self, !self.closed else { return }
+            self.decodedFrames &+= 1
+        }
         decoder.onFailure = { [weak self] error in self?.fail(error) }
+    }
+
+    func metrics(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DirectStreamMetrics {
+        guard !closed else {
+            return DirectStreamMetrics(payloadBytes: 0, decodedFrames: 0, rttMilliseconds: nil)
+        }
+        var rtt: Double?
+        if let measured = rttMilliseconds, let updated = rttUpdatedAt,
+           measured.isFinite, measured >= 0, now.isFinite,
+           now >= updated, now - updated <= Self.rttFreshness {
+            rtt = measured
+        }
+        return DirectStreamMetrics(payloadBytes: payloadBytes, decodedFrames: decodedFrames, rttMilliseconds: rtt)
     }
 
     func start() {
@@ -718,7 +748,18 @@ final class NativeDirectStream {
         switch packet {
         case .pong:
             heartbeat.pong()
+            if outstandingHeartbeats == 1, let sentAt = heartbeatSentAt {
+                let now = ProcessInfo.processInfo.systemUptime
+                let elapsed = (now - sentAt) * 1000
+                if elapsed.isFinite, elapsed >= 0 {
+                    rttMilliseconds = elapsed
+                    rttUpdatedAt = now
+                }
+            }
+            outstandingHeartbeats = max(0, outstandingHeartbeats - 1)
+            heartbeatSentAt = nil
         case .video(let keyframe, let payload):
+            payloadBytes &+= UInt64(payload.count)
             decoder.feed(payload, keyframe: keyframe)
         }
     }
@@ -734,6 +775,10 @@ final class NativeDirectStream {
 
     private func heartbeatTick() {
         guard !closed, established else { return }
+        if outstandingHeartbeats == 0 {
+            heartbeatSentAt = ProcessInfo.processInfo.systemUptime
+        }
+        outstandingHeartbeats += 1
         socket.sendBinary(DirectH264Protocol.heartbeat)
         heartbeat.sent()
         if heartbeat.timedOut {
@@ -741,11 +786,21 @@ final class NativeDirectStream {
         }
     }
 
+    private func resetMetrics() {
+        heartbeatSentAt = nil
+        outstandingHeartbeats = 0
+        payloadBytes = 0
+        decodedFrames = 0
+        rttMilliseconds = nil
+        rttUpdatedAt = nil
+    }
+
     private func fail(_ error: NativeSessionError) {
         guard !closed else { return }
         closed = true
         heartbeatTimer?.cancel()
         heartbeatTimer = nil
+        resetMetrics()
         socket.close()
         decoder.close()
         videoView.removeFromSuperview()
@@ -761,6 +816,7 @@ final class NativeDirectStream {
         closed = true
         heartbeatTimer?.cancel()
         heartbeatTimer = nil
+        resetMetrics()
         socket.close()
         decoder.close()
         videoView.removeFromSuperview()

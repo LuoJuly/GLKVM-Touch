@@ -183,69 +183,94 @@ final class ThumbMovePad: UIControl {
     var onLongPressBegan: (() -> Void)?
     var onLongPressMoved: ((CGPoint, TimeInterval) -> Void)?
     var onLongPressEnded: (() -> Void)?
+    let dotsLayer = CAShapeLayer()
 
     private(set) var isTrackingTouch = false
     private var lastPoint = CGPoint.zero
     private var moved = false
     private var longPressed = false
     private var touchStart: TimeInterval = 0
+    private var drawnBounds = CGRect.null
+    private var dotsReady = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = .clear
+        dotsReady = true
         isMultipleTouchEnabled = false
         layer.cornerRadius = 20
         layer.cornerCurve = .continuous
+        layer.borderWidth = 0.8
+        layer.masksToBounds = true
+        dotsLayer.frame = bounds
+        layer.addSublayer(dotsLayer)
         isAccessibilityElement = true
         accessibilityIdentifier = "trackpadMovePad"
         accessibilityLabel = "移动和点击"
         accessibilityHint = "直接拖动移动指针，短按后拖动框选，原地长按松开右击"
         accessibilityTraits = [.button]
+        applyAppearance()
+        updateDots()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var bounds: CGRect {
+        didSet {
+            guard dotsReady, bounds != oldValue else { return }
+            updateDots()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateDots()
+    }
 
     private func stationary(_ touch: UITouch) -> CGPoint {
         touch.location(in: stationaryReference(for: self))
     }
 
-    override func draw(_ rect: CGRect) {
-        super.draw(rect)
-        guard let context = UIGraphicsGetCurrentContext() else { return }
+    private func applyAppearance() {
         let active = isHighlighted || longPressed
         let traits = traitCollection
         let accent = mint.resolvedColor(with: traits)
         let base = ThemePalette.field.resolvedColor(with: traits)
-        context.saveGState()
-        let bg = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-                              cornerRadius: min(20, min(bounds.width, bounds.height) / 2))
-        (active ? accent.withAlphaComponent(0.18) : base.withAlphaComponent(0.86)).setFill()
-        bg.fill()
-        accent.withAlphaComponent(active ? 0.60 : 0.38).setStroke()
-        bg.lineWidth = 0.8
-        bg.stroke()
-        let dotColor = accent.withAlphaComponent(active ? 0.95 : 0.72)
-        dotColor.setFill()
-        let spacing: CGFloat = 9
-        let dot: CGFloat = 3.2
-        var y = bounds.midY - spacing
-        while y <= bounds.midY + spacing + 0.1 {
-            var x = bounds.midX - spacing
-            while x <= bounds.midX + spacing + 0.1 {
-                context.fillEllipse(in: CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot))
-                x += spacing
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        backgroundColor = active ? accent.withAlphaComponent(0.18) : base.withAlphaComponent(0.86)
+        layer.borderColor = accent.withAlphaComponent(active ? 0.60 : 0.38).cgColor
+        dotsLayer.fillColor = accent.withAlphaComponent(active ? 0.95 : 0.72).cgColor
+        CATransaction.commit()
+    }
+
+    private func updateDots() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dotsLayer.frame = bounds
+        if bounds != drawnBounds || dotsLayer.path == nil {
+            let spacing: CGFloat = 9
+            let dot: CGFloat = 3.2
+            let path = UIBezierPath()
+            for dy in [-spacing, 0, spacing] {
+                for dx in [-spacing, 0, spacing] {
+                    path.append(UIBezierPath(ovalIn: CGRect(
+                        x: bounds.midX + dx - dot / 2,
+                        y: bounds.midY + dy - dot / 2,
+                        width: dot, height: dot)))
+                }
             }
-            y += spacing
+            dotsLayer.path = path.cgPath
+            drawnBounds = bounds
         }
-        context.restoreGState()
+        CATransaction.commit()
     }
 
     override var isHighlighted: Bool {
-        didSet { setNeedsDisplay() }
+        didSet { applyAppearance() }
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        setNeedsDisplay()
+        applyAppearance()
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -274,7 +299,6 @@ final class ThumbMovePad: UIControl {
             } else {
                 onDrag?(delta, touch.timestamp)
             }
-            setNeedsDisplay()
             return
         }
         guard delta != .zero else { return }
@@ -284,7 +308,6 @@ final class ThumbMovePad: UIControl {
         } else {
             onDrag?(delta, touch.timestamp)
         }
-        setNeedsDisplay()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -310,13 +333,12 @@ final class ThumbMovePad: UIControl {
     private func finishTracking() {
         guard isTrackingTouch else { return }
         isTrackingTouch = false
+        let wasLongPress = longPressed
         isHighlighted = false
-        if longPressed {
-            longPressed = false
-            onLongPressEnded?()
-        }
+        longPressed = false
+        applyAppearance()
+        if wasLongPress { onLongPressEnded?() }
         onDragEnded?()
-        setNeedsDisplay()
     }
 }
 

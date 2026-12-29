@@ -980,6 +980,22 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
         renderer.snapshot(centerNormalized: centerNormalized, completion: completion)
     }
 
+    func statistics(completion: @escaping (RTCStatisticsReport?) -> Void) {
+        guard !closed, let connection = peerConnection else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        connection.statistics { [weak self, weak connection] report in
+            DispatchQueue.main.async {
+                guard let self, let connection, self.peerConnection === connection, !self.closed else {
+                    completion(nil)
+                    return
+                }
+                completion(report)
+            }
+        }
+    }
+
     private func deliverLocalCandidate(_ candidate: RTCIceCandidate) {
         let value = JanusRemoteCandidate(candidate: candidate.sdp,
                                          sdpMid: candidate.sdpMid,
@@ -1172,6 +1188,32 @@ final class NativeWebRTCSession {
     func settingsClient() -> NativeKVMDClient? {
         guard !closed, !paused, isAuthenticated else { return nil }
         return client
+    }
+
+    var activeNativeTransport: NativeActiveTransport? { activeTransport }
+
+    func directMetrics(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> DirectStreamMetrics? {
+        guard !closed, !paused, activeTransport == .directH264 else { return nil }
+        return direct?.metrics(at: now)
+    }
+
+    func webRTCStatistics(completion: @escaping (WebRTCStatsSample?) -> Void) {
+        guard !closed, !paused, activeTransport == .webRTC, let peer else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        peer.statistics { [weak self, weak peer] report in
+            guard let self, let peer, self.peer === peer, !self.closed, !self.paused,
+                  self.activeTransport == .webRTC else {
+                completion(nil)
+                return
+            }
+            guard let report else {
+                completion(nil)
+                return
+            }
+            completion(WebRTCStatsParser.sample(from: report))
+        }
     }
 
     var videoView: UIView? {
@@ -1757,5 +1799,15 @@ final class NativeWebRTCSession {
         onInputTransport = nil
         onTransportChange = nil
         onVideoViewChanged = nil
+    }
+}
+
+extension WebRTCStatsParser {
+    static func sample(from report: RTCStatisticsReport) -> WebRTCStatsSample {
+        var entries: [String: ConnectionStatistic] = [:]
+        for (id, stat) in report.statistics {
+            entries[id] = ConnectionStatistic(type: stat.type, values: stat.values)
+        }
+        return sample(entries)
     }
 }

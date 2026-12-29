@@ -1439,39 +1439,15 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         present(sheet, animated: true)
     }
     private func showStatus() {
+        guard let site = console, presentedViewController == nil else { return }
         closeKeyboardForModal()
         trackpad.cancel(fold: true)
         hardware.releaseAll()
-        guard let site = console else { return }
-        let mode: String
-        if site.practice { mode = "离线练习" }
-        else if site.local != nil { mode = "本地连接" }
-        else if site.relay != nil { mode = "国内云设备" }
-        else { mode = "国内云网页版" }
-        let state = site.loading ? "连接中" : (site.ready ? "已识别画面" : "等待画面")
-        let detail: String
-        if let source = site.sourceSize, source.width > 0, source.height > 0 {
-            detail = "画面分辨率 \(Int(source.width.rounded()))×\(Int(source.height.rounded()))"
-        } else {
-            detail = "未检测到可控制的画面"
+        let controller = ConnectionStatusController(site: site) { [weak self, weak site] in
+            guard let self, let site else { return false }
+            return self.console === site
         }
-        let transport = site.transportLabel
-        let input: String
-        if site.isNativeTransport {
-            input = "原生输入通道"
-        } else if site.practice {
-            input = "离线练习页面输入"
-        } else if let hid = site.webHIDRouteStatus {
-            input = "网页同源输入：\(hid.label)"
-        } else if site.local != nil || site.relay != nil {
-            input = "网页输入：等待画面或同源输入通道"
-        } else {
-            input = "网页回退输入"
-        }
-        let alert = UIAlertController(title:"\(mode) · \(transport)",
-            message:state + "\n传输方式：\(transport)\n输入：\(input)\n" + detail + "\n设备在线状态和码率请在控制台查看", preferredStyle:.alert)
-        alert.addAction(UIAlertAction(title:"关闭",style:.cancel))
-        present(alert,animated:true)
+        present(controller, animated: true)
     }
     private func showAdminPassword() {
         guard let site = console, site.canFillAdminPassword, !site.isNativeTransport,
