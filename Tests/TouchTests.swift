@@ -1368,6 +1368,34 @@ final class TouchTests: XCTestCase {
         XCTAssertGreaterThan(pad.layer.borderWidth, 0)
     }
 
+    func testDesktopNoticeAvoidsControlsAndKeyboard() throws {
+        let notice = DesktopNotice()
+        notice.font = .systemFont(ofSize: 14, weight: .medium)
+        notice.numberOfLines = 0
+        notice.text = "已锁定显示：直接触摸与 Windows 手势生效\n本地缩放和平移已冻结，点锁图标可解锁"
+        for (area, toolbar) in [
+            (CGRect(x: 0, y: 59, width: 393, height: 759), CGRect(x: 343, y: 576, width: 44, height: 236)),
+            (CGRect(x: 59, y: 0, width: 734, height: 372), CGRect(x: 743, y: 130, width: 44, height: 236)),
+            (CGRect(x: 44, y: 0, width: 579, height: 102), CGRect(x: 329, y: 52, width: 236, height: 44)),
+            (CGRect(x: 0, y: 20, width: 320, height: 186), CGRect(x: 78, y: 156, width: 236, height: 44))
+        ] {
+            let restore = CGRect(x: area.minX + 8, y: area.minY + 6, width: 86, height: 44)
+            notice.place(in: area, beside: toolbar, restore: restore)
+            XCTAssertFalse(notice.frame.isEmpty)
+            XCTAssertTrue(area.contains(notice.frame))
+            XCTAssertFalse(notice.frame.intersects(toolbar))
+            XCTAssertFalse(notice.frame.intersects(restore))
+            XCTAssertLessThanOrEqual(notice.frame.maxX, area.maxX - 60)
+            if notice.frame.maxX > toolbar.minX {
+                XCTAssertEqual(notice.frame.maxY, toolbar.minY - 8, accuracy: 1)
+            } else {
+                XCTAssertGreaterThanOrEqual(notice.frame.maxY, area.maxY - 21)
+            }
+            let background = try XCTUnwrap(notice.backgroundColor)
+            XCTAssertEqual(background.resolvedColor(with: notice.traitCollection).cgColor.alpha, 0.65, accuracy: 0.01)
+        }
+    }
+
     func testLiveFloatingControlStaysOpenUntilManuallyCollapsed() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {
@@ -1411,6 +1439,12 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.trackpad.controllerVisible)
         lockButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(lockButton.accessibilityValue, "已锁定")
+        XCTAssertFalse(root.message.isHidden)
+        XCTAssertFalse(root.message.isUserInteractionEnabled)
+        XCTAssertFalse(root.message.frame.intersects(root.floating.frame))
+        for button in [lockButton, mouseButton] {
+            XCTAssertFalse(root.message.frame.intersects(button.convert(button.bounds, to: root.view)))
+        }
         XCTAssertTrue(root.trackpad.isHidden)
         XCTAssertTrue(root.cursor.isHidden)
         lockButton.sendActions(for: .touchUpInside)

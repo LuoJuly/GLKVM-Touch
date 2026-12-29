@@ -59,6 +59,50 @@ func action(_ icon: String, _ title: String, _ callback: @escaping () -> Void) -
     return button
 }
 
+final class DesktopNotice: UILabel {
+    private var padding: CGFloat = 0
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.insetBy(dx: padding, dy: 0))
+    }
+
+    func place(in area: CGRect, beside toolbar: CGRect?, restore: CGRect?) {
+        textColor = ThemePalette.text
+        backgroundColor = ThemePalette.card.withAlphaComponent(toolbar == nil ? 0.96 : 0.65)
+        layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        guard let toolbar else {
+            padding = 0
+            frame = CGRect(x: area.minX + 10, y: area.minY + 12, width: max(0, area.width - 20), height: 65)
+            return
+        }
+        padding = 12
+        // Leave room for the entire toolbar, including extra columns above a keyboard.
+        var right = toolbar.minX - 10
+        var bottom = area.maxY
+        var bottomMargin: CGFloat = 20
+        if right - area.minX < 210 && toolbar.minY - area.minY >= 90 {
+            right = area.maxX - 60
+            bottom = toolbar.minY - 8
+            bottomMargin = 0
+        }
+        func fit(from left: CGFloat) -> CGRect {
+            let maxWidth = min(360, right - left)
+            guard maxWidth > 2 * padding, area.height > 0 else { return .zero }
+            let size = sizeThatFits(CGSize(width: maxWidth - 2 * padding, height: .greatestFiniteMagnitude))
+            let width = min(maxWidth, ceil(size.width) + 2 * padding)
+            let height = min(bottom - area.minY, ceil(size.height) + 20)
+            return CGRect(x: (left + right - width) / 2, y: max(area.minY, bottom - bottomMargin - height),
+                          width: width, height: height)
+        }
+        let proposed = fit(from: area.minX + 10)
+        if let restore, proposed.intersects(restore) {
+            frame = fit(from: restore.maxX + 8)
+        } else {
+            frame = proposed
+        }
+    }
+}
+
 final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     let trackpad = Trackpad()
     let lockedSurface = LockedTouchSurface()
@@ -70,7 +114,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private var capturing = false
     private var nativeModeSent: Bool?
     let home = Home()
-    let message = textLabel("", 14, .medium)
+    let message = DesktopNotice()
     private let mouseFeedback = MouseFeedback(frame: .zero)
 
     private func indicateMouse(_ action: MouseAction) {
@@ -144,12 +188,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             b.backgroundColor = UIColor(white:0.14,alpha:0.86)
         }
         exit.configuration?.baseForegroundColor = ThemePalette.danger
-        message.backgroundColor = ThemePalette.card.withAlphaComponent(0.96)
-        message.textColor = ThemePalette.text
+        message.font = .systemFont(ofSize: 14, weight: .medium)
+        message.numberOfLines = 0
         message.textAlignment = .center
         message.layer.cornerRadius = 14
         message.layer.borderWidth = 0.7
-        message.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        message.isOpaque = false
         message.clipsToBounds = true
         message.isHidden = true
         message.isUserInteractionEnabled = false
@@ -173,7 +217,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         floating.onMore = { [weak self] in self?.showMenu() }
         pointerTools.onLock = { [weak self] in self?.toggleLockedDisplay() }
         floating.onExpansionChanged = { [weak self] _ in self?.layoutFloating(animated: true) }
-        [hardware, trackpad, cursor, exit, menu, pointerTools, floating, mouseFeedback, message, loader].forEach(view.addSubview)
+        [hardware, trackpad, cursor, exit, menu, message, pointerTools, floating, mouseFeedback, loader].forEach(view.addSubview)
         hardware.send = { [weak self] c in
             guard let self else { return }
             self.externalInputEvents += 1
@@ -260,9 +304,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         refresh()
     }
     @objc private func themeChanged(_ notification: Notification) {
-        message.backgroundColor = ThemePalette.card.withAlphaComponent(0.96)
-        message.textColor = ThemePalette.text
-        message.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
         refresh()
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -316,7 +357,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         home.frame = bounds
         exit.frame = CGRect(x:bounds.minX+12,y:bounds.minY+4,width:44,height:44)
         menu.frame = CGRect(x:bounds.maxX-56,y:bounds.minY+4,width:44,height:44)
-        message.frame = CGRect(x: bounds.minX + 10, y: bounds.minY + 12, width: bounds.width - 20, height: 65)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         if let keys = embeddedKeys, !keys.usesSystemInput { keys.view.frame = keyboardFrame }
         console?.container.frame = contentFrame
@@ -473,6 +513,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                          height: max(44, contentFrame.height - 12 - 100)))
     }
     private func layoutFloating(animated: Bool = false) {
+        defer { layoutMessage() }
         guard console?.isDesktopActive == true, trimView == nil, contentFrame.width > 1, contentFrame.height > 1 else {
             floating.isHidden = true
             pointerTools.isHidden = true
@@ -1408,8 +1449,14 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         sheet.sheetPresentationController?.prefersGrabberVisible = true
         present(sheet, animated: true)
     }
+    private func layoutMessage() {
+        guard !message.isHidden else { return }
+        let restore = pointerTools.restoreFrame.map { pointerTools.convert($0, to: view) }
+        message.place(in: contentFrame, beside: floating.isHidden ? nil : floating.frame, restore: restore)
+    }
     private func toast(_ text: String) {
         message.text = text; message.isHidden = false
+        layoutMessage()
         dismissTask?.cancel()
         let task = DispatchWorkItem { [weak self] in self?.message.isHidden = true }
         dismissTask = task
