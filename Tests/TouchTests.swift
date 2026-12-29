@@ -1262,12 +1262,12 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.floating.isExpanded)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         if let window = root.view.window { captureHierarchy("LiveMoreMenu", view: window) }
-        for id in ["tools", "trackpad", "lockedGuide", "status", "reset", "full", "logs", "exit"] {
+        for id in ["tools", "trackpad", "lockedGuide", "status", "reset", "full", "exit"] {
             XCTAssertNotNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view), "missing \(id)")
         }
-        for id in ["keyboard", "lock"] {
+        for id in ["keyboard", "lock", "logs"] {
             XCTAssertNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view),
-                         "duplicate rail row should be absent: \(id)")
+                         "unexpected More menu row: \(id)")
         }
         let menuTitle = try XCTUnwrap(findView(UILabel.self, id: "liveMoreTitle", in: menu.view))
         XCTAssertEqual(menuTitle.text, "更多操作")
@@ -1318,6 +1318,9 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(hardwareMenuShown)
         let hardwareMenu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-hardware", in: hardwareMenu.view))
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-trackpad", in: hardwareMenu.view))
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-logs", in: hardwareMenu.view))
+        XCTAssertEqual(mouseButton.accessibilityValue, "当前：外接键鼠")
         let backdrop = try XCTUnwrap(findView(UIControl.self, id: "liveMoreBackdrop", in: hardwareMenu.view))
         backdrop.sendActions(for: .touchUpInside)
         let hardwareMenuGone = await waitUntil(3) { root.presentedViewController == nil }

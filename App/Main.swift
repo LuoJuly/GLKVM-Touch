@@ -1015,7 +1015,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             trackpad.cancel(fold: true)
             lastPreview = nil
         }
-        floating.setDirectTouch(directTouch, locked: lockedDisplay)
+        floating.setDirectTouch(directTouch, locked: lockedDisplay, hardware: capturing)
         let ready = console?.ready == true && console?.loading == false
         if ready {
             let native = !capturing
@@ -1114,18 +1114,25 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 self?.settings()
             }
         ]
-        let trackpadTitle: String
-        if lockedDisplay {
-            trackpadTitle = "触控方式：绝对（直接触摸，已锁定）"
-        } else if directTouch {
-            trackpadTitle = "触控方式：绝对（直接触摸）"
+        if capturing {
+            items.append(LiveMenuAction(id: "hardware", icon: "rectangle.and.hand.point.up.left",
+                                        title: "退出外接键鼠模式", destructive: false) { [weak self] in
+                self?.toggleHardware()
+            })
         } else {
-            trackpadTitle = "触控方式：相对（触控板）"
+            let trackpadTitle: String
+            if lockedDisplay {
+                trackpadTitle = "触控方式：绝对（直接触摸，已锁定）"
+            } else if directTouch {
+                trackpadTitle = "触控方式：绝对（直接触摸）"
+            } else {
+                trackpadTitle = "触控方式：相对（触控板）"
+            }
+            items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
+                                         destructive: false) { [weak self] in
+                self?.toggleDirectTouch()
+            })
         }
-        items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
-                                     destructive: false) { [weak self] in
-            self?.toggleDirectTouch()
-        })
         let lockedTitle = lockedDisplay ? "退出锁定显示模式" : "锁定显示模式（Windows 手势）"
         items.append(LiveMenuAction(id: "lock", icon: lockedDisplay ? "lock.open.fill" : "lock.fill",
                                      title: lockedTitle, destructive: false) { [weak self] in
@@ -1135,12 +1142,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                      title: "手势帮助", destructive: false) { [weak self] in
             self?.showGestureHelp()
         })
-        if capturing {
-            items.append(LiveMenuAction(id: "hardware", icon: "rectangle.and.hand.point.up.left",
-                                        title: "退出外接键鼠模式", destructive: false) { [weak self] in
-                self?.toggleHardware()
-            })
-        }
         items.append(LiveMenuAction(id: "status", icon: "wifi", title: "连接状态", destructive: false) { [weak self] in
             self?.showStatus()
         })
@@ -1202,9 +1203,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 })
             }
         }
-        items.append(LiveMenuAction(id: "logs", icon: "doc.text", title: "运行日志", destructive: false) { [weak self] in
-            self?.showLogs()
-        })
         items.append(LiveMenuAction(id: "exit", icon: "rectangle.portrait.and.arrow.right", title: "退出控制台",
                                     destructive: true) { [weak self] in
             self?.stop()

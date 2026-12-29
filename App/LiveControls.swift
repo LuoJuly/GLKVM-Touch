@@ -150,8 +150,11 @@ final class LiveFloatingControl: UIView {
             $0.transform = .identity
         }
     }
-    func setDirectTouch(_ direct: Bool, locked: Bool = false) {
-        if locked {
+    func setDirectTouch(_ direct: Bool, locked: Bool = false, hardware: Bool = false) {
+        if hardware {
+            mouseButton.accessibilityLabel = "退出外接键鼠模式，恢复触控板"
+            mouseButton.accessibilityValue = "当前：外接键鼠"
+        } else if locked {
             mouseButton.accessibilityLabel = "绝对（直接触摸，已锁定）"
             mouseButton.accessibilityValue = "当前：绝对（直接触摸）"
         } else {
@@ -479,7 +482,7 @@ final class MoreMenuController: UIViewController {
         var used = Set<String>()
         let groups: [(String, [String])] = [
             ("触控与键鼠", ["trackpad", "hardware", "tools", "lockedGuide"]),
-            ("画面与连接", ["reset", "status", "admin", "session", "full", "logs"])
+            ("画面与连接", ["reset", "status", "admin", "session", "full"])
         ]
         func addRow(_ action: LiveMenuAction) {
             used.insert(action.id)

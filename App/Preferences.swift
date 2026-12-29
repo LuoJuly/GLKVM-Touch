@@ -60,6 +60,10 @@ final class Preferences: UIViewController {
                 self.dismiss(animated: true, completion: self.hardwareAction)
             })
             stack.addArrangedSubview(control)
+            stack.setCustomSpacing(6, after: control)
+            stack.addArrangedSubview(textLabel(
+                "将连接到本机的实体键盘和鼠标输入发送到远程电脑。开启后暂停触控板手势，退出后恢复触控板。",
+                13, .regular, ThemePalette.secondaryText))
         }
         if let trimTitle {
             var config = UIButton.Configuration.tinted()
