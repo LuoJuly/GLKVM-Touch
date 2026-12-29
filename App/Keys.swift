@@ -275,7 +275,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
             NSLayoutConstraint.activate([
                 pill.widthAnchor.constraint(equalToConstant: 30), pill.heightAnchor.constraint(equalToConstant: 4),
                 pill.centerXAnchor.constraint(equalTo: button.centerXAnchor),
-                pill.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+                pill.centerYAnchor.constraint(equalTo: button.centerYAnchor, constant: compact ? 3 : 0)
             ])
             pills.append(pill)
             indicators.addArrangedSubview(button)
@@ -314,12 +314,12 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         underline.frame = CGRect(x: center - 32, y: header - 7, width: 64, height: 2)
         guard !usesSystemInput else { return }
         let y = bar.frame.maxY + 4
-        // The embedded panel reaches the screen edge. Share the bottom inset
-        // with the page strip, leaving the Home indicator clear of its buttons.
-        let bottomGap = min(14, max(2, view.safeAreaInsets.bottom))
-        let bottom = compact ? view.bounds.maxY - bottomGap : safe.maxY - 2
-        layoutShortcuts(in: CGRect(x: safe.minX + 6, y: y, width: max(0, safe.width - 12), height: max(0, bottom - y)))
-        let indicatorHeight: CGFloat = compact || safe.height < 245 ? 14 : 22
+        let shortcutBottom = compact ? view.bounds.maxY - min(14, max(2, view.safeAreaInsets.bottom)) : safe.maxY - 2
+        layoutShortcuts(in: CGRect(x: safe.minX + 6, y: y, width: max(0, safe.width - 12),
+                                   height: max(0, shortcutBottom - y)))
+        // The PC page strip includes its own bottom spacing. The 4 pt marks end 3 pt above the edge.
+        let bottom = compact ? view.bounds.maxY : safe.maxY - 2
+        let indicatorHeight: CGFloat = compact ? 16 : (safe.height < 245 ? 14 : 22)
         indicators.frame = CGRect(x: safe.midX - 44, y: bottom - indicatorHeight, width: 88, height: indicatorHeight)
         let target = CGRect(x: safe.minX, y: y, width: safe.width, height: max(0, indicators.frame.minY - y))
         guard pager.frame != target else { return }

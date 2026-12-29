@@ -1156,9 +1156,8 @@ final class TouchTests: XCTestCase {
         let strip = page.convert(page.bounds, to: keys.view)
         let space = try XCTUnwrap(findView(UIButton.self, id: "compactKey-空格", in: keys.view))
         XCTAssertEqual(space.convert(space.bounds, to: keys.view).maxY, strip.minY, accuracy: 1)
-        if keys.view.safeAreaInsets.bottom >= 14 {
-            XCTAssertEqual(keys.view.bounds.maxY - strip.maxY, 14, accuracy: 1)
-        }
+        XCTAssertEqual(strip.maxY, keys.view.bounds.maxY, accuracy: 1)
+        XCTAssertEqual(keys.view.bounds.maxY - strip.minY, 16, accuracy: 1)
         XCTAssertEqual(root.hardware.frame, site.container.frame)
         XCTAssertEqual(root.trackpad.frame, site.container.frame)
         XCTAssertEqual(site.container.frame.maxY, keysFrame.minY, accuracy: 1)
