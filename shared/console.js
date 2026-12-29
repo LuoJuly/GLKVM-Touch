@@ -169,6 +169,8 @@ function installConsole(approvedURL, practice, installBridge) {
     layout();
   },'unlock');
   const mouse = button(topTools,'虚拟鼠标',()=>{
+    cancelGesture();
+    releasePad();
     panel.hidden = true;
     pad.hidden = false;
     extra.hidden = true;
@@ -273,12 +275,26 @@ function installConsole(approvedURL, practice, installBridge) {
   }
   function move(dx,dy) {point(x+dx*gain/innerWidth,y+dy*gain/innerHeight);}
   function click(b) {send('down',{button:b});send('up');}
-  function hidePad() {pad.hidden=true;releaseButton();layout();}
+  function hidePad() {pad.hidden=true;releasePad();layout();}
 
   const fingers = new Map();
-  let ignored=false, dragging=false, scrolling=false, scroll=0;
+  let ignored=false, dragging=false, dragButtonDown=false, scrolling=false, scroll=0;
+  function palm(e) {
+    if(!protect || e.pointerType!=='touch') return false;
+    const edge=e.currentTarget===touch ?
+      Math.min(e.clientX-bounds.x*innerWidth,(bounds.x+bounds.width)*innerWidth-e.clientX,
+        e.clientY-bounds.y*innerHeight,(bounds.y+bounds.height)*innerHeight-e.clientY) :
+      Math.min(e.clientX,innerWidth-e.clientX,e.clientY,innerHeight-e.clientY);
+    return Math.max(e.width,e.height)>=(edge<=10?60:88);
+  }
+  function rejectGesture() {
+    // Drain this contact group without suppressing the next independent tap.
+    if(dragButtonDown) send('up');
+    dragButtonDown=false;
+    ignored=true;
+  }
   function cancelGesture() {
-    if(dragging) send('up');
+    rejectGesture();
     dragging=scrolling=ignored=false;
     fingers.clear();
     scroll=0;
@@ -291,31 +307,31 @@ function installConsole(approvedURL, practice, installBridge) {
   touch.onpointerdown = e => {
     e.preventDefault();
     if(!panel.hidden) {panel.hidden=true;layout();return;}
-    if(heldButton!==null) return;
+    if(padPointer!==null) return;
     touch.setPointerCapture(e.pointerId);
-    const edge = Math.min(e.clientX,innerWidth-e.clientX,e.clientY,innerHeight-e.clientY);
-    if (protect && e.pointerType==='touch' && Math.max(e.width,e.height)>=(edge<10?60:88)) ignored=true;
-    if(fingers.size>=2 || dragging || scrolling) ignored=true;
-    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,t:e.timeStamp,button:e.button});
+    if(palm(e) || fingers.size>=2 || dragging || scrolling) rejectGesture();
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,t:e.timeStamp,button:e.button,drift:0});
   };
   touch.onpointermove = e => {
     const f=fingers.get(e.pointerId);
     if(!f || ignored) return;
+    if(palm(e)) {rejectGesture();return;}
     const dx=e.clientX-f.px, dy=e.clientY-f.py;
     f.px=e.clientX;f.py=e.clientY;
     const dist=Math.hypot(e.clientX-f.x,e.clientY-f.y);
+    f.drift=Math.max(f.drift,dist);
     if(fingers.size===2) {
       const [a,b]=fingers.values();
       const first=a.py-a.y, second=b.py-b.y;
       if(!scrolling) {
         // Both fingers must move together. Pinching and staggered contacts
         // must not send wheel ticks or a right click on release.
-        if (Math.max(Math.abs(first),Math.abs(second),dist)>7) {
-          if(first*second<0 && Math.min(Math.abs(first),Math.abs(second))>3) ignored=true;
-          if(first*second>0 && Math.abs(first+second)>14) {
-            scrolling=true;
-            wheel(-(first+second)/2);
-          }
+        const lateral=Math.abs(a.px-a.x)+Math.abs(b.px-b.x);
+        if(Math.min(Math.abs(first),Math.abs(second))>3 && first*second<0) rejectGesture();
+        else if(first*second>0 && Math.min(Math.abs(first),Math.abs(second))>3 &&
+                Math.abs(first+second)>Math.max(14,lateral)) {
+          scrolling=true;
+          wheel(-(first+second)/2);
         }
       } else wheel(-dy/2);
     } else if(!scrolling && (dragging || dist>(protect?9:5))) {
@@ -324,6 +340,7 @@ function installConsole(approvedURL, practice, installBridge) {
         if(absolute) {
           point(f.x/innerWidth,f.y/innerHeight);
           send('down',{button:0});
+          dragButtonDown=true;
         } else move(f.px-f.x,f.py-f.y);
         dragging=true;
       } else if(!absolute) move(dx,dy);
@@ -333,13 +350,19 @@ function installConsole(approvedURL, practice, installBridge) {
   touch.onpointerup = e => {
     const f=fingers.get(e.pointerId);
     if(!f) return;
+    if(palm(e)) rejectGesture();
     if(!ignored && !scrolling && !dragging) {
       const second=fingers.size===2;
-      const stable=[...fingers.values()].every(p=>Math.hypot(p.px-p.x,p.py-p.y)<=(second?7:9)) &&
-        Math.hypot(e.clientX-f.x,e.clientY-f.y)<=(second?7:9);
+      const limit=second?7:9;
+      const contacts=[...fingers.values()];
+      const stable=contacts.every(p=>p.drift<=limit && (!second || e.timeStamp-p.t<=400)) &&
+        Math.hypot(e.clientX-f.x,e.clientY-f.y)<=limit;
       if(stable) {
         const long=e.timeStamp-f.t>550;
-        if(direct || locked || !pad.hidden) point(f.x/innerWidth,f.y/innerHeight);
+        if(direct || locked || !pad.hidden) {
+          const [a,b=a]=contacts;
+          point((a.x+b.x)/(2*innerWidth),(a.y+b.y)/(2*innerHeight));
+        }
         click(second || long || f.button===2 ? 2 : 0);
       }
       ignored=true;
@@ -355,34 +378,42 @@ function installConsole(approvedURL, practice, installBridge) {
   const grip=button(head,'移动指针',null);
   grip.className='grip';grip.textContent='';
   const fold=button(head,'展开鼠标',()=>{
+    releasePad();
     extra.hidden=!extra.hidden;
     changeIcon(fold,extra.hidden?'down':'up',extra.hidden?'展开鼠标':'收起鼠标');
     layout();
   },'down');
   const extra=make('div',pad,'buttons');
-  let heldButton=null;
-  function releaseButton() {if(heldButton!==null) send('up');heldButton=null;}
+  // Exactly one owner across the grip, wheel and mouse buttons. A cancelled
+  // pointer must not resume a drag if the WebView regains focus mid-contact.
+  let padPointer=null;
+  function releasePad() {
+    if(!padPointer) return;
+    const {end}=padPointer;
+    padPointer=null;
+    end();
+  }
   function capture(b, begin, delta, end) {
-    let pointer=null,ox,oy;
+    let ox,oy;
     b.onpointerdown=e=>{
-      if(pointer!==null || fingers.size) return;
-      pointer=e.pointerId;ox=e.clientX;oy=e.clientY;
-      b.setPointerCapture(pointer);
+      if(padPointer || fingers.size || palm(e)) return;
+      b.setPointerCapture(e.pointerId);
+      padPointer={id:e.pointerId,end};
+      ox=e.clientX;oy=e.clientY;
       begin();
     };
     b.onpointermove=e=>{
-      if(e.pointerId!==pointer) return;
+      if(e.pointerId!==padPointer?.id) return;
+      if(palm(e)) {releasePad();return;}
       delta(e.clientX-ox,e.clientY-oy);ox=e.clientX;oy=e.clientY;
     };
     b.onlostpointercapture=b.onpointerup=b.onpointercancel=e=>{
-      if(pointer!==e.pointerId) return;
-      pointer=null;end();
+      if(padPointer?.id===e.pointerId) releasePad();
     };
   }
   capture(grip,()=>{},move,()=>{});
   for(const [label,b] of [['L',0],['R',2]]) {
-    capture(button(extra,label,null),()=>{releaseButton();heldButton=b;send('down',{button:b});},move,
-      ()=>{if(heldButton===b)releaseButton();});
+    capture(button(extra,label,null),()=>send('down',{button:b}),move,()=>send('up'));
   }
   capture(button(extra,'滚轮',null,'wheel'),()=>{scroll=0;},(_,dy)=>wheel(dy),()=>{scroll=0;});
   extra.lastChild.className='wheel';
@@ -526,7 +557,7 @@ function installConsole(approvedURL, practice, installBridge) {
   function restartInput() {
     if(!sessionReady || raw || !pageActive || document.hidden || practice) return;
     cancelGesture();
-    releaseButton();
+    releasePad();
     closeKeyboard();
     send('hide');
     send('show');
@@ -558,6 +589,8 @@ function installConsole(approvedURL, practice, installBridge) {
     refreshStatus();
   }
   function openPanel(title) {
+    cancelGesture();
+    releasePad();
     refreshStatus=null;
     closeKeyboard();
     layout();
@@ -574,7 +607,7 @@ function installConsole(approvedURL, practice, installBridge) {
       item('center','指针复位',()=>{panel.hidden=true;point(bounds.x+bounds.width/2,bounds.y+bounds.height/2);});
       if(!practice) item('page','显示完整网页',()=>{
         panel.hidden=pad.hidden=true;
-        cancelGesture();releaseButton();
+        cancelGesture();releasePad();
         raw=true;
         send('hide');
         layout();
@@ -608,7 +641,7 @@ function installConsole(approvedURL, practice, installBridge) {
     }
   }
   function reset() {
-    cancelGesture();releaseButton();
+    cancelGesture();releasePad();
     sessionReady=false;
     refreshStatus=null;
     channel=null;
@@ -620,7 +653,9 @@ function installConsole(approvedURL, practice, installBridge) {
     host.style.display='none';
   }
   addEventListener('resize',layout);
-  addEventListener('blur',()=>{cancelGesture();releaseButton();closeKeyboard();layout();});
+  function suspendControls() {cancelGesture();releasePad();closeKeyboard();layout();}
+  addEventListener('blur',suspendControls);
+  document.addEventListener('visibilitychange',()=>{if(document.hidden) suspendControls();});
   addEventListener('pagehide',()=>{pageActive=false;reset();});
   addEventListener('pageshow',e=>{if(e.persisted) pageActive=true;});
   addEventListener('online',()=>{

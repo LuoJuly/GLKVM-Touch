@@ -332,6 +332,64 @@ test('Android WebView controls on the intercepted practice page', {
     assert.equal(await page.locator('body').getAttribute('data-clicks'), '1');
   });
 
+  await t.test('disabling palm detection applies to desktop and mouse contacts',async t=>{
+    const {tap,touch,center,log}=await setup(t);
+    await tap('更多操作'); await tap('触控设置'); await tap('防误触 · 已开启'); await tap('关闭');
+    await touch('Start',[110,240,50]); await touch('End');
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up']);
+    await tap('虚拟鼠标'); await tap('展开鼠标');
+    await touch('Start',[...await center('R'),50]); await touch('End');
+    assert.deepEqual(await log(),[{op:'down',button:2},{op:'up'}]);
+  });
+
+  await t.test('a growing palm cancels a pending tap or releases a held drag exactly once',async t=>{
+    const {page,touch,log}=await setup(t);
+    await touch('Start',[110,240]);
+    await touch('Move',[114,240,49]);
+    await touch('End');
+    assert.deepEqual(await log(),[]);
+    await touch('Start',[110,240]);
+    await touch('Move',[155,244]);
+    await page.waitForFunction(()=>commands.some(c=>c.op==='down'),null,{timeout:1200});
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','point']);
+    await touch('Move',[179,244,50]);
+    await page.waitForFunction(()=>commands.some(c=>c.op==='up'),null,{timeout:1200});
+    assert.deepEqual(await log(),[{op:'up'}]);
+    await touch('Move',[200,244]); await touch('End');
+    assert.deepEqual(await log(),[]);
+    await page.touchscreen.tap(111,240);
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up']);
+  });
+
+  await t.test('second contact interrupts a drag and neither remaining finger can re-arm it',async t=>{
+    const {page,touch,log}=await setup(t);
+    await touch('Start',[120,230]); await touch('Move',[161,230]);
+    await page.waitForFunction(()=>commands.some(c=>c.op==='down'),null,{timeout:1200});
+    await touch('Start',[161,230],[241,230]);
+    await page.waitForFunction(()=>commands.some(c=>c.op==='up'),null,{timeout:1200});
+    await touch('Move',[171,270],[250,270]); await touch('End');
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','point','up']);
+    await page.touchscreen.tap(110,240);
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up']);
+  });
+
+  await t.test('two-finger holds, out-and-back and horizontal swipes never become clicks or wheel ticks',async t=>{
+    const {page,touch,log}=await setup(t);
+    await touch('Start',[90,300],[180,300]);
+    await page.waitForTimeout(450); await touch('End');
+    await touch('Start',[90,300],[180,300]);
+    await touch('Move',[60,300],[210,300]);
+    await touch('Move',[90,300],[180,300]); await touch('End');
+    await touch('Start',[90,300],[180,300]);
+    await touch('Move',[135,320],[225,320]); await touch('End');
+    assert.deepEqual(await log(),[]);
+    await touch('Start',[90,300],[180,300]); await touch('End');
+    const next=await log();
+    assert.deepEqual(next.map(c=>c.op),['point','down','up']);
+    assert.ok(Math.abs(next[0].x*390-135)<1);
+    assert.equal(next[1].button,2);
+  });
+
   await t.test('two-finger tap right-clicks once, scrolling does not click', async t => {
     const {touch, result, log} = await setup(t);
     await touch('Start', [90, 300], [180, 300]); await touch('End');
@@ -367,6 +425,24 @@ test('Android WebView controls on the intercepted practice page', {
     await tap('锁定触控');
     await center('解锁触控');
     assert.deepEqual(await log(),[]);
+  });
+
+  await t.test('virtual mouse ignores competing contacts and stops moving on focus loss',async t=>{
+    const {page,tap,center,touch,log}=await setup(t);
+    await tap('虚拟鼠标'); await tap('展开鼠标');
+    const left=await center('L'), right=await center('R');
+    await touch('Start',left,right);
+    assert.deepEqual(await log(),[{op:'down',button:0}]);
+    await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    assert.deepEqual(await log(),[{op:'up'}]);
+    await touch('Move',[left[0]+25,left[1]],right); await touch('End');
+    assert.deepEqual(await log(),[]);
+    await touch('Start',[...left,50]); await touch('End');
+    assert.deepEqual(await log(),[]);
+    await touch('Start',await center('移动指针'),[67,170]); await touch('End');
+    assert.deepEqual(await log(),[]);
+    await page.touchscreen.tap(67,170);
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up']);
   });
 
   await t.test('expanded mouse, direct desktop tap, held drag, wheel, cancellation and teardown', async t => {
