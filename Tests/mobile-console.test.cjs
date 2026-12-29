@@ -8,6 +8,7 @@ const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const url = 'https://appassets.androidplatform.net/practice.html';
 const controls = read('shared/console.js');
 const backScript = read('shared/console-back.js');
+const frameScript = read('shared/console-frame.js');
 const practice = read('App/Resources/practice.html');
 // Mirror ConsoleAssets.adapt for the practice page only. No Android build or live account required.
 const bridge = read('App/Resources/bridge.js')
@@ -144,6 +145,7 @@ test('Android WebView controls on the intercepted practice page', {
     }, name);
     return {
       page, center, touch, back: () => page.evaluate(backScript),
+      frame: begin=>page.evaluate(frameScript+'('+begin+')'),
       wheel: (...events) => page.evaluate(events=>{
         const surface=controls.querySelector('.touch');
         for(const [deltaX,deltaY,deltaMode=0] of events) {
@@ -155,6 +157,54 @@ test('Android WebView controls on the intercepted practice page', {
       result: () => page.evaluate(() => document.body.dataset.result)
     };
   }
+
+  await t.test('capture suppresses overlays and input, then restores the expanded mouse and keyboard',async t=>{
+    const {page,tap,center,frame,log}=await setup(t);
+    await tap('虚拟鼠标');await tap('展开鼠标');await tap('远程键盘');
+    const region=await frame(true);
+    assert.equal(region.length,4);
+    assert.ok(region[0]>=0 && region[1]>=0 && region[2]>0 && region[3]>0);
+    assert.equal(await page.evaluate(()=>getComputedStyle(controls.host).opacity),'0');
+    await page.touchscreen.tap(100,140);
+    assert.deepEqual(await log(),[]);
+    assert.deepEqual(await frame(false),region);
+    assert.equal(await page.evaluate(()=>getComputedStyle(controls.host).opacity),'1');
+    await center('L');await tap('a');
+    assert.deepEqual(await log(),[{op:'keys',codes:['KeyA']}]);
+    assert.equal(await frame(false),null);
+  });
+
+  await t.test('capture rejects the full webpage, changed viewports and returning login screens',async t=>{
+    const {page,tap,frame}=await setup(t,390,790,true);
+    await tap('更多操作');await tap('显示完整网页');
+    assert.equal(await frame(true),null);
+    await tap('返回触控');
+    const rect=await frame(true);
+    assert.equal(rect[0],0);
+    assert.ok(Math.abs(rect[2]-1)<.001 && Math.abs(rect[3]*790-390*9/16)<1);
+    await page.setViewportSize({width:420,height:820});
+    await page.waitForFunction(()=>controls.host.style.opacity!=='0',null,{timeout:1200});
+    assert.equal(await frame(false),null);
+    assert.ok(await frame(true));
+    await page.evaluate(()=>{
+      const field=document.createElement('input');
+      field.type='password';
+      document.body.append(field);
+    });
+    assert.equal(await frame(false),null);
+    assert.equal(await frame(true),null);
+    assert.equal(await page.evaluate(()=>getComputedStyle(controls.host).opacity),'1');
+    assert.equal(await page.evaluate(()=>getComputedStyle(controls.host).display),'none');
+  });
+
+  await t.test('a lost native capture callback automatically restores the controls',async t=>{
+    const {page,frame,tap,log}=await setup(t);
+    assert.ok(await frame(true));
+    await page.waitForFunction(()=>controls.host.style.opacity!=='0',null,{timeout:4000});
+    assert.equal(await frame(false),null);
+    await tap('远程键盘');await tap('z');
+    assert.deepEqual(await log(),[{op:'keys',codes:['KeyZ']}]);
+  });
 
   await t.test('Back dismisses one layer and releases a drag without clicking the desktop', async t => {
     const {back, tap, touch, center, log} = await setup(t);

@@ -44,12 +44,14 @@ final class SessionView {
     private final LinearLayout problem;
     private final TextView explanation;
     private final SessionLoad load = new SessionLoad();
+    private final DesktopCapture capture;
     private Runnable pendingHint;
     private boolean rendererGone;
 
     SessionView(MainActivity host, PageScope scope, ConsoleAssets assets) {
         this.scope = scope;
         this.assets = assets;
+        capture = new DesktopCapture(host, assets.frame);
         container = new LinearLayout(host);
         container.setOrientation(VERTICAL);
         container.setBackgroundColor(host.card);
@@ -64,6 +66,9 @@ final class SessionView {
         source.setOnClickListener(v -> new android.app.AlertDialog.Builder(host)
                 .setTitle("当前页面来源").setMessage(source.getText()).setPositiveButton("知道了", null).show());
         toolbar.addView(source, new LayoutParams(0, WRAP_CONTENT, 1));
+        toolbar.addView(host.button("截图", host.ink, host.card, () -> {
+            if (load.active() && scope.allows(web.getUrl())) capture.start(web);
+        }));
         toolbar.addView(host.button("退出", host.tint, host.card, host::exitSession));
         container.addView(toolbar, MATCH_PARENT, WRAP_CONTENT);
         progress = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
@@ -196,6 +201,7 @@ final class SessionView {
     }
 
     private void beginNavigation() {
+        capture.cancel(false);
         clearHint();
         int expected = load.begin();
         if (scope.mode == PageScope.Mode.PRACTICE) return;
@@ -227,6 +233,7 @@ final class SessionView {
 
     private void fail(String reason) {
         if (!load.fail()) return;
+        capture.cancel(false);
         clearHint();
         if (!rendererGone) {
             web.stopLoading();
@@ -249,6 +256,7 @@ final class SessionView {
     }
 
     void requestBack(Runnable exit) {
+        if (capture.cancelPending()) return;
         if (!load.active()) {
             exit.run();
             return;
@@ -278,10 +286,15 @@ final class SessionView {
         return true;
     }
 
-    void pause() { if (load.active()) web.onPause(); }
+    void pause() {
+        if (!load.active()) return;
+        capture.cancel(true);
+        web.onPause();
+    }
     void resume() { if (load.active()) web.onResume(); }
 
     void dispose() {
+        capture.cancel(false);
         load.close();
         clearHint();
         releaseWebView();

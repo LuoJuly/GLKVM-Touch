@@ -886,6 +886,41 @@ function installConsole(approvedURL, practice, installBridge) {
   const inputs=document.getElementsByTagName('input');
   const passwordFields=new WeakSet();
   let loginBlocked=false, resumeTimer, latestGeometry=null;
+  // The native toolbar requests a clean frame. Block touches while the overlay
+  // is invisible and always restore it, even if capture is interrupted.
+  let frameTimer;
+  const shield=make('div',root);
+  shield.style.cssText='position:absolute;inset:0;z-index:10;pointer-events:auto;touch-action:none';
+  shield.hidden=true;
+  function restoreFrame() {
+    if(shield.hidden) return;
+    clearTimeout(frameTimer);
+    shield.hidden=true;
+    host.style.removeProperty('opacity');
+  }
+  host.addEventListener('glkvm-touch-frame',event=>{
+    const request=event.detail;
+    if(typeof request?.begin!=='boolean') return;
+    const ready=sessionReady && pageActive && !loginBlocked && !document.hidden && !raw &&
+      !dockDrag && bounds && (practice || !loginVisible());
+    if(request.begin) {
+      if(!ready || !shield.hidden) return;
+      cancelHold();
+      cancelGesture();
+      stopExternal();
+      releasePad();
+      shield.hidden=false;
+      host.style.opacity='0';
+      frameTimer=setTimeout(restoreFrame,2500);
+    } else {
+      if(shield.hidden) return;
+      restoreFrame();
+      if(!ready) return;
+    }
+    request.bounds=[bounds.x,bounds.y,bounds.width,bounds.height];
+  });
+  addEventListener('resize',restoreFrame);
+  addEventListener('blur',restoreFrame);
   host.addEventListener('glkvm-touch-back',event=>{
     // Leave login screens, full web mode and an unobstructed desktop to native navigation.
     if(!sessionReady || !pageActive || loginBlocked || document.hidden || raw) return;
@@ -966,6 +1001,7 @@ function installConsole(approvedURL, practice, installBridge) {
     addEventListener('resize',checkLogin);
   }
   function reset() {
+    restoreFrame();
     stopExternal();
     cancelGesture();releasePad();
     sessionReady=false;

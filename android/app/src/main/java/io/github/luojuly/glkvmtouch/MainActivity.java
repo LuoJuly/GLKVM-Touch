@@ -3,7 +3,11 @@ package io.github.luojuly.glkvmtouch;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.SharedPreferences;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.net.Uri;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -30,6 +34,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.util.List;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -45,6 +50,8 @@ public final class MainActivity extends Activity {
     private final RecentDevices history = new RecentDevices();
     private ConsoleAssets assets;
     private SessionView session;
+    private static final int SAVE_FRAME = 71;
+    private Bitmap pendingFrame;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -348,8 +355,47 @@ public final class MainActivity extends Activity {
         session.start();
     }
 
+    void saveFrame(Bitmap frame) {
+        if (pendingFrame != null) return;
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("image/png")
+                .putExtra(Intent.EXTRA_TITLE, "GLKVM-" + System.currentTimeMillis() + ".png");
+        pendingFrame = frame;
+        try {
+            startActivityForResult(create, SAVE_FRAME);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            pendingFrame = null;
+            Toast.makeText(this, "无法打开系统文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request != SAVE_FRAME) return;
+        Bitmap frame = pendingFrame;
+        pendingFrame = null;
+        if (result != RESULT_OK || frame == null) return;
+        Uri target = data == null ? null : data.getData();
+        if (target == null || !"content".equals(target.getScheme())) {
+            Toast.makeText(this, "无法写入所选位置", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        new Thread(() -> {
+            boolean saved;
+            try (OutputStream out = getContentResolver().openOutputStream(target, "wt")) {
+                saved = out != null && frame.compress(Bitmap.CompressFormat.PNG, 100, out);
+            } catch (IOException | RuntimeException failure) {
+                saved = false;
+            }
+            String message = saved ? "截图已保存" : "截图保存失败，请检查保存位置和可用空间";
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show());
+        }, "GLKVM-PNG").start();
+    }
+
     void exitSession() {
         if (session == null) return;
+        pendingFrame = null;
         SessionView old = session;
         session = null;
         root.removeView(old.container);

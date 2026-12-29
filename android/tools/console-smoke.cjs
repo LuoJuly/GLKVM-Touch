@@ -46,10 +46,13 @@ function script(url) {
     });
     await page.goto(login);
     const back = () => page.evaluate(read('console-back.js'));
+    const frame = begin => page.evaluate(read('console-frame.js')+'('+begin+')');
+    assert.equal(await frame(true),null);
     assert.equal(await back(), false);
     await page.evaluate(script(practice));
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 0);
     await page.evaluate(script(login));
+    assert.equal(await frame(true),null);
     assert.equal(await back(), false);
     assert.equal(await page.locator('#glkvm-touch-ui').isVisible(), false);
     await page.locator('input').tap({timeout:1500});
@@ -57,6 +60,9 @@ function script(url) {
     await page.goto(practice);
     await page.evaluate(script(practice));
     await page.waitForFunction(() => document.getElementById('glkvm-touch-ui')?.style.display === 'block', null, {timeout: 3000});
+    const area = await frame(true);
+    assert.equal(area.length,4);
+    assert.deepEqual(await frame(false),area);
     assert.equal(await page.evaluate(()=>{
       const dock=window.testControls.querySelector('.dock');
       return new DOMMatrix(getComputedStyle(dock).transform).m42===new DOMMatrix(dock.style.transform).m42;

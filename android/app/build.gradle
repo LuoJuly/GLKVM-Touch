@@ -12,7 +12,7 @@ def bundleDesktop = tasks.register('bundleDesktop', Sync) {
         into 'assets'
     }
     from(new File(repository, 'shared')) {
-        include 'console.js', 'console-back.js'
+        include 'console.js', 'console-back.js', 'console-frame.js'
         into 'assets'
     }
     from(new File(repository, 'App/Resources/Assets.xcassets/AppIcon.appiconset/Icon.png')) {
@@ -20,7 +20,7 @@ def bundleDesktop = tasks.register('bundleDesktop', Sync) {
         rename { 'glkvm_touch.png' }
     }
     doLast {
-        for (name in ['bridge.js', 'practice.html', 'console.js', 'console-back.js']) {
+        for (name in ['bridge.js', 'practice.html', 'console.js', 'console-back.js', 'console-frame.js']) {
             if (!new File(destinationDir, "assets/$name").isFile()) {
                 throw new GradleException("Missing desktop asset: $name")
             }
@@ -35,8 +35,8 @@ android {
         applicationId = 'io.github.luojuly.glkvmtouch'
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = '0.1.10'
+        versionCode = 12
+        versionName = '0.1.11'
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
