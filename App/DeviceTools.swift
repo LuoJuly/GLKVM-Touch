@@ -16,12 +16,14 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
     private var status = "正在读取设备能力…"
     private var draft: SessionMedia
     private var observer: NSObjectProtocol?
+    private let transfersOnly: Bool
 
-    init(session: NativeWebRTCSession) {
+    init(session: NativeWebRTCSession, transfersOnly: Bool = false) {
+        self.transfersOnly = transfersOnly
         self.session = session
         draft = session.media
         super.init(style: .insetGrouped)
-        title = "设备与媒体"
+        title = transfersOnly ? "粘贴与文件传输" : "设备与媒体"
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -72,6 +74,19 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
     private typealias Section = (title: String, rows: [Row], note: String)
 
     private func sections() -> [Section] {
+        let pasteRow = Row("doc.on.clipboard", "粘贴到电脑", "预览文字或图片，确认后发送") { self.paste() }
+        if transfersOnly {
+            let share = Row("externaldrive.connected.to.line.below", "双向文件共享", "在设备网页版使用 GLKVM U 盘") {
+                self.confirm("转到设备网页版？",
+                    "原生连接将停止，可能需要重新登录。进入「虚拟介质 → 挂载到远端 → 文件共享」。电脑可在 GLKVM 盘内取放文件，停止共享后再下载。") {
+                    self.dismiss(animated: true, completion: self.openWeb)
+                }
+            }
+            return [
+                ("本机与电脑", [pasteRow, share], "单行英文、数字和符号可直接键入。中文、多行文字和图片可通过只读光驱传输。双向共享取决于设备固件。"),
+                diskSection()
+            ]
+        }
         var result: [Section] = []
         var media = [
             Row("speaker.wave.2", "远程声音", draft.sound ? "开启" : "关闭") {
@@ -129,7 +144,7 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
                 })
             }
         }
-        input.append(Row("doc.on.clipboard", "粘贴文本到电脑", "确认后通过键盘输入") { self.paste() })
+        input.append(pasteRow)
         result.append(("键鼠", input, ""))
         var power: [Row] = [
             Row("network", "网络唤醒", "输入目标电脑 MAC 地址") { self.wakePrompt() }
@@ -247,7 +262,7 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
         }
     }
 
-    private func performJob(_ label: String, refresh: Bool = true,
+    private func performJob(_ label: String, refresh: Bool = true, success: String? = nil,
                             work: @escaping (NativeKVMDClient) async throws -> Void) {
         guard job == nil else { return }
         guard let client = session?.settingsClient() else { note("会话已变化，请重新打开"); return }
@@ -269,10 +284,14 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
                 try await work(client)
                 try Task.checkCancellation()
                 guard self.session?.settingsClient() === client else { throw NativeSessionError.cancelled }
-                self.status = refresh ? "操作已提交" : ""
+                self.status = success ?? (refresh ? "操作已提交" : "")
                 if refresh { await self.readState(client) }
             } catch {
-                self.status = Task.isCancelled ? "已取消" : "未能确认结果，请刷新检查设备状态"
+                if let error = error as? TransferError {
+                    self.status = error.message
+                } else {
+                    self.status = Task.isCancelled ? "已取消" : "未能确认结果，请刷新检查设备状态"
+                }
             }
         }
     }
@@ -282,6 +301,12 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
     }
 
     private func readState(_ client: NativeKVMDClient) async {
+        if transfersOnly {
+            let state = try? await client.deviceInfo(.media)
+            guard !Task.isCancelled, session?.settingsClient() === client else { return }
+            disk = state
+            return
+        }
         async let input = try? client.deviceInfo(.hid)
         async let atx = try? client.deviceInfo(.atx)
         async let finger = try? client.deviceInfo(.finger)
@@ -313,18 +338,70 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
     }
 
     private func paste() {
-        let alert = UIAlertController(title: "发送文本", message: "请粘贴最多 1024 个英文字符。先将远程光标放在输入框内。", preferredStyle: .alert)
-        alert.addTextField { $0.placeholder = "长按粘贴"; $0.autocorrectionType = .no }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "输入", style: .default) { [weak alert] _ in
-            let text = alert?.textFields?.first?.text ?? ""
-            guard (1...1024).contains(text.utf8.count), text.utf8.allSatisfy({ (32...126).contains($0) }) else {
-                self.note("仅支持 1 至 1024 个可打印 ASCII 字符")
+        guard let client = session?.settingsClient() else { note("请先连接设备"); return }
+        let composer = ClipboardComposer()
+        composer.send = { [weak self, weak client] item in
+            guard let self else { return }
+            guard let client, self.session?.settingsClient() === client else {
+                self.note("会话已变化，请重新打开")
                 return
             }
-            self.performJob("正在输入…", refresh: false) { client in _ = try await client.deviceInfo(.typing, text: text) }
-        })
-        present(alert, animated: true)
+            switch item {
+            case .type(let text):
+                self.performJob("正在输入…", refresh: false, success: "已发送键盘输入") { client in
+                    _ = try await client.deviceInfo(.typing, text: text)
+                }
+            case .file(let fileName, let data):
+                self.sendFile(data, named: fileName)
+            }
+        }
+        navigationController?.pushViewController(composer, animated: true)
+    }
+
+    private enum TransferError: Error {
+        case busy, notMounted
+        var message: String {
+            switch self {
+            case .busy: return "请先确认存储可用并弹出已连接的介质"
+            case .notMounted: return "文件已上传，请刷新检查光驱挂载状态"
+            }
+        }
+    }
+
+    private func sendFile(_ data: Data, named fileName: String) {
+        let name = "Touch-\(UUID().uuidString.prefix(10)).iso"
+        performJob("正在上传并挂载…", success: "请在电脑光驱中打开 \(fileName)") { client in
+            let state = try await client.deviceInfo(.media)
+            guard DeviceEndpoint.canAttachDisc(state) else { throw TransferError.busy }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await Task.detached(priority: .userInitiated) {
+                let contents = try ClipboardDisc.make(data: data, fileName: fileName)
+                try contents.write(to: url, options: [.atomic, .completeFileProtection])
+            }.value
+            try Task.checkCancellation()
+            guard self.session?.settingsClient() === client else { throw NativeSessionError.cancelled }
+            _ = try await client.transferImage(name, upload: url)
+            do {
+                let fresh = try await client.deviceInfo(.media)
+                guard DeviceEndpoint.canAttachDisc(fresh), self.session?.settingsClient() === client else {
+                    throw TransferError.notMounted
+                }
+                try await self.attach(name, iso: true, client: client)
+                for delay: UInt64 in [250_000_000, 600_000_000, 900_000_000] {
+                    try await Task.sleep(nanoseconds: delay)
+                    guard self.session?.settingsClient() === client else { throw NativeSessionError.cancelled }
+                    let state = try await client.deviceInfo(.media)
+                    if DeviceEndpoint.matchesReadOnlyDrive(state, name: name, iso: true, connected: true) {
+                        return
+                    }
+                }
+                throw TransferError.notMounted
+            } catch {
+                try Task.checkCancellation()
+                throw TransferError.notMounted
+            }
+        }
     }
 
     private func wakePrompt() {
@@ -347,14 +424,16 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
 
     private func mount(_ name: String, iso: Bool) {
         performJob("正在挂载…") { client in
-            _ = try await client.deviceInfo(.select, ["image":name, "cdrom":iso ? "1" : "0", "rw":"0"])
-            let state = try await client.deviceInfo(.media)
-            guard let drive = state["drive"] as? DeviceInfo, drive["connected"] as? Bool == false,
-                  drive["rw"] as? Bool == false, drive["cdrom"] as? Bool == iso,
-                  (drive["image"] as? DeviceInfo)?["name"] as? String == name,
-                  self.session?.settingsClient() === client else { throw NativeSessionError.invalidResponse }
-            _ = try await client.deviceInfo(.connect, ["connected":"1"])
+            try await self.attach(name, iso: iso, client: client)
         }
+    }
+
+    private func attach(_ name: String, iso: Bool, client: NativeKVMDClient) async throws {
+        _ = try await client.deviceInfo(.select, ["image":name, "cdrom":iso ? "1" : "0", "rw":"0"])
+        let state = try await client.deviceInfo(.media)
+        guard DeviceEndpoint.matchesReadOnlyDrive(state, name: name, iso: iso, connected: false),
+              self.session?.settingsClient() === client else { throw NativeSessionError.invalidResponse }
+        _ = try await client.deviceInfo(.connect, ["connected":"1"])
     }
 
     private func pick() {

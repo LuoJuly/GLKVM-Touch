@@ -1234,22 +1234,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 items.append(LiveMenuAction(id: "snapshot", icon: "viewfinder", title: title, destructive: false) { [weak self] in
                     self?.showSnapshot()
                 })
+                items.append(LiveMenuAction(id: "transfer", icon: "doc.on.clipboard", title: "粘贴与文件传输", destructive: false) { [weak self] in
+                    self?.showDeviceTools(transfersOnly: true)
+                })
             }
             items.append(LiveMenuAction(id: "accessories", icon: "cable.connector", title: "设备与媒体", destructive: false) { [weak self] in
-                guard let self, self.presentedViewController == nil,
-                      let session = self.console?.deviceSession else { return }
-                self.closeKeyboardForModal()
-                self.suspend()
-                let tools = DeviceTools(session: session)
-                tools.openWeb = { [weak self, weak session] in
-                    guard let self, let session, self.console?.deviceSession === session else { return }
-                    self.endLockedDisplay(restoreMode: true)
-                    self.console?.switchToWebKit(fullPage: true)
-                }
-                let nav = UINavigationController(rootViewController: tools)
-                nav.modalPresentationStyle = .formSheet
-                nav.preferredContentSize = CGSize(width: 560, height: 720)
-                self.present(nav, animated: true)
+                self?.showDeviceTools(transfersOnly: false)
             })
         }
         if !site.isNativeTransport, !site.practice, site.canToggleDesktopPresentation {
@@ -1504,6 +1494,22 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         sheet.sheetPresentationController?.prefersGrabberVisible = true
         present(sheet, animated: true)
     }
+    private func showDeviceTools(transfersOnly: Bool) {
+        guard presentedViewController == nil, let session = console?.deviceSession else { return }
+        closeKeyboardForModal()
+        suspend()
+        let tools = DeviceTools(session: session, transfersOnly: transfersOnly)
+        tools.openWeb = { [weak self, weak session] in
+            guard let self, let session, self.console?.deviceSession === session else { return }
+            self.endLockedDisplay(restoreMode: true)
+            self.console?.switchToWebKit(fullPage: true)
+        }
+        let nav = UINavigationController(rootViewController: tools)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 560, height: 720)
+        present(nav, animated: true)
+    }
+
     private func showSnapshot() {
         guard let site = console, let session = site.deviceSession, let layout = site.desktopPresentation,
               site.ready, !site.loading, presentedViewController == nil else { return }

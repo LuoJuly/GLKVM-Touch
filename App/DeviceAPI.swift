@@ -46,6 +46,18 @@ enum DeviceEndpoint: String {
         return value
     }
 
+    static func canAttachDisc(_ state: DeviceInfo) -> Bool {
+        guard let drive = state["drive"] as? DeviceInfo else { return false }
+        return state["enabled"] as? Bool == true && state["online"] as? Bool != false &&
+            state["busy"] as? Bool != true && drive["connected"] as? Bool == false
+    }
+
+    static func matchesReadOnlyDrive(_ state: DeviceInfo, name: String, iso: Bool, connected: Bool) -> Bool {
+        guard let drive = state["drive"] as? DeviceInfo else { return false }
+        return drive["connected"] as? Bool == connected && drive["rw"] as? Bool == false &&
+            drive["cdrom"] as? Bool == iso && (drive["image"] as? DeviceInfo)?["name"] as? String == name
+    }
+
     static func validImage(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 255 && !name.contains("\\") &&
         !name.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) } &&

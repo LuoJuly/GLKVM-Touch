@@ -2,6 +2,41 @@ import XCTest
 @testable import GLKVMTouch
 
 final class DeviceToolsTests: XCTestCase {
+    func testClipboardTypesOnlyPrintableSingleLines() throws {
+        XCTAssertNil(ClipboardTransfer.text(""))
+        let printable = String(decoding: Array(UInt8(32)...UInt8(126)), as: UTF8.self)
+        for input in [printable, String(repeating: "x", count: 1024)] {
+            guard case .type(let value) = try XCTUnwrap(ClipboardTransfer.text(input)) else {
+                return XCTFail("Expected keyboard input")
+            }
+            XCTAssertEqual(value, input)
+        }
+        for input in ["中文 🖥", "send\n", "a\r\nb", "a\tb", "\u{7f}", String(repeating: "x", count: 1025)] {
+            guard case .file(let name, let data) = try XCTUnwrap(ClipboardTransfer.text(input)) else {
+                return XCTFail("Do not type control characters or truncate input")
+            }
+            XCTAssertEqual(name, "TEXT.TXT")
+            XCTAssertEqual(data, Data(input.utf8))
+        }
+        XCTAssertNil(ClipboardTransfer.text(String(repeating: "x", count: ClipboardDisc.maximumDataLength + 1)))
+    }
+
+    func testTransferRequiresAnIdleDisconnectedDrive() {
+        let ready: DeviceInfo = ["enabled": true, "drive": ["connected": false]]
+        XCTAssertTrue(DeviceEndpoint.canAttachDisc(ready))
+        for change: DeviceInfo in [["enabled": false], ["busy": true], ["online": false],
+                                   ["drive": ["connected": true]], ["drive": DeviceInfo()]] {
+            XCTAssertFalse(DeviceEndpoint.canAttachDisc(ready.merging(change) { _, value in value }))
+        }
+        XCTAssertFalse(DeviceEndpoint.canAttachDisc([:]))
+        let drive: DeviceInfo = ["connected": true, "rw": false, "cdrom": true, "image": ["name": "test.iso"]]
+        XCTAssertTrue(DeviceEndpoint.matchesReadOnlyDrive(["drive": drive], name: "test.iso", iso: true, connected: true))
+        for change: DeviceInfo in [["connected": false], ["rw": true], ["cdrom": false], ["image": ["name": "other.iso"]]] {
+            let state = ["drive": drive.merging(change) { _, value in value }]
+            XCTAssertFalse(DeviceEndpoint.matchesReadOnlyDrive(state, name: "test.iso", iso: true, connected: true))
+        }
+    }
+
     func testHIDDeltaAndRelease() throws {
         var mapper = NativeHIDMapper()
         mapper.setRelative(true)

@@ -726,7 +726,7 @@ final class MoreMenuController: UIViewController {
         let byID = Dictionary(uniqueKeysWithValues: panelItems.map { ($0.id, $0) })
         var used = Set<String>()
         let groups: [(String, [String])] = [
-            ("触控与键鼠", ["hardware", "tools", "lockedGuide"]),
+            ("触控与键鼠", ["hardware", "tools", "transfer", "lockedGuide"]),
             ("画面与设备", ["snapshot", "reset", "accessories", "admin", "status"]),
             ("网页", ["full", "back", "reload"])
         ]

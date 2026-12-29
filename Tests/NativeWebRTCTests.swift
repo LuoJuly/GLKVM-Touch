@@ -1004,6 +1004,10 @@ final class NativeWebRTCTests: XCTestCase {
 
         let twoBlock = makeEdidHex(secondBlock: true)
         XCTAssertEqual(NativeEdidTools.normalize(twoBlock)?.count, 512)
+        // Each block has a valid checksum, but the base block declares the wrong length.
+        XCTAssertNil(NativeEdidTools.normalize(String(twoBlock.prefix(256))))
+        XCTAssertNil(NativeEdidTools.normalize(edid + String(twoBlock.suffix(256))))
+        XCTAssertNil(NativeEdidTools.normalize(twoBlock + edid))
         var badExtension = Array(twoBlock.uppercased())
         badExtension[badExtension.count - 1] = badExtension[badExtension.count - 1] == "0" ? "1" : "0"
         XCTAssertNil(NativeEdidTools.normalize(String(badExtension)))
@@ -1068,6 +1072,60 @@ final class NativeWebRTCTests: XCTestCase {
         let body = NativeVideoSettingsAPI.edidFormBody(normalized: normalized)
         XCTAssertEqual(String(data: body, encoding: .utf8), "edid=\(normalized)")
         XCTAssertFalse(String(data: body, encoding: .utf8)?.contains("{") == true)
+    }
+
+    func testEdidListFallbackAndCustomDraftRequireReadableCurrentAndConfirmation() async throws {
+        let current = makeEdidHex()
+        let custom = makeEdidHex(secondBlock: true)
+        let device = NativeEdidPreset(name: "FHD", edid: current.uppercased(), resolution: "1920×1080")
+        let loads: [Result<NativeEdidLoad, NativeVideoSettingsError>] = [
+            .success(.init(current: current, presets: [device], presetsError: nil)),
+            .success(.init(current: current, presets: nil, presetsError: .unavailable)),
+            .success(.init(current: current, presets: [], presetsError: nil)),
+            .failure(.unavailable)
+        ]
+        for result in loads {
+            let services = NativeVideoSettingsServices(
+                transportLabel: "WebRTC", sourceResolution: nil, viewOptions: .init(),
+                updateView: { _ in false }, loadPrivacy: { .failure(.unavailable) },
+                applyPrivacy: { _ in .failure(.unavailable) }, loadStreamer: { .failure(.unavailable) },
+                applyStreamer: { _, _ in .failure(.unavailable) }, loadEdid: { result },
+                applyEdid: { _ in XCTFail("Unconfirmed EDID write"); return .failure(.unavailable) },
+                openFullWeb: { XCTFail("Unexpected web navigation") })
+            let controller = SessionSettingsController(services: services)
+            let view = try XCTUnwrap(controller.view)
+            let ready = await waitUntil { self.find(UIButton.self, id: "sessionOpenFullWebEdid", in: view) != nil }
+            XCTAssertTrue(ready)
+            let message = try XCTUnwrap(find(UILabel.self, id: "sessionEdidMessage", in: view)?.text)
+            let field = find(UITextField.self, id: "sessionEdidCustom", in: view)
+            let apply = find(UIButton.self, id: "sessionApplyEdid", in: view)
+            let menu = find(UIButton.self, id: "sessionEdidPreset", in: view)?.menu
+            guard case .success(let load) = result else {
+                XCTAssertTrue(message.contains("未能读取当前 EDID"))
+                XCTAssertNil(field)
+                XCTAssertNil(apply)
+                XCTAssertNil(menu)
+                continue
+            }
+            if load.presets?.isEmpty == false {
+                XCTAssertEqual(menu?.children.map(\.title), [device.displayTitle])
+            } else {
+                XCTAssertTrue(message.contains("设备预设不可用"))
+                XCTAssertTrue(message.contains("本地预设"))
+                XCTAssertNotNil(menu)
+            }
+            XCTAssertFalse(message.contains("未提供此设置接口"))
+            let input = try XCTUnwrap(field)
+            let button = try XCTUnwrap(apply)
+            XCTAssertFalse(button.isEnabled)
+            for (text, validChange) in [(custom, true), (String(custom.prefix(256)), false),
+                                        (current, false), ("G" + String(current.dropFirst()), false)] {
+                input.text = text
+                input.sendActions(for: .editingChanged)
+                XCTAssertEqual(button.isEnabled, validChange)
+            }
+            XCTAssertNil(controller.presentedViewController)
+        }
     }
 
     @MainActor

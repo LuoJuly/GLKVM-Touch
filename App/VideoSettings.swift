@@ -123,8 +123,9 @@ struct NativeVideoPreset: Equatable {
 enum NativeEdidTools {
     static func normalize(_ raw: String) -> String? {
         var compact = ""
-        compact.reserveCapacity(raw.utf8.count)
+        compact.reserveCapacity(min(512, raw.utf8.count))
         for character in raw where !character.isWhitespace {
+            guard compact.utf8.count < 512 else { return nil }
             compact.append(character)
         }
         guard compact.count == 256 || compact.count == 512 else { return nil }
@@ -145,7 +146,8 @@ enum NativeEdidTools {
             index += 2
         }
         let header: [UInt8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]
-        guard bytes.count >= 128, Array(bytes.prefix(8)) == header else { return nil }
+        guard bytes.count >= 128, Array(bytes.prefix(8)) == header,
+              Int(bytes[126]) == bytes.count / 128 - 1 else { return nil }
         for start in stride(from: 0, to: bytes.count, by: 128) {
             let sum = bytes[start..<(start + 128)].reduce(0) { ($0 + Int($1)) & 0xFF }
             guard sum == 0 else { return nil }
@@ -1061,11 +1063,16 @@ final class SessionSettingsController: UIViewController {
 
     private func renderEdidError(_ error: NativeVideoSettingsError) {
         edidStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        edidMessage.text = error.message
+        edidMessage.text = error == .stale ? error.message :
+            "未能读取当前 EDID，暂时无法更改。请重新读取或打开完整网页版。"
         applyEdidButton = nil
         edidButton = nil
         edidPresets = []
         guard error != .stale else { return }
+        addEdidWebLink()
+    }
+
+    private func addEdidWebLink() {
         let web = makeActionButton("打开完整网页版", id: "sessionOpenFullWebEdid")
         web.configuration?.baseBackgroundColor = ThemePalette.field
         web.configuration?.baseForegroundColor = ThemePalette.text
@@ -1364,14 +1371,16 @@ final class SessionSettingsController: UIViewController {
         edidStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         edidButton = nil
         applyEdidButton = nil
-        edidPresets = []
         guard let load = edidLoad else { return }
+        let presets = load.presets ?? []
+        let local = load.presetsError != nil || presets.isEmpty
+        edidPresets = local ? NativeDisplayPresets.fallback(for: load.current) : presets
         let currentNormalized = NativeEdidTools.normalize(load.current)
+        selectedEdid = NativeVideoSettingsParser.matchingPreset(currentEDID: load.current, presets: edidPresets)
         let currentText: String
         if load.current.isEmpty {
             currentText = "出厂默认（未写入自定义显示配置）"
-        } else if let match = NativeVideoSettingsParser.matchingPreset(currentEDID: load.current,
-                                                                        presets: load.presets ?? []) {
+        } else if let match = selectedEdid {
             currentText = match.displayTitle
         } else if let normalized = currentNormalized {
             let resolution = NativeEdidTools.resolution(fromNormalized: normalized)
@@ -1380,52 +1389,83 @@ final class SessionSettingsController: UIViewController {
             currentText = "设备已保存的显示配置"
         }
         edidStack.addArrangedSubview(makeInfoRow("当前", currentText))
-        if let error = load.presetsError {
-            edidMessage.text = error.message + " 可使用完整网页版查看原始设置。"
-            let web = makeActionButton("打开完整网页版", id: "sessionOpenFullWebEdid")
-            web.configuration?.baseBackgroundColor = ThemePalette.field
-            web.configuration?.baseForegroundColor = ThemePalette.text
-            web.addAction(UIAction { [weak self] _ in self?.openFullWeb() }, for: .touchUpInside)
-            edidStack.addArrangedSubview(web)
-            return
+        let hint: String
+        if edidPresets.isEmpty {
+            hint = "已读取当前 EDID，设备预设不可用。可粘贴自定义 EDID 或打开完整网页版。"
+        } else if local {
+            hint = "已读取当前 EDID，设备预设不可用。使用本地预设前，请确认电脑和 KVM 支持所选分辨率和刷新率。"
+        } else {
+            hint = "EDID 告诉电脑可用的显示规格。切换时可能短暂黑屏。"
         }
-        guard let presets = load.presets, !presets.isEmpty else {
-            edidMessage.text = "设备未提供有效的 EDID 预设，可使用完整网页版查看原始设置。"
-            let web = makeActionButton("打开完整网页版", id: "sessionOpenFullWebEdid")
-            web.configuration?.baseBackgroundColor = ThemePalette.field
-            web.configuration?.baseForegroundColor = ThemePalette.text
-            web.addAction(UIAction { [weak self] _ in self?.openFullWeb() }, for: .touchUpInside)
-            edidStack.addArrangedSubview(web)
-            return
+        edidMessage.text = hint
+        let field = makeEdidField(current: currentNormalized, hint: hint)
+        if !edidPresets.isEmpty {
+            let button = makeMenuButton(title: "", id: "sessionEdidPreset", actions: [])
+            edidButton = button
+            rebuildEdidMenu(field: field, hint: hint)
+            edidStack.addArrangedSubview(labeled(local ? "本地预设" : "设备预设", control: button))
         }
-        edidMessage.text = "EDID 告诉电脑可用的显示规格。预设会保存在设备上，切换时可能短暂黑屏。"
-        if selectedEdid == nil, let match = NativeVideoSettingsParser.matchingPreset(currentEDID: load.current,
-                                                                                     presets: presets) {
-            selectedEdid = match
-        }
-        edidPresets = presets
-        let button = makeMenuButton(title: selectedEdid?.displayTitle ?? "选择显示分辨率预设",
-                                    id: "sessionEdidPreset", actions: [])
-        edidButton = button
-        rebuildEdidMenu()
-        edidStack.addArrangedSubview(labeled("预设", control: button))
+        edidStack.addArrangedSubview(field)
         let apply = makeActionButton("应用显示分辨率", id: "sessionApplyEdid")
         apply.addAction(UIAction { [weak self] _ in self?.confirmEdidApply() }, for: .touchUpInside)
         applyEdidButton = apply
         edidStack.addArrangedSubview(apply)
+        addEdidWebLink()
         updateEdidApplyState()
     }
 
-    private func rebuildEdidMenu() {
+    private func makeEdidField(current: String?, hint: String) -> UITextField {
+        let field = UITextField()
+        field.accessibilityIdentifier = "sessionEdidCustom"
+        field.accessibilityLabel = "自定义 EDID"
+        field.placeholder = "粘贴 128 或 256 字节的十六进制 EDID"
+        field.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        field.borderStyle = .roundedRect
+        field.clearButtonMode = .always
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.keyboardType = .asciiCapable
+        field.returnKeyType = .done
+        field.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        field.addAction(UIAction { [weak field] _ in field?.resignFirstResponder() }, for: .editingDidEndOnExit)
+        field.addAction(UIAction { [weak self, weak field] _ in
+            guard let self, let field else { return }
+            DispatchQueue.main.async { self.scrollRectToVisible(field) }
+        }, for: .editingDidBegin)
+        field.addAction(UIAction { [weak self, weak field] _ in
+            guard let self, let field, !self.busy else { return }
+            let raw = field.text ?? ""
+            self.selectedEdid = nil
+            if let value = NativeEdidTools.normalize(raw) {
+                let name = NativeEdidTools.presetName(value).map { "自定义 EDID · \($0)" } ?? "自定义 EDID"
+                self.selectedEdid = NativeEdidPreset(name: name, edid: value, resolution: nil)
+                self.edidMessage.text = value == current
+                    ? "与当前 EDID 相同，无需应用。" : name + "。格式校验通过，请确认设备兼容。"
+            } else {
+                self.edidMessage.text = raw.isEmpty ? hint : "EDID 无效，请检查十六进制内容、长度、扩展块数量和校验和。"
+            }
+            self.rebuildEdidMenu(field: field, hint: hint)
+            self.updateEdidApplyState()
+        }, for: .editingChanged)
+        return field
+    }
+
+    private func rebuildEdidMenu(field: UITextField, hint: String) {
+        guard let edidButton else { return }
+        let selected = edidPresets.first { $0 == selectedEdid }
+        edidButton.configuration?.title = selected?.displayTitle ?? "选择显示分辨率预设"
         let actions = edidPresets.map { preset in
-            UIAction(title: preset.displayTitle, state: selectedEdid == preset ? .on : .off) { [weak self] _ in
-                self?.selectedEdid = preset
-                self?.edidButton?.configuration?.title = preset.displayTitle
-                self?.rebuildEdidMenu()
-                self?.updateEdidApplyState()
+            UIAction(title: preset.displayTitle, state: selected == preset ? .on : .off) { [weak self, weak field] _ in
+                guard let self, let field, !self.busy else { return }
+                field.resignFirstResponder()
+                field.text = ""
+                self.edidMessage.text = hint
+                self.selectedEdid = preset
+                self.rebuildEdidMenu(field: field, hint: hint)
+                self.updateEdidApplyState()
             }
         }
-        edidButton?.menu = UIMenu(children: actions)
+        edidButton.menu = UIMenu(children: actions)
     }
 
     private func updateEdidApplyState() {
@@ -1435,10 +1475,11 @@ final class SessionSettingsController: UIViewController {
     }
 
     private func confirmEdidApply() {
-        guard !busy, let preset = selectedEdid else { return }
+        guard !busy, let load = edidLoad, let preset = selectedEdid,
+              preset.edid != NativeEdidTools.normalize(load.current) else { return }
         let alert = UIAlertController(
             title: "将 EDID 写入设备？",
-            message: "\(preset.displayTitle)\n\n切换时可能短暂黑屏或需要重新连接。电脑端可能还需手动选择分辨率。",
+            message: "\(preset.displayTitle)\n\n不兼容的显示配置可能导致黑屏。切换后可能需要重新连接，并在电脑端选择分辨率。",
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "确认应用", style: .destructive) { [weak self] _ in
@@ -1461,7 +1502,6 @@ final class SessionSettingsController: UIViewController {
                 self.edidLoad = NativeEdidLoad(current: current,
                                                presets: self.edidLoad?.presets,
                                                presetsError: self.edidLoad?.presetsError)
-                self.selectedEdid = preset
                 self.renderEdid()
                 self.edidMessage.text = "设备已确认保存 EDID。若画面尺寸未变，请在电脑上选择分辨率。"
             case .failure(let error):

@@ -28,8 +28,16 @@ Try gestures without hardware under Settings → Offline Practice. Home Settings
 | Use the virtual mouse | Tap the mouse at the top right to open the translucent controller. Tap the arrow to show L/R and the wheel. Tap the desktop to move the pointer there and click. Tap the nine-dot pad to click at the current pointer. Tap × to restore the previous touch mode. Drag the lock and mouse buttons separately to reposition them along the right edge for this session. |
 | Lock the display | The padlock shows the current state. Locking freezes local zoom and pan, hides Restore, and enables direct touch and Windows gestures. Pinching sends Ctrl + wheel to the remote app. |
 | Enter text and shortcuts | Swipe left on PC for function keys and right to return. Tap for the main character or hold until the key changes, then release to type the alternate symbol. Scroll Shortcuts to see all 18 combinations. Select System for the iOS keyboard. |
-| Capture the desktop | On a native session, open More → Screenshot. Zoom, retake or share the full source frame, including areas outside your zoomed view. On devices with Live Text, select text or copy the entire transcript. |
+| Capture the desktop | In a native session, open More → Screenshot to copy the image locally, retake it or share it. Check the full frame first, including areas outside your zoomed view. Devices with Live Text also support text selection and copying the full transcript. |
+| Paste and transfer files | In a native session, open More → Paste & File Transfer → Paste to Computer. Preview the text or image before sending. The two clipboards do not sync. |
 | Adjust streaming | In Session Settings choose a supported streaming preset or target frame rate. Review the settings before applying. Presets preserve resolution and EDID. |
+| Display resolution (EDID) | Once Session Settings reads the current EDID, it shows device presets or eight local 60 Hz presets if the list is unavailable. You can also paste a hexadecimal EDID. An incompatible setting can cause a black screen. The app asks for confirmation before writing and reads the result back to verify it. |
+
+Paste & File Transfer works without installing software on the computer.
+
+- **Type text** by focusing the target field on the computer and selecting a US keyboard layout. HID types one line of up to 1,024 printable ASCII characters without pressing Enter.
+- **Send as a file** for longer, multiline or non-ASCII text (UTF-8) and images (PNG), up to 16 MiB per item. Images are limited to 32 megapixels. Confirm the ISO upload, then open the file on the computer’s read-only CD drive. Ejecting leaves the ISO on the KVM. Delete it there when finished.
+- **Two-way file sharing** ends the native connection and opens the device webpage. On supported firmware, choose Virtual Media → Mount to Remote → File Sharing to exchange files through the GLKVM drive. Stop sharing before downloading.
 
 The translucent toolbar stays at the bottom right until you collapse it with ×. Tap Wi-Fi for Connection Status. Native sessions show HDMI, mouse, keyboard, audio, video format, EDID, bitrate, frame rate, packet loss, latency and transport. Frame dimensions appear separately if EDID is missing or differs. A dash (—) indicates an unavailable reading. Web and practice sessions show only relevant rows.
 
