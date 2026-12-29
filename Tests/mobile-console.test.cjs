@@ -109,8 +109,14 @@ test('Android WebView controls on the intercepted practice page', {
     if(remote==='unsupported') await page.evaluate(()=>{window.WebSocket=undefined;});
     await page.evaluate(install(target + '#stale'));
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 0);
-    await page.evaluate(install());
-    await page.evaluate(install());
+    if(remote==='spa') {
+      await page.evaluate(()=>history.replaceState(null,'','/console?view=remote#desktop'));
+      await page.evaluate(install(target));
+      assert.equal(await page.locator('#glkvm-touch-ui').count(),0);
+      assert.equal(await page.evaluate(()=>sockets.length),0);
+    }
+    await page.evaluate(install(page.url()));
+    await page.evaluate(install(page.url()));
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 1);
     if(remote==='login') {
       assert.equal(await page.evaluate(()=>controls.host.style.display),'none');
@@ -277,6 +283,20 @@ test('Android WebView controls on the intercepted practice page', {
       await tap('z');
       assert.deepEqual(await log(), [{op:'keys', codes:['KeyZ']}]);
     }
+  });
+
+  await t.test('install after a same-document route change keeps one console and one HID channel',async t=>{
+    const {page,tap}=await setup(t,390,790,'spa');
+    await page.evaluate(()=>{
+      sockets[0].open();sockets[0].receive('pong');
+      history.pushState(null,'','/active#desktop');
+      window.dispatchEvent(new Event('resize'));
+    });
+    await tap('远程键盘');await tap('a');
+    assert.equal(await page.locator('#glkvm-touch-ui').count(),1);
+    assert.equal(await page.evaluate(()=>sockets.length),1);
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(p=>p.event_type==='key')
+      .map(p=>[p.event.key,p.event.state])),[['KeyA',true],['KeyA',false]]);
   });
 
   await t.test('a login form above a stream-sized canvas delays controls and socket until dismissed',async t=>{

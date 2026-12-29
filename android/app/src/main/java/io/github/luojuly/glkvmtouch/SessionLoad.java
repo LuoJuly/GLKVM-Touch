@@ -9,6 +9,7 @@ final class SessionLoad {
     private Stage stage = Stage.IDLE;
     private int generation;
     private boolean backPending;
+    private boolean controlsPending, controlsReady;
 
     boolean active() { return stage != Stage.FAILED && stage != Stage.CLOSED; }
     int generation() { return generation; }
@@ -18,7 +19,24 @@ final class SessionLoad {
         if (!active()) throw new IllegalStateException("Session ended");
         stage = Stage.LOADING;
         backPending = false;
+        controlsPending = controlsReady = false;
         return ++generation;
+    }
+
+    boolean beginControls() {
+        if (stage != Stage.VISIBLE || controlsPending || controlsReady) return false;
+        controlsPending = true;
+        return true;
+    }
+
+    void finishControls(int expected, boolean success) {
+        if (!current(expected) || !controlsPending) return;
+        controlsPending = false;
+        controlsReady = success;
+    }
+
+    boolean canReconnect(int expected) {
+        return current(expected) && stage == Stage.VISIBLE;
     }
 
     boolean beginBack() {

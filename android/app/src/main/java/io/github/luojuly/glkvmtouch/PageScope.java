@@ -82,6 +82,12 @@ final class PageScope {
         return false;
     }
 
+    // SPA login flows can change the path, query or fragment without loading
+    // another document. Never carry an install across two different origins.
+    boolean sameSource(String callback, String current) {
+        return allows(callback) && allows(current) && source(callback).equals(source(current));
+    }
+
     String source(String raw) {
         if (!allows(raw)) throw new IllegalArgumentException("Untrusted page");
         if (mode == Mode.PRACTICE) return "本机练习";

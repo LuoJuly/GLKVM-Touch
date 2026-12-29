@@ -7,6 +7,54 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SessionLoadTest {
+    @Test public void controlInstallWaitsForVisiblePageAndCoalescesHistoryChanges() {
+        SessionLoad load = new SessionLoad();
+        int page = load.begin();
+        assertFalse(load.beginControls());
+        load.visible();
+        assertTrue(load.beginControls());
+        load.visible();
+        assertFalse(load.beginControls());
+        load.finishControls(page, false);
+        assertTrue(load.beginControls());
+        load.finishControls(page, true);
+        load.visible();
+        assertFalse(load.beginControls());
+    }
+
+    @Test public void redirectDoesNotLetStaleCallbacksMarkANewDocumentReady() {
+        SessionLoad load = new SessionLoad();
+        int first = load.begin();
+        load.visible();
+        assertTrue(load.beginControls());
+        int second = load.begin();
+        load.visible();
+        assertTrue(load.beginControls());
+        load.finishControls(first, true);
+        load.finishControls(second, false);
+        assertTrue(load.beginControls());
+        load.close();
+        load.finishControls(second, false);
+        assertFalse(load.beginControls());
+    }
+
+    @Test public void reconnectDialogCannotReplaceAChangedOrClosedSession() {
+        SessionLoad load = new SessionLoad();
+        int first = load.begin();
+        assertFalse(load.canReconnect(first));
+        load.visible();
+        assertTrue(load.canReconnect(first));
+        int second = load.begin();
+        load.visible();
+        assertFalse(load.canReconnect(first));
+        assertTrue(load.canReconnect(second));
+        load.fail();
+        assertFalse(load.canReconnect(second));
+        assertTrue(load.canRetry());
+        load.close();
+        assertFalse(load.canReconnect(second));
+    }
+
     @Test public void pendingBackIsCoalescedAndCannotAffectAnotherPage() {
         SessionLoad load = new SessionLoad();
         int first = load.begin();

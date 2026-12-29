@@ -63,8 +63,7 @@ final class SessionView {
         source.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         source.setTextDirection(View.TEXT_DIRECTION_LTR);
         source.setGravity(Gravity.CENTER);
-        source.setOnClickListener(v -> new android.app.AlertDialog.Builder(host)
-                .setTitle("当前页面来源").setMessage(source.getText()).setPositiveButton("知道了", null).show());
+        source.setOnClickListener(v -> showSource(host));
         toolbar.addView(source, new LayoutParams(0, WRAP_CONTENT, 1));
         toolbar.addView(host.button("截图", host.ink, host.card, () -> {
             if (load.active() && scope.allows(web.getUrl())) capture.start(web);
@@ -102,6 +101,22 @@ final class SessionView {
         problem.setVisibility(GONE);
         container.addView(problem, new LayoutParams(MATCH_PARENT, 0, 1));
         configure();
+    }
+
+    private void showSource(MainActivity host) {
+        int expected = load.generation();
+        var dialog = new android.app.AlertDialog.Builder(host).setTitle("当前页面来源");
+        if (scope.mode == PageScope.Mode.PRACTICE || !load.canReconnect(expected)) {
+            dialog.setMessage(source.getText()).setPositiveButton("知道了", null);
+        } else {
+            String entry = scope.mode == PageScope.Mode.LOCAL ? "设备首页" : "云服务首页";
+            dialog.setMessage(source.getText() + "\n\n画面卡住或触控失效时，可重新连接。当前页面将关闭，并从" + entry + "重新打开。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("重新连接", (d, which) -> {
+                        if (load.canReconnect(expected)) host.retry(scope);
+                    });
+        }
+        dialog.show();
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -166,17 +181,15 @@ final class SessionView {
             @Override public void onPageCommitVisible(WebView view, String url) {
                 if (!load.active()) return;
                 if (!scope.allows(url)) { fail("当前页面来源未通过验证。"); return; }
-                if (url.equals(view.getUrl())) pageVisible();
+                if (scope.sameSource(url, view.getUrl())) pageVisible(url);
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (!load.active() || !scope.allows(url) || !url.equals(web.getUrl())) return;
-                pageVisible();
-                source.setText(scope.source(url));
-                int expected = load.generation();
-                web.postVisualStateCallback(expected, new WebView.VisualStateCallback() {
-                    @Override public void onComplete(long requestId) { install(expected, url, 0); }
-                });
+                if (load.active() && scope.sameSource(url, view.getUrl())) pageVisible(url);
+            }
+
+            @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                if (load.active() && scope.sameSource(url, view.getUrl())) requestControls(scope.source(url));
             }
 
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
@@ -217,16 +230,37 @@ final class SessionView {
         slow.setVisibility(GONE);
     }
 
-    private void pageVisible() {
+    private void pageVisible(String url) {
         load.visible();
         clearHint();
+        String origin = scope.source(url);
+        source.setText(origin);
+        requestControls(origin);
     }
 
-    private void install(int expected, String url, int attempt) {
-        if (!load.current(expected) || !scope.allows(url) || !url.equals(web.getUrl())) return;
+    private void requestControls(String origin) {
+        if (!load.beginControls()) return;
+        int expected = load.generation();
+        web.postVisualStateCallback(expected, new WebView.VisualStateCallback() {
+            @Override public void onComplete(long requestId) { install(expected, origin, 0); }
+        });
+    }
+
+    private void install(int expected, String origin, int attempt) {
+        if (!load.current(expected)) return;
+        // Read the latest route on each attempt, retaining only the approved
+        // origin between callbacks. The script also checks location.href exactly.
+        String url = web.getUrl();
+        if (!scope.allows(url) || !origin.equals(scope.source(url))) {
+            load.finishControls(expected, false);
+            return;
+        }
         web.evaluateJavascript(assets.script(scope, url), result -> {
-            if ("false".equals(result) && attempt < 3 && load.current(expected)) {
-                web.postDelayed(() -> install(expected, url, attempt + 1), 150);
+            if (!load.current(expected)) return;
+            if ("false".equals(result) && attempt < 3) {
+                web.postDelayed(() -> install(expected, origin, attempt + 1), 150L << attempt);
+            } else {
+                load.finishControls(expected, "true".equals(result));
             }
         });
     }

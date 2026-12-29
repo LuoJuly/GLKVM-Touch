@@ -5,6 +5,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PageScopeTest {
+    @Test public void routeCanChangeOnlyWithinTheApprovedSource() {
+        PageScope local = PageScope.local("kvm.local:8443");
+        assertTrue(local.sameSource("https://KVM.local:8443/login?next=/", "https://kvm.local:8443/#/remote"));
+        assertFalse(local.sameSource(local.startUrl, "https://kvm.local/"));
+        assertFalse(local.sameSource("https://else.local/", local.startUrl));
+        PageScope cloud = PageScope.cloud();
+        assertTrue(cloud.sameSource("https://glkvm.cn:443/#login", "https://glkvm.cn/devices/1"));
+        assertFalse(cloud.sameSource("https://auth.glkvm.cn/", "https://glkvm.cn/devices/1"));
+        assertFalse(cloud.sameSource("https://glkvm.cn/", "https://name@glkvm.cn/"));
+        assertFalse(cloud.sameSource("https://outside.example/", "https://outside.example/"));
+        assertFalse(cloud.sameSource(PageScope.CLOUD, null));
+        assertFalse(PageScope.practice().sameSource(PageScope.PRACTICE, PageScope.PRACTICE + "#another"));
+    }
+
     @Test public void restrictLocalToSelectedHostAndEffectivePort() {
         PageScope local = PageScope.local("  KVM.local:8443 ");
         assertNotNull(local);
