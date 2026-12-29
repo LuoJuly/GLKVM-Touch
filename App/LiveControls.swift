@@ -499,10 +499,10 @@ final class LiveMenuRow: UIButton {
         self.destructive = action.destructive
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 46).isActive = true
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
-        backgroundColor = ThemePalette.cardSecondary
+        backgroundColor = ThemePalette.cardSecondary.withAlphaComponent(0.62)
         accessibilityIdentifier = "liveMore-\(action.id)"
         accessibilityLabel = action.title
         isAccessibilityElement = true
@@ -513,7 +513,7 @@ final class LiveMenuRow: UIButton {
         iconTile.translatesAutoresizingMaskIntoConstraints = false
         iconTile.backgroundColor = action.destructive ? ThemePalette.dangerPale : ThemePalette.accentPale
         iconView.image = UIImage(systemName: action.icon,
-                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
         iconView.tintColor = action.destructive ? ThemePalette.danger : ThemePalette.accent
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
@@ -521,7 +521,7 @@ final class LiveMenuRow: UIButton {
         iconTile.addSubview(iconView)
 
         label.text = action.title
-        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.font = .systemFont(ofSize: 14, weight: .medium)
         label.textColor = action.destructive ? ThemePalette.danger : ThemePalette.text
         label.numberOfLines = 2
         label.adjustsFontSizeToFitWidth = true
@@ -534,8 +534,8 @@ final class LiveMenuRow: UIButton {
         NSLayoutConstraint.activate([
             iconTile.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             iconTile.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconTile.widthAnchor.constraint(equalToConstant: 34),
-            iconTile.heightAnchor.constraint(equalToConstant: 34),
+            iconTile.widthAnchor.constraint(equalToConstant: 30),
+            iconTile.heightAnchor.constraint(equalToConstant: 30),
             iconView.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 20),
@@ -555,7 +555,7 @@ final class LiveMenuRow: UIButton {
             alpha = isHighlighted ? 0.62 : 1
             backgroundColor = isHighlighted
                 ? (destructive ? ThemePalette.dangerPale : ThemePalette.field)
-                : ThemePalette.cardSecondary
+                : ThemePalette.cardSecondary.withAlphaComponent(0.62)
         }
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -563,7 +563,7 @@ final class LiveMenuRow: UIButton {
         iconTile.backgroundColor = destructive ? ThemePalette.dangerPale : ThemePalette.accentPale
         iconView.tintColor = destructive ? ThemePalette.danger : ThemePalette.accent
         label.textColor = destructive ? ThemePalette.danger : ThemePalette.text
-        backgroundColor = ThemePalette.cardSecondary
+        backgroundColor = ThemePalette.cardSecondary.withAlphaComponent(0.62)
     }
 }
 
@@ -588,13 +588,13 @@ final class MoreMenuController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.10)
         backdrop.accessibilityIdentifier = "liveMoreBackdrop"
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         view.addSubview(backdrop)
 
-        panel.backgroundColor = ThemePalette.card
+        panel.backgroundColor = ThemePalette.card.withAlphaComponent(0.86)
         panel.layer.cornerRadius = 20
         panel.layer.cornerCurve = .continuous
         panel.layer.borderWidth = 0.7
@@ -614,19 +614,18 @@ final class MoreMenuController: UIViewController {
         closeButton.setImage(UIImage(systemName: "xmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
         closeButton.tintColor = ThemePalette.secondaryText
-        closeButton.backgroundColor = ThemePalette.field
-        closeButton.layer.cornerRadius = 16
+        closeButton.backgroundColor = .clear
         closeButton.accessibilityIdentifier = "liveMoreClose"
         closeButton.accessibilityLabel = "关闭菜单"
-        closeButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        closeButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        closeButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        closeButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         let spacer = UIView()
         let header = UIStackView(arrangedSubviews: [titleLabel, spacer, closeButton])
         header.axis = .horizontal
         header.alignment = .center
         header.spacing = 8
-        header.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        header.heightAnchor.constraint(equalToConstant: 44).isActive = true
 
         scroll.alwaysBounceVertical = false
         scroll.showsVerticalScrollIndicator = true
@@ -649,9 +648,9 @@ final class MoreMenuController: UIViewController {
         panel.addSubview(content)
 
         let safe = view.safeAreaLayoutGuide
-        let desiredWidth = panel.widthAnchor.constraint(equalTo: safe.widthAnchor, multiplier: 0.76)
+        let desiredWidth = panel.widthAnchor.constraint(equalTo: safe.widthAnchor, multiplier: 0.72)
         desiredWidth.priority = UILayoutPriority(998)
-        let minWidth = panel.widthAnchor.constraint(greaterThanOrEqualToConstant: 248)
+        let minWidth = panel.widthAnchor.constraint(greaterThanOrEqualToConstant: 236)
         minWidth.priority = UILayoutPriority(999)
         let fitHeight = scroll.heightAnchor.constraint(equalTo: rowsStack.heightAnchor)
         fitHeight.priority = UILayoutPriority(249)
@@ -662,12 +661,12 @@ final class MoreMenuController: UIViewController {
             backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             backdrop.topAnchor.constraint(equalTo: view.topAnchor),
             backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            panel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            panel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -60),
             panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
             panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
             panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 10),
             panel.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -10),
-            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 310),
+            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 284),
             desiredWidth,
             minWidth,
             fitHeight,
@@ -686,18 +685,18 @@ final class MoreMenuController: UIViewController {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         panel.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
-        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.10)
         titleLabel.textColor = ThemePalette.text
         closeButton.tintColor = ThemePalette.secondaryText
-        closeButton.backgroundColor = ThemePalette.field
+        closeButton.backgroundColor = .clear
     }
     @objc private func themeChanged(_ notification: Notification) {
-        panel.backgroundColor = ThemePalette.card
+        panel.backgroundColor = ThemePalette.card.withAlphaComponent(0.86)
         panel.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
-        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.10)
         titleLabel.textColor = ThemePalette.text
         closeButton.tintColor = ThemePalette.secondaryText
-        closeButton.backgroundColor = ThemePalette.field
+        closeButton.backgroundColor = .clear
         rebuildRows()
     }
 
@@ -728,7 +727,8 @@ final class MoreMenuController: UIViewController {
         var used = Set<String>()
         let groups: [(String, [String])] = [
             ("触控与键鼠", ["trackpad", "hardware", "tools", "lockedGuide"]),
-            ("画面与连接", ["reset", "admin", "full"])
+            ("画面与设备", ["snapshot", "reset", "accessories", "admin", "status"]),
+            ("网页", ["full", "back", "reload"])
         ]
         func addRow(_ action: LiveMenuAction) {
             used.insert(action.id)
@@ -766,6 +766,8 @@ final class MoreMenuController: UIViewController {
             for item in destructive { addRow(item) }
         }
     }
+
+    override func accessibilityPerformEscape() -> Bool { close(); return true }
 
     private func choose(_ run: @escaping () -> Void) {
         guard !closing else { return }

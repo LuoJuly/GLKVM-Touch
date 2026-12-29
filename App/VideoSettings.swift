@@ -87,6 +87,39 @@ struct NativeVideoSettingsDraft: Equatable {
     }
 }
 
+struct NativeVideoPreset: Equatable {
+    let title: String
+    let fps: Int?
+    let bitrate: Int?
+
+    static func options(for state: NativeVideoStreamerState) -> [Self] {
+        func bounded(_ target: Int, lower: Int?, upper: Int?) -> Int? {
+            guard let lower, let upper, lower >= 0, lower < upper else { return nil }
+            return min(upper, max(lower, target))
+        }
+        let limits = state.limits
+        func option(_ title: String, _ fps: Int, _ bitrate: Int) -> Self {
+            Self(title: title,
+                 fps: state.hasFPSControl ? bounded(fps, lower: limits.fpsMin, upper: limits.fpsMax) : nil,
+                 bitrate: state.hasBitrateControl
+                    ? bounded(bitrate, lower: limits.bitrateMin, upper: limits.bitrateMax) : nil)
+        }
+        let low = option("省流", 15, 1500)
+        let medium = option("均衡", 30, 4000)
+        let high = option("清晰", 60, 8000)
+        // Firmware limits can make two or all three choices identical.
+        guard low.fps != high.fps || low.bitrate != high.bitrate else { return [] }
+        let duplicate = (low.fps == medium.fps && low.bitrate == medium.bitrate) ||
+                        (high.fps == medium.fps && high.bitrate == medium.bitrate)
+        let choices = duplicate ? [low, high] : [low, medium, high]
+        guard low.bitrate == high.bitrate else { return choices }
+        return choices.map { choice in
+            guard let fps = choice.fps else { return choice }
+            return Self(title: "\(fps) fps", fps: fps, bitrate: nil)
+        }
+    }
+}
+
 enum NativeEdidTools {
     static func normalize(_ raw: String) -> String? {
         var compact = ""
@@ -636,6 +669,7 @@ final class SessionSettingsController: UIViewController {
     private var selectedVencMode: String?
     private var resolutionOptions: [String] = []
     private var edidPresets: [NativeEdidPreset] = []
+    private var videoPresetControl: UISegmentedControl?
     private var fpsField: UITextField?
     private var bitrateField: UITextField?
     private var zeroDelaySwitch: UISwitch?
@@ -1004,6 +1038,7 @@ final class SessionSettingsController: UIViewController {
         lastValidationMessage = nil
         resolutionButton = nil
         vencButton = nil
+        videoPresetControl = nil
         fpsField = nil
         bitrateField = nil
         zeroDelaySwitch = nil
@@ -1060,11 +1095,11 @@ final class SessionSettingsController: UIViewController {
             rebuildResolutionMenu()
             videoStack.addArrangedSubview(labeled("传输分辨率", control: button))
         }
+        addVideoPresets(for: state)
         if state.hasFPSControl {
             let field = makeNumberField(text: selectedValue(state.params.desiredFPS),
                                         placeholder: "\(state.limits.fpsMin ?? 0)–\(state.limits.fpsMax ?? 0)",
                                         id: "sessionFps")
-            field.addAction(UIAction { [weak self] _ in self?.updateApplyState() }, for: .editingChanged)
             fpsField = field
             videoStack.addArrangedSubview(labeled("帧率", control: field))
         }
@@ -1072,7 +1107,6 @@ final class SessionSettingsController: UIViewController {
             let field = makeNumberField(text: selectedValue(state.params.h264Bitrate),
                                         placeholder: "\(state.limits.bitrateMin ?? 0)–\(state.limits.bitrateMax ?? 0) Kbps",
                                         id: "sessionBitrate")
-            field.addAction(UIAction { [weak self] _ in self?.updateApplyState() }, for: .editingChanged)
             bitrateField = field
             videoStack.addArrangedSubview(labeled("码率（Kbps）", control: field))
         }
@@ -1103,6 +1137,38 @@ final class SessionSettingsController: UIViewController {
         applyStreamerButton = button
         videoStack.addArrangedSubview(button)
         updateApplyState()
+    }
+
+    private func addVideoPresets(for state: NativeVideoStreamerState) {
+        let presets = NativeVideoPreset.options(for: state)
+        guard let first = presets.first else { return }
+        let control = UISegmentedControl(items: presets.map(\.title))
+        control.accessibilityIdentifier = "sessionVideoPreset"
+        control.accessibilityLabel = "视频流预设"
+        control.selectedSegmentTintColor = ThemePalette.accent
+        control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        control.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        control.addAction(UIAction { [weak self, weak control] _ in
+            guard let self, let control, !self.busy, self.videoPresetControl === control,
+                  presets.indices.contains(control.selectedSegmentIndex) else { return }
+            self.view.endEditing(true)
+            let preset = presets[control.selectedSegmentIndex]
+            if let fps = preset.fps { self.fpsField?.text = String(fps) }
+            if let bitrate = preset.bitrate { self.bitrateField?.text = String(bitrate) }
+            self.videoMessage.text = ""
+            self.updateApplyState()
+        }, for: .valueChanged)
+        videoPresetControl = control
+        let fields = [first.fps == nil ? nil : "帧率", first.bitrate == nil ? nil : "码率"]
+            .compactMap { $0 }.joined(separator: "和")
+        let hint = UILabel()
+        hint.text = "预设仅填写\(fields)，确认「应用更改」后生效。"
+        hint.font = .systemFont(ofSize: 12)
+        hint.textColor = ThemePalette.secondaryText
+        hint.numberOfLines = 0
+        videoStack.addArrangedSubview(control)
+        videoStack.addArrangedSubview(hint)
+        videoStack.setCustomSpacing(4, after: control)
     }
 
     private func selectedValue(_ value: Int?) -> String {
@@ -1149,6 +1215,10 @@ final class SessionSettingsController: UIViewController {
         ]
         toolbar.sizeToFit()
         field.inputAccessoryView = toolbar
+        field.addAction(UIAction { [weak self] _ in
+            self?.videoPresetControl?.selectedSegmentIndex = UISegmentedControl.noSegment
+            self?.updateApplyState()
+        }, for: .editingChanged)
         field.addAction(UIAction { [weak self, weak field] _ in
             guard let self, let field else { return }
             DispatchQueue.main.async { self.scrollRectToVisible(field) }

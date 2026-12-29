@@ -2,7 +2,9 @@ import CoreFoundation
 import UIKit
 
 enum ConnectionStatusRow: String, CaseIterable, Hashable {
-    case hdmi, mouse, keyboard, audio, videoFormat, edid, bitrate, fps, packetLoss, latency, transport
+    case hdmi, mouse, keyboard, audio, videoFormat, edid
+    case session, picture, resolution, input
+    case bitrate, fps, packetLoss, latency, transport
 
     var title: String {
         switch self {
@@ -12,6 +14,10 @@ enum ConnectionStatusRow: String, CaseIterable, Hashable {
         case .audio: return "音频"
         case .videoFormat: return "视频格式"
         case .edid: return "EDID"
+        case .session: return "会话类型"
+        case .picture: return "画面状态"
+        case .resolution: return "画面分辨率"
+        case .input: return "输入通道"
         case .bitrate: return "码率"
         case .fps: return "帧率"
         case .packetLoss: return "丢包率"
@@ -355,28 +361,67 @@ struct ConnectionStatusMetrics: Equatable {
     var audioEnabled: Bool? = nil
     var transport: NativeActiveTransport? = nil
     var edid: String? = nil
+    var sourceSize: CGSize? = nil
     var codec: String? = nil
     var rates = ConnectionRates()
 }
 
 enum ConnectionStatusDisplay {
+    enum WebMode: String {
+        case practice = "离线练习"
+        case local = "本地网页"
+        case relay = "国内云设备网页"
+        case portal = "国内云门户"
+    }
+
     static func values(_ metrics: ConnectionStatusMetrics) -> [ConnectionStatusRow: String] {
         let loss = metrics.transport == .directH264 ?
             ConnectionStatusFormatter.unavailable :
             ConnectionStatusFormatter.packetLoss(metrics.rates.packetLossPercent)
-        return [
+        let edid = ConnectionStatusFormatter.resolution(metrics.edid)
+        var result: [ConnectionStatusRow: String] = [
             .hdmi: ConnectionStatusFormatter.hdmi(metrics.hdmiOnline),
             .mouse: ConnectionStatusFormatter.mouse(metrics.mouseOnline),
             .keyboard: ConnectionStatusFormatter.keyboard(metrics.keyboardOnline),
             .audio: ConnectionStatusFormatter.audio(metrics.audioEnabled),
             .videoFormat: ConnectionStatusFormatter.videoFormat(transport: metrics.transport, codec: metrics.codec),
-            .edid: ConnectionStatusFormatter.text(metrics.edid),
+            .edid: ConnectionStatusFormatter.text(edid),
             .bitrate: ConnectionStatusFormatter.bitrate(metrics.rates.bitrateKbps),
             .fps: ConnectionStatusFormatter.fps(metrics.rates.fps),
             .packetLoss: loss,
             .latency: ConnectionStatusFormatter.latency(metrics.rates.rttMilliseconds),
             .transport: ConnectionStatusFormatter.transportName(metrics.transport)
         ]
+        if let source = ConnectionStatusFormatter.sourceResolution(metrics.sourceSize), source != edid {
+            result[.resolution] = source
+        }
+        return result
+    }
+
+    static func webValues(mode: WebMode, loading: Bool, ready: Bool, sourceSize: CGSize?,
+                          route: WebHIDRouteStatus?) -> [ConnectionStatusRow: String] {
+        var result: [ConnectionStatusRow: String] = [
+            .session: mode.rawValue,
+            .picture: loading ? "加载中" : (ready ? "已识别画面" : "等待画面")
+        ]
+        // A navigation can briefly leave the previous page's size and input route available.
+        guard ready, !loading else { return result }
+        result[.resolution] = ConnectionStatusFormatter.sourceResolution(sourceSize)
+        switch mode {
+        case .practice: result[.input] = "练习页面"
+        case .portal: result[.input] = "网页输入"
+        case .local, .relay:
+            switch route {
+            case .connecting: result[.input] = "同源通道连接中"
+            case .connected: result[.input] = "同源通道已连接"
+            case .timeout: result[.input] = "网页回退（握手超时）"
+            case .closed: result[.input] = "网页回退（连接关闭）"
+            case .error: result[.input] = "网页回退（连接失败）"
+            case .unavailable: result[.input] = "网页回退（通道不可用）"
+            case .none: result[.input] = "等待同源通道"
+            }
+        }
+        return result
     }
 }
 
@@ -471,10 +516,8 @@ final class ConnectionStatusController: UIViewController {
     private let scroll = UIScrollView()
     private let rowsStack = UIStackView()
     private let titleLabel = UILabel()
-    private let detailLabel = UILabel()
-    private let infoButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
-    private var showsDetails = false
+    private var visibleRows: [ConnectionStatusRow] = []
     private var rowViews: [ConnectionStatusRow: ConnectionStatusRowView] = [:]
     private var timer: Timer?
     private var deviceTask: Task<Void, Never>?
@@ -546,18 +589,6 @@ final class ConnectionStatusController: UIViewController {
         titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         titleLabel.accessibilityIdentifier = "connectionStatusTitle"
 
-        let symbol = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        infoButton.setImage(UIImage(systemName: "info.circle", withConfiguration: symbol), for: .normal)
-        infoButton.tintColor = ThemePalette.secondaryText
-        infoButton.backgroundColor = .clear
-        infoButton.accessibilityIdentifier = "connectionStatusInfo"
-        infoButton.accessibilityLabel = "详细信息"
-        infoButton.accessibilityHint = "展开或收起连接详情"
-        infoButton.translatesAutoresizingMaskIntoConstraints = false
-        infoButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        infoButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        infoButton.addAction(UIAction { [weak self] _ in self?.toggleDetails() }, for: .touchUpInside)
-
         closeButton.setImage(UIImage(systemName: "xmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
         closeButton.tintColor = ThemePalette.secondaryText
@@ -570,7 +601,7 @@ final class ConnectionStatusController: UIViewController {
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
 
         let spacer = UIView()
-        let header = UIStackView(arrangedSubviews: [titleLabel, spacer, infoButton, closeButton])
+        let header = UIStackView(arrangedSubviews: [titleLabel, spacer, closeButton])
         header.axis = .horizontal
         header.alignment = .center
         header.spacing = 0
@@ -595,26 +626,6 @@ final class ConnectionStatusController: UIViewController {
             rowsStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
             rowsStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
         ])
-
-        detailLabel.font = .systemFont(ofSize: 11, weight: .regular)
-        detailLabel.textColor = ThemePalette.secondaryText
-        detailLabel.numberOfLines = 0
-        detailLabel.lineBreakMode = .byWordWrapping
-        detailLabel.isHidden = true
-        detailLabel.accessibilityIdentifier = "connectionStatusDetail"
-
-        for row in ConnectionStatusRow.allCases {
-            let rowView = ConnectionStatusRowView(row: row)
-            rowViews[row] = rowView
-            rowsStack.addArrangedSubview(rowView)
-            if row == .audio {
-                rowsStack.addArrangedSubview(makeDivider())
-            }
-            if row == .transport {
-                rowsStack.setCustomSpacing(4, after: rowView)
-                rowsStack.addArrangedSubview(detailLabel)
-            }
-        }
 
         let safe = view.safeAreaLayoutGuide
         let desiredWidth = panel.widthAnchor.constraint(equalToConstant: 236)
@@ -673,29 +684,6 @@ final class ConnectionStatusController: UIViewController {
         return wrap
     }
 
-    private func toggleDetails() {
-        guard let detail = detailLabel.text, !detail.isEmpty else { return }
-        showsDetails.toggle()
-        updateUI()
-        view.setNeedsLayout()
-        view.layoutIfNeeded()
-        if showsDetails {
-            let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
-            scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
-        } else {
-            scroll.setContentOffset(.zero, animated: false)
-        }
-    }
-
-    private func updateInfoButtonState() {
-        let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        let name = showsDetails ? "info.circle.fill" : "info.circle"
-        infoButton.setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
-        infoButton.tintColor = showsDetails ? ThemePalette.accent : ThemePalette.secondaryText
-        infoButton.accessibilityValue = showsDetails ? "已展开" : "已收起"
-        infoButton.isEnabled = !(detailLabel.text ?? "").isEmpty
-    }
-
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         closing = false
@@ -740,8 +728,6 @@ final class ConnectionStatusController: UIViewController {
         backdrop.backgroundColor = .clear
         titleLabel.textColor = ThemePalette.text
         closeButton.tintColor = ThemePalette.secondaryText
-        infoButton.tintColor = showsDetails ? ThemePalette.accent : ThemePalette.secondaryText
-        detailLabel.textColor = ThemePalette.secondaryText
         rowViews.values.forEach { $0.applyAppearance() }
     }
 
@@ -754,7 +740,7 @@ final class ConnectionStatusController: UIViewController {
 
     private func startUpdates() {
         guard timer == nil, !closing else { return }
-        guard isCurrent(), let site, site.isNativeTransport, site.deviceSession != nil else {
+        guard isCurrent(), site != nil else {
             updateUI()
             return
         }
@@ -790,8 +776,14 @@ final class ConnectionStatusController: UIViewController {
 
     private func tick() {
         guard !closing, isViewLoaded else { return }
-        guard isCurrent(), let site, site.isNativeTransport, let session = site.deviceSession else {
+        guard isCurrent(), let site else {
             cancelWork()
+            clearLive()
+            updateUI()
+            return
+        }
+        guard site.isNativeTransport, let session = site.deviceSession else {
+            // WebKit and practice sessions only read state already tracked by Console.
             clearLive()
             updateUI()
             return
@@ -903,58 +895,46 @@ final class ConnectionStatusController: UIViewController {
 
     private func updateUI() {
         guard isViewLoaded else { return }
-        let live: NativeWebRTCSession? = site?.isNativeTransport == true ? site?.deviceSession : nil
-        let transport = live?.activeNativeTransport
+        let values = currentValues()
+        let rows = ConnectionStatusRow.allCases.filter { values[$0] != nil }
+        if rows != visibleRows {
+            visibleRows = rows
+            rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            rowViews.removeAll()
+            for row in rows {
+                let item = ConnectionStatusRowView(row: row)
+                rowViews[row] = item
+                rowsStack.addArrangedSubview(item)
+                if row == .audio { rowsStack.addArrangedSubview(makeDivider()) }
+            }
+        }
+        for (row, value) in values {
+            rowViews[row]?.setValue(value)
+        }
+    }
+
+    private func currentValues() -> [ConnectionStatusRow: String] {
+        guard isCurrent(), let site else { return [.session: "已结束"] }
+        if !site.isNativeTransport {
+            let mode: ConnectionStatusDisplay.WebMode
+            if site.practice { mode = .practice }
+            else if site.local != nil { mode = .local }
+            else if site.relay != nil { mode = .relay }
+            else { mode = .portal }
+            return ConnectionStatusDisplay.webValues(mode: mode, loading: site.loading, ready: site.ready,
+                                                     sourceSize: site.sourceSize, route: site.webHIDRouteStatus)
+        }
+        let live = site.deviceSession
         let metrics = ConnectionStatusMetrics(
             hdmiOnline: deviceInfo?.hdmiOnline,
             mouseOnline: deviceInfo?.hid?.mouseOnline,
             keyboardOnline: deviceInfo?.hid?.keyboardOnline,
             audioEnabled: live.map { $0.media.sound },
-            transport: transport,
+            transport: live?.activeNativeTransport,
             edid: deviceInfo?.edid,
+            sourceSize: site.sourceSize,
             codec: webRTCSample?.codec,
             rates: rates)
-        let values = ConnectionStatusDisplay.values(metrics)
-        for (row, view) in rowViews {
-            view.setValue(values[row] ?? ConnectionStatusFormatter.unavailable)
-        }
-        let detail = secondaryText()
-        let detailChanged = detailLabel.text != detail
-        let hiddenChanged = detailLabel.isHidden != (!showsDetails || detail.isEmpty)
-        detailLabel.text = detail
-        detailLabel.isHidden = !showsDetails || detail.isEmpty
-        updateInfoButtonState()
-        if hiddenChanged || (showsDetails && detailChanged) {
-            view.setNeedsLayout()
-        }
-    }
-
-    private func secondaryText() -> String {
-        guard let site else { return "" }
-        let mode: String
-        if site.practice { mode = "离线练习" }
-        else if site.local != nil { mode = "本地连接" }
-        else if site.relay != nil { mode = "国内云设备" }
-        else { mode = "国内云网页版" }
-        let state = site.loading ? "连接中" : (site.ready ? "已识别画面" : "等待画面")
-        let input: String
-        if site.isNativeTransport {
-            input = "原生输入通道"
-        } else if site.practice {
-            input = "离线练习页面输入"
-        } else if let hid = site.webHIDRouteStatus {
-            input = "网页同源输入：\(hid.label)"
-        } else if site.local != nil || site.relay != nil {
-            input = "网页输入：等待画面或同源输入通道"
-        } else {
-            input = "网页回退输入"
-        }
-        let source: String
-        if let formatted = ConnectionStatusFormatter.sourceResolution(site.sourceSize) {
-            source = "画面分辨率 \(formatted)"
-        } else {
-            source = "未检测到可控制的画面"
-        }
-        return "\(mode) · \(site.transportLabel)\n\(state) · 输入：\(input)\n\(source)"
+        return ConnectionStatusDisplay.values(metrics)
     }
 }

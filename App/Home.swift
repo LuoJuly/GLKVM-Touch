@@ -13,8 +13,12 @@ final class Home: UIView {
     }
     private let tabs = UIStackView()
     private let stack = UIStackView()
+    private let localDefaults: UserDefaults
+    private let history = UIStackView()
+    private var showsAllDevices = false
     private let host = UITextField()
     private let alias = UITextField()
+    private let localHint = textLabel("", 13, .regular, ThemePalette.secondaryText)
     private let themePicker = UISegmentedControl(items: ["跟随系统", "白天", "黑夜"])
     let cloudHome = CloudHome()
     private let blue = ThemePalette.accent
@@ -31,7 +35,8 @@ final class Home: UIView {
     var local: (URL) -> Void = { _ in }
     var onLogoutWeb: () -> Void = {}
 
-    init() {
+    init(localDefaults: UserDefaults = .standard) {
+        self.localDefaults = localDefaults
         super.init(frame:.zero)
         backgroundColor = paper
         tabs.distribution = .fillEqually
@@ -169,74 +174,14 @@ final class Home: UIView {
         }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let title = textLabel(["云访问","本地连接","设置"][tab],22,.bold,ThemePalette.text)
-        stack.addArrangedSubview(title); stack.setCustomSpacing(24,after:title)
+        if tab != 1 {
+            stack.addArrangedSubview(title); stack.setCustomSpacing(24,after:title)
+        }
         if tab == 0 {
             stack.addArrangedSubview(cloudHome)
             hint("GLKVM Touch   ·   非官方客户端")
         } else if tab == 1 {
-            let icon = UIImageView(image:UIImage(systemName:"server.rack",withConfiguration:UIImage.SymbolConfiguration(pointSize:56)))
-            icon.contentMode = .center; icon.tintColor = blue
-            icon.heightAnchor.constraint(equalToConstant:112).isActive = true
-            stack.addArrangedSubview(icon)
-            card("查找局域网设备", "Bonjour · 选择后核对地址", "wifi") { [weak self] in
-                guard let self, let root = self.window?.rootViewController else { return }
-                let browser = LocalBrowser(style: .insetGrouped)
-                browser.selected = { [weak self] url, name in
-                    self?.alias.text = name
-                    self?.host.text = url.absoluteString
-                }
-                root.present(UINavigationController(rootViewController: browser), animated: true)
-            }
-            for (field, placeholder) in [(alias,"为设备命名，例如：办公室 KVM"),(host,"输入局域网 IP 或 .local 主机名")] {
-                field.borderStyle = .none
-                field.backgroundColor = ThemePalette.field
-                field.textColor = ThemePalette.text; field.placeholder = placeholder
-                field.leftView = UIView(frame:CGRect(x:0,y:0,width:12,height:1))
-                field.leftViewMode = .always
-                field.autocorrectionType = .no; field.autocapitalizationType = .none
-                field.layer.cornerRadius = 10
-                if !field.constraints.contains(where: { $0.firstAttribute == .height }) {
-                    field.heightAnchor.constraint(equalToConstant:48).isActive = true
-                }
-                stack.addArrangedSubview(field)
-            }
-            host.keyboardType = .URL
-            host.text = UserDefaults.standard.string(forKey:"localHost")
-            alias.text = UserDefaults.standard.string(forKey:"localAlias")
-            let notice = textLabel("同一网络内，通过 HTTPS 连接有可信证书的 KVM。地址仅保存在本机。",14,.regular,.secondaryLabel)
-            stack.addArrangedSubview(notice)
-            card("连接设备","HTTPS","arrow.right.circle.fill") { [weak self, weak notice] in
-                guard let self else { return }
-                self.endEditing(true)
-                guard let url = Cloud.localURL(self.host.text ?? "") else {
-                    Diagnostics.shared.record(.localConnectionValid(false))
-                    notice?.text = "请填写内网 IPv4 或以 .local 结尾的主机名，可带端口。"
-                    notice?.textColor = .systemRed
-                    return
-                }
-                Diagnostics.shared.record(.localConnectionValid(true))
-                LocalSession.save(url, name: self.alias.text ?? "")
-                self.local(url)
-            }
-            for entry in LocalSession.list() {
-                guard let url = Cloud.localURL(entry.address) else { continue }
-                card(entry.name.isEmpty ? entry.address : entry.name, entry.address, "server.rack") { [weak self] in
-                    guard let self, let root = self.window?.rootViewController else { return }
-                    let alert = UIAlertController(title: "本地会话", message: entry.address, preferredStyle: .alert)
-                    alert.addTextField { $0.placeholder = "设备名称"; $0.text = entry.name }
-                    alert.addAction(UIAlertAction(title: "连接", style: .default) { [weak self] _ in self?.local(url) })
-                    alert.addAction(UIAlertAction(title: "保存名称", style: .default) { [weak self, weak alert] _ in
-                        LocalSession.save(url, name: alert?.textFields?.first?.text ?? "")
-                        self?.render(1)
-                    })
-                    alert.addAction(UIAlertAction(title: "移除本地记录", style: .destructive) { [weak self] _ in
-                        LocalSession.save(url, name: nil)
-                        self?.render(1)
-                    })
-                    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-                    root.present(alert, animated: true)
-                }
-            }
+            renderLocal(title)
         } else {
             stack.addArrangedSubview(textLabel("外观", 18, .semibold, ThemePalette.accent))
             ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
@@ -254,4 +199,216 @@ final class Home: UIView {
         scroll.setContentOffset(.zero,animated:false)
     }
     private func hint(_ s:String) { stack.addArrangedSubview(textLabel(s,13,.regular,.secondaryLabel)) }
+}
+
+private extension Home {
+    func renderLocal(_ title: UILabel) {
+        let discover = UIButton(type: .system)
+        discover.setTitle("查找设备", for: .normal)
+        discover.tintColor = blue
+        discover.accessibilityIdentifier = "localDiscover"
+        discover.addAction(UIAction { [weak self] _ in self?.discoverLocal() }, for: .touchUpInside)
+        let add = UIButton(type: .system)
+        add.setImage(UIImage(systemName: "plus.circle.fill"), for: .normal)
+        add.tintColor = blue
+        add.accessibilityIdentifier = "localAdd"
+        add.accessibilityLabel = "手动添加设备"
+        add.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        add.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        add.addAction(UIAction { [weak self] _ in self?.showForm(focus: true) }, for: .touchUpInside)
+        let header = UIStackView(arrangedSubviews: [title, UIView(), discover, add])
+        stack.addArrangedSubview(header)
+
+        history.axis = .vertical
+        history.spacing = 8
+        showsAllDevices = false
+        stack.addArrangedSubview(history)
+        refreshHistory()
+        stack.addArrangedSubview(textLabel("手动添加", 16, .semibold, dark))
+        for (field, placeholder) in [(host, "局域网 IP 或 .local 主机名"), (alias, "设备名称（选填）")] {
+            field.accessibilityIdentifier = field === host ? "localHost" : "localAlias"
+            field.accessibilityLabel = placeholder
+            field.backgroundColor = ThemePalette.field
+            field.textColor = dark
+            field.placeholder = placeholder
+            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 12, height: 1))
+            field.leftViewMode = .always
+            field.clearButtonMode = .whileEditing
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+            field.layer.cornerRadius = 10
+            if !field.constraints.contains(where: { $0.firstAttribute == .height }) {
+                field.heightAnchor.constraint(equalToConstant: 48).isActive = true
+            }
+            stack.addArrangedSubview(field)
+        }
+        host.keyboardType = .URL
+        resetLocalHint()
+        stack.addArrangedSubview(localHint)
+        var style = UIButton.Configuration.filled()
+        style.title = "保存并连接"
+        style.baseBackgroundColor = blue
+        style.baseForegroundColor = .white
+        style.cornerStyle = .large
+        let connect = UIButton(configuration: style)
+        connect.accessibilityIdentifier = "localConnect"
+        connect.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        connect.addAction(UIAction { [weak self] _ in self?.connectForm() }, for: .touchUpInside)
+        stack.addArrangedSubview(connect)
+    }
+
+    func refreshHistory() {
+        let entries = LocalSession.list(in: localDefaults)
+        history.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        history.isHidden = entries.isEmpty
+        guard !entries.isEmpty else { return }
+        history.addArrangedSubview(textLabel("已保存设备", 16, .semibold, dark))
+        for entry in entries.prefix(showsAllDevices ? entries.count : 3) {
+            guard let url = Cloud.localURL(entry.address) else { continue }
+            history.addArrangedSubview(deviceRow(entry, url: url))
+        }
+        if entries.count > 3 {
+            let more = UIButton(type: .system)
+            more.setTitle(showsAllDevices ? "收起列表" : "查看全部 \(entries.count) 台设备", for: .normal)
+            more.accessibilityIdentifier = "localHistoryToggle"
+            more.tintColor = blue
+            more.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            more.addAction(UIAction { [weak self] _ in
+                self?.showsAllDevices.toggle()
+                self?.refreshHistory()
+            }, for: .touchUpInside)
+            history.addArrangedSubview(more)
+        }
+    }
+
+    func deviceRow(_ entry: LocalSession, url: URL) -> UIView {
+        let address = LocalSession.endpoint(url)
+        let name = entry.name.isEmpty ? address : entry.name
+        var style = UIButton.Configuration.plain()
+        style.image = UIImage(systemName: "desktopcomputer")
+        style.imagePadding = 12
+        style.baseForegroundColor = blue
+        style.title = name
+        style.subtitle = entry.name.isEmpty ? nil : address
+        style.titleAlignment = .leading
+        style.titlePadding = 3
+        style.titleLineBreakMode = .byTruncatingMiddle
+        style.subtitleLineBreakMode = .byTruncatingMiddle
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+            var result = input
+            result.foregroundColor = ThemePalette.text
+            result.font = .systemFont(ofSize: 16, weight: .semibold)
+            return result
+        }
+        style.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
+            var result = input
+            result.foregroundColor = ThemePalette.secondaryText
+            result.font = .systemFont(ofSize: 13)
+            return result
+        }
+        let connect = UIButton(configuration: style)
+        connect.accessibilityIdentifier = "localSavedConnect"
+        connect.accessibilityHint = "连接此设备"
+        connect.contentHorizontalAlignment = .leading
+        connect.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        connect.addAction(UIAction { [weak self] _ in self?.connectLocal(url, name: entry.name) }, for: .touchUpInside)
+        let menu = UIButton(type: .system)
+        menu.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
+        menu.tintColor = blue
+        menu.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        menu.accessibilityIdentifier = "localSavedMenu"
+        menu.accessibilityLabel = "管理\(name)"
+        menu.showsMenuAsPrimaryAction = true
+        menu.menu = UIMenu(title: address, children: [
+            UIAction(title: "重命名", image: UIImage(systemName: "pencil")) { [weak self] _ in
+                self?.editLocal(entry, url: url, remove: false)
+            },
+            UIAction(title: "移除本地记录", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                self?.editLocal(entry, url: url, remove: true)
+            }
+        ])
+        let row = UIStackView(arrangedSubviews: [connect, menu])
+        row.backgroundColor = ThemePalette.card
+        row.layer.cornerRadius = 14
+        row.layer.cornerCurve = .continuous
+        row.heightAnchor.constraint(greaterThanOrEqualToConstant: 64).isActive = true
+        return row
+    }
+
+    func editLocal(_ entry: LocalSession, url: URL, remove: Bool) {
+        guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+        endEditing(true)
+        let title = remove ? "移除本地记录？" : "重命名设备"
+        let message = entry.address + (remove ? "\n仅移除此设备的本地记录，保留钥匙串中的密码。" : "")
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        if !remove {
+            alert.addTextField { $0.placeholder = "设备名称（选填）"; $0.text = entry.name }
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: remove ? "移除" : "保存", style: remove ? .destructive : .default) {
+            [weak self, weak alert] _ in
+            guard let self else { return }
+            let name = remove ? nil : (alert?.textFields?.first?.text ?? "")
+            LocalSession.save(url, name: name, in: self.localDefaults, renameOnly: !remove)
+            self.refreshHistory()
+        })
+        root.present(alert, animated: true)
+    }
+
+    func resetLocalHint() {
+        localHint.text = "请与设备连接同一网络，并使用受信任的 HTTPS 证书。地址仅保存在本机。"
+        localHint.textColor = ThemePalette.secondaryText
+    }
+
+    func showForm(focus: Bool) {
+        if showsAllDevices { showsAllDevices = false; refreshHistory() }
+        layoutIfNeeded()
+        if focus { host.becomeFirstResponder() }
+        scroll.scrollRectToVisible(host.convert(host.bounds, to: scroll).insetBy(dx: 0, dy: -40), animated: true)
+    }
+
+    func savedName(for url: URL) -> String? {
+        LocalSession.list(in: localDefaults).first {
+            Cloud.localURL($0.address).map(LocalSession.endpoint) == LocalSession.endpoint(url)
+        }?.name
+    }
+
+    func discoverLocal() {
+        guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+        endEditing(true)
+        let browser = LocalBrowser(style: .insetGrouped)
+        browser.selected = { [weak self] url, name in
+            guard let self else { return }
+            self.alias.text = self.savedName(for: url) ?? name
+            self.host.text = LocalSession.endpoint(url)
+            self.resetLocalHint()
+            self.showForm(focus: false)
+        }
+        root.present(UINavigationController(rootViewController: browser), animated: true)
+    }
+
+    func connectForm() {
+        endEditing(true)
+        guard let url = Cloud.localURL(host.text ?? "") else {
+            Diagnostics.shared.record(.localConnectionValid(false))
+            localHint.text = "请填写内网 IPv4 或以 .local 结尾的主机名，可带端口。"
+            localHint.textColor = ThemePalette.danger
+            return
+        }
+        let name = (alias.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        host.text = nil
+        alias.text = nil
+        resetLocalHint()
+        connectLocal(url, name: name.isEmpty ? (savedName(for: url) ?? "") : name)
+    }
+
+    func connectLocal(_ url: URL, name: String) {
+        endEditing(true)
+        Diagnostics.shared.record(.localConnectionValid(true))
+        LocalSession.save(url, name: name, in: localDefaults)
+        showsAllDevices = false
+        refreshHistory()
+        scroll.setContentOffset(.zero, animated: false)
+        local(url)
+    }
 }

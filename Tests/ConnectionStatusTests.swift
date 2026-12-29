@@ -24,7 +24,8 @@ final class ConnectionStatusTests: XCTestCase {
     }
 
     func testRowOrderTitlesAndIcons() {
-        let titles = ConnectionStatusRow.allCases.map(\.title)
+        let native = ConnectionStatusDisplay.values(ConnectionStatusMetrics())
+        let titles = ConnectionStatusRow.allCases.filter { native[$0] != nil }.map(\.title)
         XCTAssertEqual(titles, ["HDMI", "鼠标", "键盘", "音频", "视频格式", "EDID",
                                 "码率", "帧率", "丢包率", "网络延迟", "传输方式"])
         for row in ConnectionStatusRow.allCases.prefix(4) {
@@ -405,8 +406,49 @@ final class ConnectionStatusTests: XCTestCase {
         XCTAssertEqual(webValues[.transport], "WebRTC")
 
         let unavailable = ConnectionStatusDisplay.values(ConnectionStatusMetrics())
-        for row in ConnectionStatusRow.allCases {
-            XCTAssertEqual(unavailable[row], "—", "\(row) should be unavailable")
+        XCTAssertEqual(unavailable.count, 11)
+        XCTAssertTrue(unavailable.values.allSatisfy { $0 == "—" })
+    }
+
+    func testShowOnlyKnownSourceResolutionsDistinctFromEDID() {
+        var metrics = ConnectionStatusMetrics(transport: .directH264, edid: "2560x1440",
+                                              sourceSize: CGSize(width: 2560, height: 1440))
+        let matching = ConnectionStatusDisplay.values(metrics)
+        XCTAssertEqual(matching.count, 11)
+        XCTAssertEqual(matching[.edid], "2560 × 1440")
+        XCTAssertNil(matching[.resolution])
+
+        metrics.sourceSize = CGSize(width: 1920, height: 1080)
+        let different = ConnectionStatusDisplay.values(metrics)
+        XCTAssertEqual(different.count, 12)
+        XCTAssertEqual(different[.resolution], "1920 × 1080")
+        XCTAssertEqual(different[.edid], "2560 × 1440")
+        metrics.edid = nil
+        XCTAssertEqual(ConnectionStatusDisplay.values(metrics)[.resolution], "1920 × 1080")
+        metrics.sourceSize = .zero
+        XCTAssertNil(ConnectionStatusDisplay.values(metrics)[.resolution])
+    }
+
+    func testWebStatusShowsOnlyCurrentPageAndInputData() {
+        let size = CGSize(width: 1920, height: 1080)
+        let loading = ConnectionStatusDisplay.webValues(mode: .relay, loading: true, ready: true,
+                                                        sourceSize: size, route: .connected)
+        XCTAssertEqual(loading, [.session: "国内云设备网页", .picture: "加载中"])
+        let waiting = ConnectionStatusDisplay.webValues(mode: .local, loading: false, ready: false,
+                                                        sourceSize: nil, route: nil)
+        XCTAssertEqual(waiting, [.session: "本地网页", .picture: "等待画面"])
+        let active = ConnectionStatusDisplay.webValues(mode: .local, loading: false, ready: true,
+                                                       sourceSize: size, route: .connected)
+        XCTAssertEqual(active, [.session: "本地网页", .picture: "已识别画面",
+                                .resolution: "1920 × 1080", .input: "同源通道已连接"])
+        for route in [WebHIDRouteStatus.error, .closed, .timeout, .unavailable] {
+            let fallback = ConnectionStatusDisplay.webValues(mode: .relay, loading: false, ready: true,
+                                                             sourceSize: nil, route: route)
+            XCTAssertTrue(fallback[.input]?.contains("网页回退") == true)
+            XCTAssertNil(fallback[.resolution])
         }
+        let practice = ConnectionStatusDisplay.webValues(mode: .practice, loading: false, ready: true,
+                                                         sourceSize: nil, route: nil)
+        XCTAssertEqual(practice, [.session: "离线练习", .picture: "已识别画面", .input: "练习页面"])
     }
 }

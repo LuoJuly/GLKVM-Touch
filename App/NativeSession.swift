@@ -755,7 +755,7 @@ final class NativeWebRTCVideoRenderer: NSObject, RTCVideoRenderer {
         DispatchQueue.main.async { [weak self] in self?.videoView.displayLayer.flush() }
     }
 
-    func snapshot(centerNormalized: CGPoint, completion: @escaping (UIImage?) -> Void) {
+    func snapshot(_ request: NativePixelSnapshot, completion: @escaping (UIImage?) -> Void) {
         lock.lock()
         let frame = closed ? nil : latestSnapshotFrame
         let token = generation
@@ -764,11 +764,16 @@ final class NativeWebRTCVideoRenderer: NSObject, RTCVideoRenderer {
             DispatchQueue.main.async { completion(nil) }
             return
         }
-        let buffer = frame.buffer
-        let nx = min(1, max(0, centerNormalized.x.isFinite ? centerNormalized.x : 0.5))
-        let ny = min(1, max(0, centerNormalized.y.isFinite ? centerNormalized.y : 0.5))
         snapshotQueue.async { [weak self] in
-            let image = Self.crop(buffer: buffer, nx: nx, ny: ny)
+            let image: UIImage?
+            switch request {
+            case .loupe(let center):
+                let nx = min(1, max(0, center.x.isFinite ? center.x : 0.5))
+                let ny = min(1, max(0, center.y.isFinite ? center.y : 0.5))
+                image = Self.crop(buffer: frame.buffer, nx: nx, ny: ny)
+            case .desktop:
+                image = NativeWebRTCFrameConverter.pixelBuffer(from: frame).flatMap { request.render($0) }
+            }
             DispatchQueue.main.async {
                 guard let self else { completion(nil); return }
                 self.lock.lock()
@@ -975,9 +980,9 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
         track.add(renderer)
     }
 
-    func snapshot(centerNormalized: CGPoint, completion: @escaping (UIImage?) -> Void) {
+    func snapshot(_ request: NativePixelSnapshot, completion: @escaping (UIImage?) -> Void) {
         guard !closed else { completion(nil); return }
-        renderer.snapshot(centerNormalized: centerNormalized, completion: completion)
+        renderer.snapshot(request, completion: completion)
     }
 
     func statistics(completion: @escaping (RTCStatisticsReport?) -> Void) {
@@ -1504,10 +1509,21 @@ final class NativeWebRTCSession {
             }
             completion(UIImage(cgImage: cgImage, scale: image.scale, orientation: orientation))
         }
+        snapshot(.loupe(center), completion: show)
+    }
+
+    func snapshot(_ request: NativePixelSnapshot, completion: @escaping (UIImage?) -> Void) {
+        guard ready, !closed, !paused else { completion(nil); return }
+        let generation = mediaGeneration
+        let deliver: (UIImage?) -> Void = { [weak self] image in
+            guard let self, self.ready, !self.closed, !self.paused,
+                  self.mediaGeneration == generation else { completion(nil); return }
+            completion(image)
+        }
         if activeTransport == .directH264, let direct {
-            direct.snapshot(centerNormalized: center, completion: show)
+            direct.snapshot(request, completion: deliver)
         } else if activeTransport == .webRTC, let peer {
-            peer.snapshot(centerNormalized: center, completion: show)
+            peer.snapshot(request, completion: deliver)
         } else {
             completion(nil)
         }

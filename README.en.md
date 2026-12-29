@@ -13,7 +13,7 @@ Control a GLKVM desktop from your iPhone or iPad with gestures, a virtual mouse 
 ## Quick start
 
 1. On the same network, use Local to discover a device or enter its IP address or `.local` hostname. Use HTTPS with a trusted certificate. For remote access, sign in to the China cloud service and choose a device.
-2. Enter the device password for `admin`. Remember Password stores it in the local Keychain.
+2. Enter the device password for `admin`. Remember Password stores it in the local Keychain. Local shows the three most recent devices first. Tap a saved device to reconnect or use its menu to rename or remove the entry. Removing an entry keeps the Keychain password.
 3. Choose a video transport. Automatic tries Direct H.264 first and falls back to WebRTC once. Select WebKit to use the web console.
 
 Try gestures without hardware under Settings → Offline Practice. Home Settings also offers System, Light and Dark appearance and sanitized logs.
@@ -27,9 +27,11 @@ Try gestures without hardware under Settings → Offline Practice. Home Settings
 | Switch touch modes | Direct Touch is the default: tap targets directly with no synthetic client arrow. Use More to switch to Trackpad; the pointer arrow appears only in Trackpad or while the virtual mouse is open. Turn external keyboard and mouse on or off under More → Touch Settings; touch input keeps working alongside the physical keyboard and mouse. |
 | Use the virtual mouse | It starts docked; tap the mouse at the top right for the compact translucent controller, which shows the trackpad and pointer arrow and restores the previous Direct Touch or Trackpad mode when you tap × to dock it. Tap the arrow to expand L/R and the wheel. The lock and mouse buttons can be dragged independently; on release they snap back to the right edge without overlapping, for the current session. |
 | Lock the display | The padlock shows the current state. Locking freezes local zoom and pan, hides Restore, and enables direct touch and Windows gestures. Pinching sends Ctrl + wheel to the remote app. |
-| Enter text and shortcuts | Swipe left on PC for function keys and right to return. Select Shortcuts or System for the built-in iOS keyboard. Keys provide highlights and haptics. |
+| Enter text and shortcuts | Swipe left on PC for function keys and right to return. Scroll Shortcuts for Task Manager, Run, File Explorer and Find. Select System for the iOS keyboard. |
+| Capture the desktop | On a native session, open More → Screenshot. Zoom, retake or share the full source frame, including areas outside your zoomed view. On devices with Live Text, select text or copy the entire transcript. |
+| Adjust streaming | In Session Settings choose a supported streaming preset or target frame rate. Review the settings before applying. Presets preserve resolution and EDID. |
 
-The translucent toolbar stays at the bottom right until you collapse it with ×. Tap the Wi-Fi icon to open Connection Status. It shows HDMI, mouse, keyboard and audio status, video format, EDID, bitrate, frame rate, packet loss, latency and transport. A dash (—) indicates an unavailable reading.
+The translucent toolbar stays at the bottom right until you collapse it with ×. Tap Wi-Fi for Connection Status. Native sessions show HDMI, mouse, keyboard, audio, video format, EDID, bitrate, frame rate, packet loss, latency and transport. Frame dimensions appear separately if EDID is missing or differs. A dash (—) indicates an unavailable reading. Web and practice sessions show only relevant rows.
 
 On native connections, Session Settings controls rotation, scaling, streaming, EDID and HDMI OUT privacy. Restore switches Original Pixel to Adaptive if the desktop would otherwise remain cropped.
 

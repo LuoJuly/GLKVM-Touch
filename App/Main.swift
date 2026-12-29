@@ -1,4 +1,5 @@
 import UIKit
+import VisionKit
 import WebKit
 
 @main
@@ -112,6 +113,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     let pointerTools = PointerTools()
     private var restoreDirectAfterMouse = false
     private var capturing = false
+    private weak var snapshotPreview: DesktopSnapshotController?
     private var nativeModeSent: Bool?
     let home = Home()
     let message = DesktopNotice()
@@ -1042,7 +1044,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         console?.localGesturesFrozen = lockedDisplay
         hardware.isHidden = !capturing
         let typing = embeddedKeys?.usesSystemInput == true || (presentedViewController as? Keys)?.usesSystemInput == true
-        if capturing && !typing {
+        if capturing && !typing && snapshotPreview == nil {
             if !hardware.isFirstResponder { hardware.becomeFirstResponder() }
         } else {
             hardware.releaseAll(); hardware.resignFirstResponder()
@@ -1097,9 +1099,10 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         view.setNeedsLayout()
     }
     private func back() {
+        guard let console, console.canNavigateBack else { return }
         endLockedDisplay(restoreMode: true)
         suspend()
-        if console?.back() != true { stop() }
+        console.back()
     }
     func stop() {
         suspend()
@@ -1125,9 +1128,10 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         refresh()
     }
     private func reload() {
+        guard let console, console.canReloadWebPage else { return }
         endLockedDisplay(restoreMode: true)
         suspend()
-        console?.page?.reload()
+        console.page?.reload()
     }
     private func openVirtualMouse() {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading, trimView == nil else { return }
@@ -1216,15 +1220,33 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 self?.showStatus()
             })
         }
-        items.append(LiveMenuAction(id: "reset", icon: "scope", title: "指针和缩放复位", destructive: false) { [weak self] in
-            self?.centerPointer()
-        })
+        if site.isDesktopActive, !lockedDisplay {
+            items.append(LiveMenuAction(id: "reset", icon: "scope", title: "指针和缩放复位", destructive: false) { [weak self] in
+                self?.centerPointer()
+            })
+        }
+        if site.canNavigateBack {
+            items.append(LiveMenuAction(id: "back", icon: "chevron.backward", title: "返回上一页", destructive: false) { [weak self] in
+                self?.back()
+            })
+        }
+        if site.canReloadWebPage {
+            items.append(LiveMenuAction(id: "reload", icon: "arrow.clockwise", title: "刷新页面", destructive: false) { [weak self] in
+                self?.reload()
+            })
+        }
         if site.canFillAdminPassword, !site.isNativeTransport {
             items.append(LiveMenuAction(id: "admin", icon: "key", title: "设备管理员密码", destructive: false) { [weak self] in
                 self?.showAdminPassword()
             })
         }
         if site.isNativeTransport && site.isDesktopActive {
+            if site.deviceSession != nil, site.ready, !site.loading {
+                let title = ImageAnalyzer.isSupported ? "截图与取字" : "桌面截图"
+                items.append(LiveMenuAction(id: "snapshot", icon: "viewfinder", title: title, destructive: false) { [weak self] in
+                    self?.showSnapshot()
+                })
+            }
             items.append(LiveMenuAction(id: "accessories", icon: "cable.connector", title: "设备与媒体", destructive: false) { [weak self] in
                 guard let self, self.presentedViewController == nil,
                       let session = self.console?.deviceSession else { return }
@@ -1472,22 +1494,31 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             sheet.hardwareTitle = capturing ? "退出外接键鼠模式" : "开启外接键鼠模式"
             sheet.hardwareAction = { [weak self] in self?.toggleHardware() }
         }
-        if console?.ready == true, !capturing {
+        if console?.ready == true, console?.isDesktopActive == true, !capturing, !lockedDisplay {
             sheet.trimTitle = "框选画面范围"
             sheet.trimAction = { [weak self] in self?.beginTrim() }
-        }
-        if console != nil {
-            sheet.tools = [
-                ("指针和缩放复位", { [weak self] in self?.centerPointer() }),
-                ("返回上一页", { [weak self] in self?.back() }),
-                ("刷新页面", { [weak self] in self?.reload() }),
-                ("退出控制台", { [weak self] in self?.stop() })
-            ]
         }
         sheet.changed = { [weak self] in self?.refresh() }
         sheet.sheetPresentationController?.prefersGrabberVisible = true
         present(sheet, animated: true)
     }
+    private func showSnapshot() {
+        guard let site = console, let session = site.deviceSession, let layout = site.desktopPresentation,
+              site.ready, !site.loading, presentedViewController == nil else { return }
+        closeKeyboardForModal()
+        suspend()
+        hardware.resignFirstResponder()
+        let preview = DesktopSnapshotController(session: session, rotation: layout.options.rotation)
+        snapshotPreview = preview
+        preview.onClose = { [weak self] in
+            self?.snapshotPreview = nil
+            self?.refresh()
+        }
+        let navigation = UINavigationController(rootViewController: preview)
+        navigation.modalPresentationStyle = .fullScreen
+        present(navigation, animated: true)
+    }
+
     private func showStatus() {
         guard let site = console, presentedViewController == nil else { return }
         closeKeyboardForModal()

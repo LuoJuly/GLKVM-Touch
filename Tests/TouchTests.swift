@@ -1516,7 +1516,7 @@ final class TouchTests: XCTestCase {
         for id in ["tools", "trackpad", "lockedGuide", "reset", "exit"] {
             XCTAssertNotNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view), "missing \(id)")
         }
-        for id in ["keyboard", "lock", "logs", "status", "session", "full"] {
+        for id in ["keyboard", "lock", "logs", "status", "session", "full", "snapshot", "back", "reload"] {
             XCTAssertNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view),
                          "unexpected More menu row: \(id)")
         }

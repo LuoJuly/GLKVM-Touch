@@ -2,11 +2,37 @@ import Foundation
 import UIKit
 import AVFoundation
 import CoreImage
+import ImageIO
 import CoreMedia
 import VideoToolbox
 
 enum NativePixelSnapshot {
+    case loupe(CGPoint)
+    case desktop(DesktopViewOptions.Rotation)
+
     static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    func render(_ buffer: CVPixelBuffer) -> UIImage? {
+        switch self {
+        case .loupe(let center):
+            return Self.crop(buffer, nx: center.x, ny: center.y)
+        case .desktop(let rotation):
+            let width = CVPixelBufferGetWidth(buffer)
+            let height = CVPixelBufferGetHeight(buffer)
+            guard width > 0, height > 0, width <= 8192, height <= 8192,
+                  width * height <= 4096 * 4096 else { return nil }
+            let orientation: CGImagePropertyOrientation
+            switch rotation {
+            case .upright: orientation = .up
+            case .right: orientation = .right
+            case .inverted: orientation = .down
+            case .left: orientation = .left
+            }
+            let image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+            guard let cg = Self.ciContext.createCGImage(image, from: image.extent) else { return nil }
+            return UIImage(cgImage: cg)
+        }
+    }
 
     static func crop(_ buffer: CVPixelBuffer, nx: CGFloat, ny: CGFloat, maxSide: CGFloat = 160) -> UIImage? {
         let width = CVPixelBufferGetWidth(buffer)
@@ -518,7 +544,7 @@ final class NativeDirectDecoder {
         }
     }
 
-    func snapshot(centerNormalized: CGPoint, completion: @escaping (UIImage?) -> Void) {
+    func snapshot(_ request: NativePixelSnapshot, completion: @escaping (UIImage?) -> Void) {
         lock.lock()
         let buffer = latestPixelBuffer
         let closedNow = closed
@@ -527,16 +553,8 @@ final class NativeDirectDecoder {
             DispatchQueue.main.async { completion(nil) }
             return
         }
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
-        guard width > 0, height > 0 else {
-            DispatchQueue.main.async { completion(nil) }
-            return
-        }
-        let nx = min(1, max(0, centerNormalized.x.isFinite ? centerNormalized.x : 0.5))
-        let ny = min(1, max(0, centerNormalized.y.isFinite ? centerNormalized.y : 0.5))
         snapshotQueue.async {
-            let image = NativePixelSnapshot.crop(buffer, nx: nx, ny: ny)
+            let image = request.render(buffer)
             DispatchQueue.main.async {
                 guard !self.isClosed() else { completion(nil); return }
                 completion(image)
@@ -724,9 +742,9 @@ final class NativeDirectStream {
         socket.start()
     }
 
-    func snapshot(centerNormalized: CGPoint, completion: @escaping (UIImage?) -> Void) {
+    func snapshot(_ request: NativePixelSnapshot, completion: @escaping (UIImage?) -> Void) {
         guard !closed else { completion(nil); return }
-        decoder.snapshot(centerNormalized: centerNormalized, completion: completion)
+        decoder.snapshot(request, completion: completion)
     }
 
     private func handleText(_ text: String) {

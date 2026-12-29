@@ -1089,15 +1089,14 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         stateChanged()
         return web
     }
-    func back() -> Bool {
-        if isNativeTransport {
-            switchToWebKit(fullPage: false)
-            return true
-        }
+    var canReloadWebPage: Bool { !closed && !isNativeTransport && !practice && page != nil }
+    var canNavigateBack: Bool { canReloadWebPage && (page?.canGoBack == true || pages.count > 1) }
+
+    func back() {
+        guard canNavigateBack else { return }
         send(Command(op: "hide"))
-        if let web = page, web.canGoBack { web.goBack(); return true }
-        if pages.count > 1 { pop(); return true }
-        return false
+        if let web = page, web.canGoBack { web.goBack() }
+        else if pages.count > 1 { pop() }
     }
     private func pop() {
         send(Command(op: "hide"))

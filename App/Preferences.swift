@@ -2,7 +2,6 @@ import UIKit
 
 final class Preferences: UIViewController {
     var changed: () -> Void = {}
-    var tools: [(String, () -> Void)] = []
     var hardwareTitle: String?
     var hardwareAction: (() -> Void)?
     var trimTitle: String?
@@ -77,25 +76,6 @@ final class Preferences: UIViewController {
             })
             stack.addArrangedSubview(control)
         }
-        if !tools.isEmpty {
-            let bar = UIStackView()
-            bar.spacing = 4
-            bar.distribution = .fillEqually
-            for (name, handler) in tools {
-                let b = UIButton(type: .system)
-                b.setTitle(name, for: .normal)
-                b.tintColor = mint
-                b.titleLabel?.font = .systemFont(ofSize: 13)
-                b.titleLabel?.adjustsFontSizeToFitWidth = true
-                b.addAction(UIAction { [weak self] _ in
-                    self?.dismiss(animated: true, completion: handler)
-                }, for: .touchUpInside)
-                bar.addArrangedSubview(b)
-            }
-            bar.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            stack.addArrangedSubview(bar)
-        }
-
         for (key, title) in [("trackpadSpeed", "指针灵敏度"), ("trackpadScrollSpeed", "滚动速度")] {
             let label = textLabel(title, 16, .medium, ThemePalette.text)
             let slider = UISlider()

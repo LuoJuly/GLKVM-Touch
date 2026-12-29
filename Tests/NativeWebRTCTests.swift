@@ -1071,6 +1071,16 @@ final class NativeWebRTCTests: XCTestCase {
     }
 
     @MainActor
+    func testFullFrameSnapshotPreservesDimensionsThroughRotation() throws {
+        let buffer = try XCTUnwrap(makeTestPixelBuffer(width: 64, height: 48))
+        for rotation in DesktopViewOptions.Rotation.allCases {
+            let image = try XCTUnwrap(NativePixelSnapshot.desktop(rotation).render(buffer))
+            let expected = rotation.swapsAxes ? CGSize(width: 48, height: 64) : CGSize(width: 64, height: 48)
+            XCTAssertEqual(image.size, expected)
+            XCTAssertEqual(image.imageOrientation, .up)
+        }
+    }
+
     func testNativeConsoleDefersWebKitUntilFallback() throws {
         let url = try XCTUnwrap(URL(string: "https://192.168.1.50"))
         let identity = try XCTUnwrap(DeviceCredentialIdentity.local(url: url))
@@ -1079,6 +1089,10 @@ final class NativeWebRTCTests: XCTestCase {
         site.open()
         XCTAssertTrue(site.isNativeTransport)
         XCTAssertNil(site.page)
+        XCTAssertFalse(site.canReloadWebPage)
+        XCTAssertFalse(site.canNavigateBack)
+        site.back()
+        XCTAssertTrue(site.isNativeTransport)
         XCTAssertFalse(site.ready)
         XCTAssertTrue(site.loading)
         XCTAssertEqual(site.transportLabel, "原生视频")

@@ -167,11 +167,16 @@ final class DirectH264Tests: XCTestCase {
         XCTAssertEqual(decodedCount, 2)
 
         var snapshot: UIImage?
-        decoder.snapshot(centerNormalized: CGPoint(x: 0.5, y: 0.5)) { snapshot = $0 }
+        decoder.snapshot(.loupe(CGPoint(x: 0.5, y: 0.5))) { snapshot = $0 }
         let captured = await waitUntil(5) { snapshot != nil }
         XCTAssertTrue(captured)
         XCTAssertNotNil(snapshot)
         if let snapshot { XCTAssertGreaterThan(snapshot.size.width, 0) }
+        var full: UIImage?
+        decoder.snapshot(.desktop(.right)) { full = $0 }
+        let fullReady = await waitUntil(5) { full != nil }
+        XCTAssertTrue(fullReady)
+        XCTAssertEqual(full?.size, CGSize(width: 48, height: 64))
         decoder.close()
     }
 

@@ -6,23 +6,45 @@ struct LocalSession: Codable, Equatable {
     let name: String
     private static let key = "local.sessions.v1"
 
+    // History is keyed by HTTPS host and port. A trailing slash or explicit :443
+    // should not create a second row for the same device.
+    static func endpoint(_ url: URL) -> String {
+        let host = url.host?.lowercased() ?? ""
+        guard let port = url.port, port != 443 else { return host }
+        return "\(host):\(port)"
+    }
+
+    private static func record(_ url: URL, name: String) -> Self {
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        let duplicate = Cloud.localURL(trimmed).map(endpoint) == endpoint(url)
+        return Self(address: url.absoluteString, name: duplicate ? "" : trimmed)
+    }
+
     static func list(in defaults: UserDefaults = .standard) -> [LocalSession] {
         if let data = defaults.data(forKey: key),
            let records = try? JSONDecoder().decode([LocalSession].self, from: data) {
-            return records.filter { Cloud.localURL($0.address) != nil }
+            var seen = Set<String>()
+            return records.compactMap { entry in
+                guard let url = Cloud.localURL(entry.address), seen.insert(endpoint(url)).inserted else { return nil }
+                return record(url, name: entry.name)
+            }
         }
         if let old = defaults.string(forKey: "localHost"), let url = Cloud.localURL(old) {
-            return [LocalSession(address: url.absoluteString, name: defaults.string(forKey: "localAlias") ?? "")]
+            return [record(url, name: defaults.string(forKey: "localAlias") ?? "")]
         }
         return []
     }
 
-    static func save(_ url: URL, name: String?, in defaults: UserDefaults = .standard) {
-        let address = url.absoluteString
-        guard Cloud.localURL(address) != nil else { return }
-        var entries = list(in: defaults).filter { $0.address != address }
+    static func save(_ url: URL, name: String?, in defaults: UserDefaults = .standard,
+                     renameOnly: Bool = false) {
+        guard let url = Cloud.localURL(url.absoluteString) else { return }
+        let target = endpoint(url)
+        var entries = list(in: defaults)
+        let index = entries.firstIndex { Cloud.localURL($0.address).map(endpoint) == target }
+        if renameOnly && index == nil { return }
+        if let index { entries.remove(at: index) }
         if let name {
-            entries.insert(LocalSession(address: address, name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))), at: 0)
+            entries.insert(record(url, name: name), at: renameOnly ? (index ?? 0) : 0)
         }
         defaults.set(try? JSONEncoder().encode(entries), forKey: key)
         defaults.set(entries.first?.address, forKey: "localHost")
