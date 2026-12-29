@@ -73,6 +73,14 @@ function script(url) {
     await tap('R');
     assert.equal(await page.locator('body').getAttribute('data-result'), '右键成功');
     await tap('关闭鼠标');
+    await page.mouse.move(94,316);
+    await page.mouse.down();
+    assert.equal(await page.locator('body').getAttribute('data-held'), 'true');
+    await page.mouse.move(273,316);
+    await page.mouse.up();
+    assert.match(await page.locator('body').getAttribute('data-result'), /拖放成功/);
+    await page.mouse.click(120,200,{button:'middle'});
+    assert.equal(await page.locator('body').getAttribute('data-result'), '中键成功');
     await tap('远程键盘');
     await tap('q');
     assert.match(await page.locator('body').getAttribute('data-result'), /q/i);
@@ -83,7 +91,7 @@ function script(url) {
     assert.equal(await page.locator('body').getAttribute('data-result'), 'Shift + ?');
     assert.deepEqual(errors, []);
     assert.deepEqual(sockets, []);
-    console.log('Passed: origin, login, offline practice, click, right click, portrait and landscape keyboard.');
+    console.log('Passed: origin, login, offline practice, touch, external mouse drag and middle click, portrait and landscape keyboard.');
   } finally {
     await browser.close();
   }

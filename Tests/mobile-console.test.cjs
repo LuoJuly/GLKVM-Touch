@@ -353,6 +353,83 @@ test('Android WebView controls on the intercepted practice page', {
     assert.deepEqual((await log()).map(c => c.op), ['down','up']);
   });
 
+  await t.test('external mouse hovers and presses immediately, including short drags and long left holds',async t=>{
+    const {page,log,result}=await setup(t);
+    await page.mouse.move(94,316);
+    const hover=await log();
+    assert.equal(hover.at(-1)?.op,'point');
+    assert.ok(Math.abs(hover.at(-1).x*390-94)<1 && Math.abs(hover.at(-1).y*790-316)<1);
+    await page.mouse.down();
+    assert.deepEqual((await log()).at(-1),{op:'down',button:0});
+    assert.match(await result(),/已抓住/);
+    await page.mouse.move(96,318);
+    assert.equal((await log()).at(-1)?.op,'point');
+    await page.mouse.move(273,316);
+    await page.mouse.up();
+    assert.match(await result(),/拖放成功/);
+    await log();
+    await page.mouse.move(82,210); await page.mouse.down();
+    await page.waitForTimeout(590); await page.mouse.up();
+    assert.deepEqual((await log()).filter(c=>c.op!=='point'),[{op:'down',button:0},{op:'up'}]);
+    await page.mouse.click(82,210,{button:'middle'});
+    assert.equal(await result(),'中键成功');
+    await page.mouse.click(82,210,{button:'right'});
+    assert.equal(await result(),'右键成功');
+  });
+
+  await t.test('external mouse sends HID middle and right drag, releases on blur and keeps touch usable',async t=>{
+    const {page,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    const packets=()=>page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='mouse_button')
+      .map(m=>[m.event.button,m.event.state]));
+    await page.mouse.move(100,72);
+    assert.equal(await page.evaluate(()=>sockets[0].sent.at(-1).event_type),'mouse_move');
+    await page.mouse.click(100,72,{button:'middle'});
+    await page.mouse.down({button:'right'}); await page.mouse.move(170,100);
+    assert.deepEqual(await packets(),[['middle',true],['middle',false],['right',true]]);
+    await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    await page.mouse.up({button:'right'});
+    assert.deepEqual(await packets(),[['middle',true],['middle',false],['right',true],['right',false]]);
+    await log();
+    await page.touchscreen.tap(100,110);
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up']);
+  });
+
+  await t.test('external mouse releases its original button when another button is still held',async t=>{
+    const {page,log}=await setup(t);
+    await page.mouse.move(164,211);
+    await page.mouse.down({button:'left'});
+    await page.mouse.down({button:'right'});
+    await page.mouse.up({button:'left'});
+    assert.deepEqual((await log()).filter(c=>c.op!=='point'),[{op:'down',button:0},{op:'up'}]);
+    await page.mouse.move(205,215);
+    await page.mouse.up({button:'right'});
+    assert.deepEqual((await log()).filter(c=>c.op!=='point'),[]);
+  });
+
+  await t.test('external wheel targets the mouse, ignores open panels and does not disturb touch drags',async t=>{
+    const {page,tap,touch,log}=await setup(t);
+    await page.mouse.move(115,220);
+    await page.touchscreen.tap(160,320);
+    await log();
+    await page.mouse.wheel(-120,120);
+    await page.waitForFunction(()=>commands.some(c=>c.op==='wheel'),null,{timeout:1200});
+    const scrolled=await log();
+    assert.deepEqual(scrolled.at(-1),{op:'wheel',x:-120,y:120});
+    assert.ok(Math.abs(scrolled.at(-2)?.x*390-115)<1 && Math.abs(scrolled.at(-2)?.y*790-220)<1);
+    await tap('更多操作'); await page.mouse.move(30,300); await page.mouse.wheel(0,120);
+    await page.waitForTimeout(80);
+    assert.deepEqual(await log(),[]);
+    await tap('关闭');
+    await touch('Start',[94,316]); await touch('Move',[140,316]);
+    await page.waitForFunction(()=>commands.some(c=>c.op==='down'),null,{timeout:1200});
+    await log();
+    await page.mouse.move(155,261); await page.mouse.click(155,261,{button:'right'});
+    assert.deepEqual(await log(),[]);
+    await touch('End');
+    assert.deepEqual(await log(),[{op:'up'}]);
+  });
+
   await t.test('the desktop remains interactive above the PC keyboard', async t => {
     const {page, tap, touch, log, result} = await setup(t);
     await tap('远程键盘');

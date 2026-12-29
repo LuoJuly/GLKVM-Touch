@@ -281,13 +281,28 @@ function installConsole(approvedURL, practice, installBridge) {
     x=clamp(nx,bounds.x,bounds.x+bounds.width);
     y=clamp(ny,bounds.y,bounds.y+bounds.height);
     send('point',{x,y});
-    layout();
+    if(!arrow.hidden || !pad.hidden) layout();
   }
   function move(dx,dy) {point(x+dx*gain/innerWidth,y+dy*gain/innerHeight);}
   function click(b) {send('down',{button:b});send('up');}
   function hidePad() {pad.hidden=true;releasePad();layout();}
 
   const fingers = new Map();
+  // An external mouse already reports button transitions. Never infer a
+  // long-press, drag threshold or tap from its elapsed time or movement.
+  let mousePress=null;
+  function releaseMouse() {
+    if(!mousePress) return;
+    mousePress=null;
+    send('up');
+  }
+  function acceptsMouse() {
+    return sessionReady && !raw && panel.hidden && !document.hidden &&
+      !fingers.size && !padPointer && !dockDrag;
+  }
+  function mousePoint(e) {
+    point(e.clientX/innerWidth,e.clientY/innerHeight);
+  }
   let ignored=false, dragging=false, dragButtonDown=false, scrolling=false, scroll=0;
   function palm(e) {
     if(!protect || e.pointerType!=='touch') return false;
@@ -304,6 +319,7 @@ function installConsole(approvedURL, practice, installBridge) {
     ignored=true;
   }
   function cancelGesture() {
+    releaseMouse();
     rejectGesture();
     dragging=scrolling=ignored=false;
     fingers.clear();
@@ -317,12 +333,30 @@ function installConsole(approvedURL, practice, installBridge) {
   touch.onpointerdown = e => {
     e.preventDefault();
     if(!panel.hidden) {panel.hidden=true;layout();return;}
-    if(padPointer!==null) return;
+    if(mousePress || padPointer!==null) return;
+    if(e.pointerType==='mouse') {
+      if(!acceptsMouse() || e.button<0 || e.button>2) return;
+      touch.setPointerCapture(e.pointerId);
+      mousePoint(e);
+      mousePress={id:e.pointerId,mask:[1,4,2][e.button]};
+      send('down',{button:e.button});
+      return;
+    }
     touch.setPointerCapture(e.pointerId);
     if(palm(e) || fingers.size>=2 || dragging || scrolling) rejectGesture();
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,t:e.timeStamp,button:e.button,drift:0});
   };
   touch.onpointermove = e => {
+    if(e.pointerType==='mouse') {
+      // Pointer Events report additional buttons as moves. The bridge can
+      // own one button at a time, so release it as soon as its bit clears.
+      if(mousePress) {
+        if(mousePress.id!==e.pointerId) return;
+        if(!(e.buttons & mousePress.mask)) {releaseMouse();return;}
+      } else if(e.buttons) return;
+      if(acceptsMouse()) mousePoint(e);
+      return;
+    }
     const f=fingers.get(e.pointerId);
     if(!f || ignored) return;
     if(palm(e)) {rejectGesture();return;}
@@ -358,6 +392,10 @@ function installConsole(approvedURL, practice, installBridge) {
     }
   };
   touch.onpointerup = e => {
+    if(e.pointerType==='mouse') {
+      if(mousePress?.id===e.pointerId) releaseMouse();
+      return;
+    }
     const f=fingers.get(e.pointerId);
     if(!f) return;
     if(palm(e)) rejectGesture();
@@ -380,10 +418,17 @@ function installConsole(approvedURL, practice, installBridge) {
     fingers.delete(e.pointerId);
     if(!fingers.size) cancelGesture();
   };
-  touch.onpointercancel=cancelGesture;
-  touch.onlostpointercapture=e=>{if(fingers.has(e.pointerId)) cancelGesture();};
+  touch.onpointercancel=touch.onlostpointercapture=e=>{
+    if(mousePress?.id===e.pointerId) releaseMouse();
+    else if(fingers.has(e.pointerId)) cancelGesture();
+  };
   touch.oncontextmenu=e=>e.preventDefault();
-  touch.onwheel=e=>{e.preventDefault();send('wheel',{x:Math.sign(e.deltaX)*120,y:Math.sign(e.deltaY)*120});};
+  touch.onwheel=e=>{
+    e.preventDefault();
+    if(!acceptsMouse() || (!e.deltaX && !e.deltaY)) return;
+    mousePoint(e);
+    send('wheel',{x:Math.sign(e.deltaX)*120,y:Math.sign(e.deltaY)*120});
+  };
   const head=make('div',pad);
   const grip=button(head,'移动指针',null);
   grip.className='grip';grip.textContent='';
@@ -406,7 +451,7 @@ function installConsole(approvedURL, practice, installBridge) {
   function capture(b, begin, delta, end) {
     let ox,oy;
     b.onpointerdown=e=>{
-      if(padPointer || fingers.size || palm(e)) return;
+      if(mousePress || padPointer || fingers.size || palm(e)) return;
       b.setPointerCapture(e.pointerId);
       padPointer={id:e.pointerId,end};
       ox=e.clientX;oy=e.clientY;
@@ -685,6 +730,7 @@ function installConsole(approvedURL, practice, installBridge) {
       } else {
         make('p',panel,null,'轻点桌面直接点击，长按或双指轻点右击。双指上下滑动滚屏。');
         make('p',panel,null,'在触控板模式下滑动移动指针，轻点在指针处点击。虚拟鼠标可用九点区移动，展开后长按 L 拖动。');
+        make('p',panel,null,'外接鼠标可直接移动指针、按住拖动或用滚轮滚动。松开鼠标后可继续触摸操作。');
         make('p',panel,null,'「符号」页提供美式键盘标点。长按数字或标点预览右上角符号，松开输入，滑出取消。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
       }
       item('more','返回更多操作',()=>openPanel('更多操作'));
