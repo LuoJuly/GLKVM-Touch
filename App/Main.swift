@@ -314,7 +314,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         guard let site = console, site.isDesktopActive, presentedViewController == nil else { return false }
         let location = touch.location(in: view)
         if let keys = embeddedKeys, keys.view.frame.contains(location) { return false }
-        if floating.point(inside: floating.convert(location, from: view), with: nil) { return false }
+        if !floating.isHidden, floating.frame.contains(location) { return false }
         if !pointerTools.isHidden, pointerTools.point(inside: pointerTools.convert(location, from: view), with: nil) { return false }
         if gestureRecognizer === blankMenuGesture {
             return !usable.contains(location)
@@ -855,7 +855,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
               surfacePoint.x.isFinite, surfacePoint.y.isFinite else { return nil }
         let rootPoint = lockedSurface.convert(surfacePoint, to: view)
         if let keys = embeddedKeys, keys.view.frame.contains(rootPoint) { return nil }
-        if floating.point(inside: floating.convert(rootPoint, from: view), with: nil) { return nil }
+        if !floating.isHidden, floating.frame.contains(rootPoint) { return nil }
         if !pointerTools.isHidden, pointerTools.point(inside: pointerTools.convert(rootPoint, from: view), with: nil) { return nil }
         let containerPoint = site.container.convert(rootPoint, from: view)
         guard let layout = site.desktopPresentation, layout.contains(containerPoint) else { return nil }
@@ -987,7 +987,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         lockedSurface.cancelAll()
-        console?.cancelDesktopInteraction()
         cancelDirectInteraction()
         lastPreview = nil
         nativeModeSent = nil
@@ -1550,6 +1549,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             return
         }
         if site.isDesktopActive {
+            lockedSurface.cancelAll()
             setKeyboardPanel(visible: embeddedKeys == nil)
             return
         }
@@ -1575,15 +1575,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         keys.sheetPresentationController?.prefersGrabberVisible = true
         present(keys,animated:true)
     }
-    private func prepareForKeyboardChange(visible: Bool) {
-        // Finish input against the old viewport before the desktop is resized.
-        console?.cancelDesktopInteraction()
-        lockedSurface.cancelAll()
-        trackpad.cancelForKeyboardChange()
-        cancelDirectInteraction()
-        console?.overlay.keyboardPresented = visible
-        trackpad.keyboardPresented = visible
-    }
     private func setKeyboardPanel(visible: Bool) {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading else { return }
         if visible {
@@ -1597,7 +1588,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             var dock: [NSLayoutConstraint] = []
             keys.systemModeChanged = { [weak self, weak keys] active in
                 guard let self, let keys, self.embeddedKeys === keys else { return }
-                self.prepareForKeyboardChange(visible: true)
                 // Track the system keyboard in this window, including candidate bar changes.
                 if active {
                     self.hardware.releaseAll()
@@ -1619,13 +1609,14 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 self.view.setNeedsLayout()
                 self.refresh()
             }
-            prepareForKeyboardChange(visible: true)
             addChild(keys)
             embeddedKeys = keys
             keys.view.frame = keyboardFrame
             keys.view.autoresizingMask = []
             view.insertSubview(keys.view, belowSubview: message)
             keys.didMove(toParent: self)
+            lockedSurface.cancelAll()
+            trackpad.cancel(fold: true)
             hardware.releaseAll()
             view.setNeedsLayout()
             view.layoutIfNeeded()
@@ -1640,7 +1631,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     @discardableResult
     private func closeKeyboardPanel() -> Bool {
         guard let keys = embeddedKeys else { return false }
-        prepareForKeyboardChange(visible: false)
         embeddedKeys = nil
         keys.willMove(toParent: nil)
         keys.notifyClosed()

@@ -231,41 +231,6 @@ final class TrackpadTests: XCTestCase {
         XCTAssertEqual(clicks, 2)
     }
 
-    func testKeyboardHidesHintWithoutMovingTapsToTheOldCursor() throws {
-        let pad = makeTrackpad(size: CGSize(width: 768, height: 1004))
-        pad.setControllerVisible(false)
-        pad.configure(visibleDesktop: CGRect(x: 0, y: 286, width: 768, height: 432))
-        XCTAssertTrue(pad.isHintVisible)
-        let doubleTap = try XCTUnwrap(pad.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }
-            .first { $0.numberOfTapsRequired == 2 })
-        var points: [CGPoint] = []
-        var cursorClicks = 0
-        pad.onDirectTap = { point, count in
-            XCTAssertEqual(count, 1)
-            points.append(point)
-        }
-        pad.onClick = { cursorClicks += $0 }
-        pad.keyboardPresented = true
-        XCTAssertFalse(doubleTap.isEnabled)
-        pad.frame.size.height = 646
-        pad.configure(visibleDesktop: CGRect(x: 0, y: 107, width: 768, height: 432))
-        XCTAssertFalse(pad.isHintVisible)
-        let first = CGPoint(x: 110, y: 150)
-        let second = CGPoint(x: 550, y: 516)
-        pad.simulateTap(at: first)
-        pad.keyboardPresented = true // Switch from the PC panel to system input.
-        pad.simulateTap(at: second)
-        XCTAssertEqual(points, [first, second])
-        XCTAssertEqual(cursorClicks, 0)
-        pad.simulateTap(at: CGPoint(x: 110, y: 30))
-        XCTAssertEqual(cursorClicks, 1)
-        pad.keyboardPresented = false
-        XCTAssertTrue(doubleTap.isEnabled)
-        pad.configure(visibleDesktop: pad.bounds)
-        pad.simulateTap(at: first)
-        XCTAssertEqual(cursorClicks, 2)
-    }
-
     func testTapLongPressDragButtonsScrollAndTwoFingerCallbacks() {
         let trackpad = makeTrackpad()
         var clicks: [Int] = []

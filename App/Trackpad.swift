@@ -775,18 +775,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
     private let longPress = DesktopPressRecognizer(target: nil, action: nil)
-    private var keepDesktopTaps = false
-    var keyboardPresented = false {
-        didSet {
-            guard oldValue != keyboardPresented else { return }
-            // The keyboard can remove the room for the hint without changing how taps work.
-            keepDesktopTaps = keyboardPresented && portraitMargin
-            updateTapRecognition()
-        }
-    }
     private func updateTapRecognition() {
         // Send the click before the floating mouse can move or fold under the finger.
-        doubleTap.isEnabled = !keyboardPresented && !controllerVisible
+        doubleTap.isEnabled = !controllerVisible
     }
     var mouseFeedback: ((MouseAction) -> Void)? {
         didSet { longPress.feedback = mouseFeedback }
@@ -1335,7 +1326,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             relativeGestureSteps += 1
         case .ended, .cancelled, .failed:
             let translation = gesture.translation(in: self)
-            if gesture.state == .ended, translation != .zero {
+            if translation != .zero {
                 handleRelative(delta: translation, timestamp: ProcessInfo.processInfo.systemUptime)
                 gesture.setTranslation(.zero, in: self)
                 relativeGestureSteps += 1
@@ -1367,7 +1358,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         guard !longPressHeld, !isScrollActive, heldButtons.isEmpty else { return }
         // The floating mouse follows taps on the video, even at full zoom or in landscape.
         // Only its controls own touches. The transparent space between them is still desktop.
-        if let point, controllerVisible || portraitMargin || keepDesktopTaps,
+        if let point, controllerVisible || portraitMargin,
            visibleDesktopFrame.contains(point),
            controller.hitTest(controller.convert(point, from: self), with: nil) == nil {
             onDirectTap?(point, double ? 2 : 1)
@@ -1712,12 +1703,6 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             updateExpandButton()
             cancelIdleFold()
         }
-    }
-
-    func cancelForKeyboardChange() {
-        cancelDesktopGestures([singleTap, doubleTap, twoFingerTap, longPress,
-                               relativePan, pinch, threeFingerPan, parallelScroll])
-        cancel(fold: !keyboardPresented)
     }
 
     func cancel(fold: Bool = true) {
