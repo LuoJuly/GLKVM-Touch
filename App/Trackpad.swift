@@ -759,6 +759,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         guard visible != controllerVisible else { return }
         cancel(fold: true)
         controller.isHidden = !visible
+        updateTapRecognition()
         layoutController()
     }
     private let leftButton = TrackpadControlButton()
@@ -780,8 +781,12 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             guard oldValue != keyboardPresented else { return }
             // The keyboard can remove the room for the hint without changing how taps work.
             keepDesktopTaps = keyboardPresented && portraitMargin
-            doubleTap.isEnabled = !keyboardPresented
+            updateTapRecognition()
         }
+    }
+    private func updateTapRecognition() {
+        // Send the click before the floating mouse can move or fold under the finger.
+        doubleTap.isEnabled = !keyboardPresented && !controllerVisible
     }
     var mouseFeedback: ((MouseAction) -> Void)? {
         didSet { longPress.feedback = mouseFeedback }
@@ -832,6 +837,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         addSubview(hintLabel)
         buildController()
         buildGestures()
+        updateTapRecognition()
         addSubview(loupe)
     }
 
@@ -1205,7 +1211,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === singleTap && otherGestureRecognizer === doubleTap && !keyboardPresented
+        gestureRecognizer === singleTap && otherGestureRecognizer === doubleTap && doubleTap.isEnabled
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -1358,9 +1364,12 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     }
 
     func handleTap(double: Bool, at point: CGPoint? = nil) {
-        guard !longPressHeld, !isScrollActive else { return }
-        if let point, portraitMargin || keepDesktopTaps, visibleDesktopFrame.contains(point),
-           (!controllerVisible || !controllerFrame.contains(point)) {
+        guard !longPressHeld, !isScrollActive, heldButtons.isEmpty else { return }
+        // The floating mouse follows taps on the video, even at full zoom or in landscape.
+        // Only its controls own touches. The transparent space between them is still desktop.
+        if let point, controllerVisible || portraitMargin || keepDesktopTaps,
+           visibleDesktopFrame.contains(point),
+           controller.hitTest(controller.convert(point, from: self), with: nil) == nil {
             onDirectTap?(point, double ? 2 : 1)
         } else {
             onClick?(double ? 2 : 1)

@@ -2001,6 +2001,42 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(hasVisualEffectView(trackpad))
     }
 
+    func testExpandedVirtualMouseFollowsFullScreenTapsWithAndWithoutKeyboard() async throws {
+        let (root, site, web, _) = try await startLivePracticeDesktop(fullBleed: true)
+        defer { root.stop() }
+        let mouse = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: root.pointerTools))
+        mouse.sendActions(for: .touchUpInside)
+        let pad = root.trackpad
+        for typing in [false, true] {
+            if typing { root.keyboard() }
+            root.view.layoutIfNeeded()
+            let fitted = await waitUntil(5) {
+                guard let layout = site.desktopPresentation else { return false }
+                return pad.controllerVisible && !pad.isHidden && !pad.portraitMargin &&
+                    layout.clippedRect.height > site.container.bounds.height * 0.9
+            }
+            XCTAssertTrue(fitted)
+            XCTAssertEqual(root.keyboardPanel != nil, typing)
+            if !pad.expanded { pad.toggleExpanded() }
+            let layout = try XCTUnwrap(site.desktopPresentation)
+            let oldTip = root.cursor.tipPosition
+            let point = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: layout, accept: { point in
+                let screen = site.container.convert(point, to: root.view)
+                return root.view.hitTest(screen, with: nil) === pad &&
+                    hypot(screen.x - oldTip.x, screen.y - oldTip.y) > 60
+            }))
+            let before = await stableEventCount(web)
+            pad.simulateTap(at: pad.convert(point, from: site.container))
+            let events = await waitSingleClick(web, since: before)
+            assertSingleClick(events, at: layout.inverseHost(point))
+            let expected = site.container.convert(point, to: root.view)
+            XCTAssertEqual(root.cursor.tipPosition.x, expected.x, accuracy: 1)
+            XCTAssertEqual(root.cursor.tipPosition.y, expected.y, accuracy: 1)
+            XCTAssertTrue(pad.expanded)
+            XCTAssertEqual(root.keyboardPanel != nil, typing)
+        }
+    }
+
     func testPortraitMarginControllerKeepsDesktopDirectTapAndFullTracking() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {

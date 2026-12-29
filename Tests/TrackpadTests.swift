@@ -184,6 +184,53 @@ final class TrackpadTests: XCTestCase {
         XCTAssertFalse(landscape.portraitMargin)
     }
 
+    func testExpandedMouseTargetsVideoAndPassesThroughTransparentGaps() throws {
+        let pad = makeTrackpad(size: CGSize(width: 844, height: 390))
+        pad.onDock = {}
+        pad.pointerLocation = { CGPoint(x: 270, y: 100) }
+        pad.setControllerVisible(true)
+        pad.toggleExpanded()
+        XCTAssertFalse(pad.portraitMargin)
+        let doubleTap = try XCTUnwrap(pad.gestureRecognizers?.compactMap { $0 as? UITapGestureRecognizer }
+            .first { $0.numberOfTapsRequired == 2 })
+        XCTAssertFalse(doubleTap.isEnabled)
+        var targets: [CGPoint] = []
+        var clicks = 0
+        pad.onDirectTap = { point, _ in targets.append(point) }
+        pad.onClick = { clicks += $0 }
+        for leftHanded in [false, true] {
+            pad.leftHanded = leftHanded
+            let gap = CGPoint(x: pad.controllerFrame.midX, y: (pad.capsuleFrame.maxY + pad.pillFrame.minY) / 2)
+            XCTAssertTrue(pad.controllerFrame.contains(gap))
+            XCTAssertTrue(pad.hitTest(gap, with: nil) === pad)
+            pad.simulateTap(at: gap)
+            XCTAssertEqual(targets.last, gap)
+            for frame in [pad.movementPadFrame, pad.expandButtonFrame, pad.leftControlFrame,
+                          pad.rightControlFrame, pad.scrollControlFrame] {
+                let point = CGPoint(x: frame.midX, y: frame.midY)
+                XCTAssertTrue(pad.isControllerTouch(pad.hitTest(point, with: nil)))
+            }
+        }
+        let target = CGPoint(x: 720, y: 80)
+        pad.pressButton(0)
+        pad.simulateTap(at: target)
+        XCTAssertEqual(targets.count, 2)
+        XCTAssertTrue(pad.heldButtons.contains(0))
+        pad.releaseButton(0)
+        pad.simulateTap(at: target)
+        XCTAssertEqual(targets.last, target)
+        XCTAssertEqual(clicks, 0)
+        pad.handleTap(double: false) // Nine-dot pad clicks at the current pointer.
+        XCTAssertEqual(clicks, 1)
+        pad.toggleExpanded()
+        pad.simulateTap(at: target)
+        XCTAssertEqual(targets.count, 4)
+        pad.setControllerVisible(false)
+        XCTAssertTrue(doubleTap.isEnabled)
+        pad.simulateTap(at: target)
+        XCTAssertEqual(clicks, 2)
+    }
+
     func testKeyboardHidesHintWithoutMovingTapsToTheOldCursor() throws {
         let pad = makeTrackpad(size: CGSize(width: 768, height: 1004))
         pad.setControllerVisible(false)
