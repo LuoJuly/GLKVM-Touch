@@ -39,14 +39,13 @@ final class SessionView {
     private final ConsoleAssets assets;
     private final TextView source;
     private final ProgressBar progress;
-    private final WebView web;
+    private WebView web;
+    private final LinearLayout slow;
     private final LinearLayout problem;
     private final TextView explanation;
-    private int generation;
-    private boolean closed;
-    private boolean failed;
+    private final SessionLoad load = new SessionLoad();
+    private Runnable pendingHint;
     private boolean rendererGone;
-    private boolean released;
 
     SessionView(MainActivity host, PageScope scope, ConsoleAssets assets) {
         this.scope = scope;
@@ -70,6 +69,20 @@ final class SessionView {
         progress = new ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
         container.addView(progress, MATCH_PARENT, host.dp(2));
 
+        Runnable retry = () -> {
+            if (load.canRetry()) host.retry(scope);
+        };
+        slow = new LinearLayout(host);
+        slow.setGravity(Gravity.CENTER_VERTICAL);
+        slow.setPadding(host.dp(16), host.dp(4), host.dp(8), host.dp(4));
+        slow.setBackgroundColor(host.paper);
+        slow.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        slow.addView(host.label("页面响应较慢，仍在连接…", 14, host.ink, false),
+                new LayoutParams(0, WRAP_CONTENT, 1));
+        slow.addView(host.button("重新连接", host.ink, host.card, retry));
+        slow.setVisibility(GONE);
+        container.addView(slow, MATCH_PARENT, WRAP_CONTENT);
+
         web = new WebView(host);
         container.addView(web, new LayoutParams(MATCH_PARENT, 0, 1));
         problem = new LinearLayout(host);
@@ -80,14 +93,14 @@ final class SessionView {
         explanation.setGravity(Gravity.CENTER);
         explanation.setPadding(0, 0, 0, host.dp(16));
         problem.addView(explanation);
-        problem.addView(host.button("重新连接", host.card, host.ink, () -> host.retry(scope)));
+        problem.addView(host.button("重新连接", host.card, host.ink, retry));
         problem.setVisibility(GONE);
         container.addView(problem, new LayoutParams(MATCH_PARENT, 0, 1));
-        configure(host);
+        configure();
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private void configure(MainActivity host) {
+    private void configure() {
         web.setBackgroundColor(Color.WHITE);
         web.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         WebSettings settings = web.getSettings();
@@ -106,7 +119,7 @@ final class SessionView {
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onProgressChanged(WebView view, int value) {
-                if (closed || failed) return;
+                if (!load.active()) return;
                 progress.setProgress(value);
                 progress.setVisibility(value == 100 ? INVISIBLE : VISIBLE);
             }
@@ -114,7 +127,7 @@ final class SessionView {
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (closed || failed) return true;
+                if (!load.active()) return true;
                 if (request.isForMainFrame()) {
                     if (scope.allows(request.getUrl().toString())) return false;
                     fail("此地址不在当前会话的允许范围内，已停止跳转。");
@@ -139,20 +152,23 @@ final class SessionView {
             }
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
-                if (closed || failed) return;
-                generation++;
+                if (!load.active()) return;
                 if (!scope.allows(url)) { fail("已拦截不受信任的页面。"); return; }
+                beginNavigation();
                 source.setText(scope.source(url));
             }
 
             @Override public void onPageCommitVisible(WebView view, String url) {
-                if (!closed && !failed && !scope.allows(url)) fail("当前页面来源未通过验证。");
+                if (!load.active()) return;
+                if (!scope.allows(url)) { fail("当前页面来源未通过验证。"); return; }
+                if (url.equals(view.getUrl())) pageVisible();
             }
 
             @Override public void onPageFinished(WebView view, String url) {
-                if (closed || failed || !scope.allows(url) || !url.equals(web.getUrl())) return;
+                if (!load.active() || !scope.allows(url) || !url.equals(web.getUrl())) return;
+                pageVisible();
                 source.setText(scope.source(url));
-                int expected = generation;
+                int expected = load.generation();
                 web.postVisualStateCallback(expected, new WebView.VisualStateCallback() {
                     @Override public void onComplete(long requestId) { install(expected, url, 0); }
                 });
@@ -165,43 +181,67 @@ final class SessionView {
 
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame()) return;
-                fail(error.getErrorCode() == ERROR_FAILED_SSL_HANDSHAKE ?
-                        "HTTPS 握手失败，请检查设备证书和系统时间。" : "无法打开页面，请检查网络或设备地址。");
+                fail(SessionLoad.networkProblem(scope.mode, error.getErrorCode()));
             }
 
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 rendererGone = true;
-                if (!closed) host.exitSession();
+                // Never reuse a dead renderer, even if the old page was already failing.
+                fail(detail.didCrash() ? "网页进程异常退出，重新连接可再次打开页面。"
+                        : "系统已回收网页进程，重新连接可再次打开页面。");
+                releaseWebView();
                 return true;
             }
         });
     }
 
+    private void beginNavigation() {
+        clearHint();
+        int expected = load.begin();
+        if (scope.mode == PageScope.Mode.PRACTICE) return;
+        pendingHint = () -> {
+            if (load.markSlow(expected)) slow.setVisibility(VISIBLE);
+        };
+        container.postDelayed(pendingHint, SessionLoad.SLOW_AFTER_MS);
+    }
+
+    private void clearHint() {
+        if (pendingHint != null) container.removeCallbacks(pendingHint);
+        pendingHint = null;
+        slow.setVisibility(GONE);
+    }
+
+    private void pageVisible() {
+        load.visible();
+        clearHint();
+    }
+
     private void install(int expected, String url, int attempt) {
-        if (closed || failed || generation != expected || !scope.allows(url) || !url.equals(web.getUrl())) return;
+        if (!load.current(expected) || !scope.allows(url) || !url.equals(web.getUrl())) return;
         web.evaluateJavascript(assets.script(scope, url), result -> {
-            if ("false".equals(result) && attempt < 3 && !closed && !failed && expected == generation) {
+            if ("false".equals(result) && attempt < 3 && load.current(expected)) {
                 web.postDelayed(() -> install(expected, url, attempt + 1), 150);
             }
         });
     }
 
     private void fail(String reason) {
-        if (closed || failed) return;
-        failed = true;
-        generation++;
-        web.stopLoading();
-        web.setVisibility(GONE);
+        if (!load.fail()) return;
+        clearHint();
+        if (!rendererGone) {
+            web.stopLoading();
+            web.setVisibility(GONE);
+        }
         explanation.setText(reason);
         progress.setVisibility(INVISIBLE);
         problem.setVisibility(VISIBLE);
         // Never leave a failed, hidden page running. Release outside the WebView callback.
-        container.post(this::releaseWebView);
+        if (!rendererGone) container.post(this::releaseWebView);
     }
 
     void start() {
-        if (closed || released || failed) return;
-        generation++;
+        if (!load.active()) return;
+        beginNavigation();
         problem.setVisibility(GONE);
         source.setText(scope.source(scope.startUrl));
         web.setVisibility(VISIBLE);
@@ -209,7 +249,7 @@ final class SessionView {
     }
 
     boolean navigateBack() {
-        if (closed || failed || !web.canGoBack()) return false;
+        if (!load.active() || !web.canGoBack()) return false;
         var history = web.copyBackForwardList();
         int previous = history.getCurrentIndex() - 1;
         if (previous < 0) return false;
@@ -219,25 +259,25 @@ final class SessionView {
         return true;
     }
 
-    void pause() { if (!closed && !failed) web.onPause(); }
-    void resume() { if (!closed && !failed) web.onResume(); }
+    void pause() { if (load.active()) web.onPause(); }
+    void resume() { if (load.active()) web.onResume(); }
 
     void dispose() {
-        if (closed) return;
-        closed = true;
-        generation++;
+        load.close();
+        clearHint();
         releaseWebView();
     }
 
     private void releaseWebView() {
-        if (released) return;
-        released = true;
-        container.removeView(web);
+        WebView old = web;
+        if (old == null) return;
+        web = null;
+        container.removeView(old);
         if (!rendererGone) {
-            web.stopLoading();
-            web.setWebChromeClient(null);
-            web.setWebViewClient(new WebViewClient());
+            old.stopLoading();
+            old.setWebChromeClient(null);
+            old.setWebViewClient(new WebViewClient());
         }
-        web.destroy();
+        old.destroy();
     }
 }

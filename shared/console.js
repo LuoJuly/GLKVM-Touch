@@ -36,7 +36,7 @@ function installConsole(approvedURL, practice, installBridge) {
     .rail .dock {touch-action:none;align-self:flex-end}
     .rail .dock button {touch-action:none}
     .rail .moving {transition:none;opacity:.82}
-    .rail .dock:not(.moving) {transition:transform .16s ease-out}
+    .rail .dock.placed:not(.moving) {transition:transform .16s ease-out}
     @media(prefers-reduced-motion:reduce){.rail .dock {transition:none!important}}
     .rail button,.return {width:42px;height:42px;border-radius:50%;border:1px solid #ffffff2b;
        background:#131720bf;box-shadow:0 2px 7px #0001}
@@ -202,6 +202,12 @@ function installConsole(approvedURL, practice, installBridge) {
     const index=innerWidth>innerHeight?1:0;
     const room=Math.max(0,rail.offsetHeight-bottomTools.offsetHeight-topTools.offsetHeight-8);
     topTools.style.transform='translateY('+Math.round(dockOffset[index]*room)+'px)';
+    // Commit the initial position before enabling transitions. The very first
+    // tap must not chase a button sliding into place from the top of the page.
+    if(sessionReady && !raw && !topTools.classList.contains('placed')) {
+      topTools.getBoundingClientRect();
+      topTools.classList.add('placed');
+    }
     return room;
   }
   topTools.onpointerdown=e=>{
@@ -687,6 +693,7 @@ function installConsole(approvedURL, practice, installBridge) {
   function reset() {
     cancelGesture();releasePad();
     sessionReady=false;
+    topTools.classList.remove('placed');
     refreshStatus=null;
     channel=null;
     rtt=null;

@@ -52,6 +52,10 @@ function script(url) {
     await page.goto(practice);
     await page.evaluate(script(practice));
     await page.waitForFunction(() => document.getElementById('glkvm-touch-ui')?.style.display === 'block', null, {timeout: 3000});
+    assert.equal(await page.evaluate(()=>{
+      const dock=window.testControls.querySelector('.dock');
+      return new DOMMatrix(getComputedStyle(dock).transform).m42===new DOMMatrix(dock.style.transform).m42;
+    }),true,'mouse dock should already be at the final tap position');
     const tap = async label => {
       const rect = await page.evaluate(name => {
         const b = [...window.testControls.querySelectorAll('button')].find(el =>
