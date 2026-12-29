@@ -18,6 +18,7 @@ final class DesktopCapture {
     private int sequence;
     private WebView pending;
     private AlertDialog preview;
+    private final FrameClipboard clipboard = new FrameClipboard();
     private final Runnable timeout = this::abort;
 
     DesktopCapture(MainActivity host, String frame) {
@@ -111,6 +112,7 @@ final class DesktopCapture {
     }
 
     void cancel(boolean restore) {
+        clipboard.cancel();
         if (pending != null && restore) pending.evaluateJavascript(frame + "(false)", null);
         clear();
         if (preview != null) preview.dismiss();
@@ -135,6 +137,7 @@ final class DesktopCapture {
                 .setTitle("截图预览  ·  " + bitmap.getWidth() + " × " + bitmap.getHeight())
                 .setView(image)
                 .setNegativeButton("取消", null)
+                .setNeutralButton("复制图片", (dialog, which) -> clipboard.copy(host, bitmap))
                 .setPositiveButton("保存 PNG", (dialog, which) -> host.saveFrame(bitmap))
                 .setOnDismissListener(dialog -> preview = null)
                 .show();
