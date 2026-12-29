@@ -94,6 +94,9 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     private let close = UIButton(type: .system)
     private let pager = KeyPager()
     private var pages: [UIView] = []
+    private var verticalStacks: [UIStackView] = []
+    private var functionBlockHeight: NSLayoutConstraint?
+    private var digitHints: [UILabel] = []
     private var page = 0
     private let indicators = UIStackView()
     private var pills: [UIView] = []
@@ -125,11 +128,14 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         pager.delegate = self
         pager.accessibilityIdentifier = "pcKeyPager"
         view.addSubview(pager)
-        var normal = [modifierRow()]
-        for letters in ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"] {
+        let numbers = stack(KeyboardInput.digits.map { digit, shifted in
+            key(String(digit), hint: compact ? String(shifted) : nil)
+        })
+        var normal = [modifierRow(), numbers]
+        for letters in ["qwertyuiop","asdfghjkl","zxcvbnm"] {
             normal.append(row(letters.map { String($0) }))
         }
-        normal.append(row(["Tab","Caps","空格","菜单","回车"]))
+        normal.append(bottomRow())
         pages = [stack(normal, axis: .vertical), functionPage()]
         for page in pages { pager.addSubview(page) }
         makeIndicators()
@@ -182,10 +188,10 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         for (label, chord) in [
             ("复制", "Ctrl+C"), ("粘贴", "Ctrl+V"), ("剪切", "Ctrl+X"),
             ("全选", "Ctrl+A"), ("撤销", "Ctrl+Z"), ("保存", "Ctrl+S"),
-            ("任务管理器", "Ctrl+Shift+Esc"), ("运行", "Win+R"), ("文件资源管理器", "Win+E"),
-            ("切换窗口", "Alt+Tab"), ("任务视图", "Win+Tab"), ("显示桌面", "Win+D"),
-            ("查找", "Ctrl+F"), ("投影", "Win+P"), ("切换输入语言", "Alt+Shift"),
-            ("安全选项", "Ctrl+Alt+Del"), ("关闭标签页", "Ctrl+W"), ("关闭窗口", "Alt+F4")
+            ("关闭窗口", "Alt+F4"), ("关闭标签页", "Ctrl+W"), ("显示桌面", "Win+D"),
+            ("任务视图", "Win+Tab"), ("投影", "Win+P"), ("切换输入语言", "Alt+Shift"),
+            ("切换窗口", "Alt+Tab"), ("安全选项", "Ctrl+Alt+Del"), ("查找", "Ctrl+F"),
+            ("任务管理器", "Ctrl+Shift+Esc"), ("运行", "Win+R"), ("文件资源管理器", "Win+E")
         ] {
             let button = key(chord, shortcut: label)
             shortcutButtons.append(button)
@@ -198,9 +204,11 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         shortcuts.frame = frame
         let columns = frame.width >= 588 ? 6 : (frame.width >= 288 ? 3 : 2)
         let rows = (shortcutButtons.count + columns - 1) / columns
-        let gap: CGFloat = 6
+        let gap: CGFloat = 4
         let width = (frame.width + gap) / CGFloat(columns) - gap
-        let height = min(64, max(44, (frame.height + gap) / CGFloat(rows) - gap))
+        // Fit whole rows at the top of the list, keeping a 44 pt touch target.
+        let visibleRows = max(1, min(rows, Int((frame.height + gap) / (44 + gap))))
+        let height = min(64, max(44, (frame.height + gap) / CGFloat(visibleRows) - gap))
         for (index, button) in shortcutButtons.enumerated() {
             button.bounds.size = CGSize(width: width, height: height)
             button.center = CGPoint(x: CGFloat(index % columns) * (width + gap) + width / 2,
@@ -262,13 +270,24 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         underline.frame = CGRect(x: center - 32, y: header - 7, width: 64, height: 2)
         guard !usesSystemInput else { return }
         let y = bar.frame.maxY + 4
-        let bottom = safe.maxY - 2
+        // The embedded panel reaches the screen edge. Share the bottom inset
+        // with the page strip, leaving the Home indicator clear of its buttons.
+        let bottomGap = min(14, max(2, view.safeAreaInsets.bottom))
+        let bottom = compact ? view.bounds.maxY - bottomGap : safe.maxY - 2
         layoutShortcuts(in: CGRect(x: safe.minX + 6, y: y, width: max(0, safe.width - 12), height: max(0, bottom - y)))
-        let indicatorHeight: CGFloat = safe.height < 245 ? 14 : 22
+        let indicatorHeight: CGFloat = compact || safe.height < 245 ? 14 : 22
         indicators.frame = CGRect(x: safe.midX - 44, y: bottom - indicatorHeight, width: 88, height: indicatorHeight)
         let target = CGRect(x: safe.minX, y: y, width: safe.width, height: max(0, indicators.frame.minY - y))
         guard pager.frame != target else { return }
         let selected = page
+        if compact {
+            let gap: CGFloat = target.height < 180 ? 2 : 4
+            for group in verticalStacks { group.spacing = gap }
+            functionBlockHeight?.constant = 3 * gap
+            // Keep Shift legends clear of the digit on small landscape keyboards.
+            let showHints = (target.height >= 180 && target.width >= 340) || target.width >= 420
+            for hint in digitHints { hint.isHidden = !showHints }
+        }
         pager.frame = target
         pager.contentSize = CGSize(width: target.width * 2, height: target.height)
         for (index, keys) in pages.enumerated() {
@@ -360,6 +379,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         group.axis = axis
         group.spacing = 4
         group.distribution = .fillEqually
+        if axis == .vertical { verticalStacks.append(group) }
         return group
     }
 
@@ -369,6 +389,21 @@ final class Keys: UIViewController, UIScrollViewDelegate {
 
     private func modifierRow() -> UIStackView {
         row(["Esc","Ctrl","Shift","Alt","Win","退格"])
+    }
+
+    private func bottomRow() -> UIStackView {
+        guard compact else { return row(["Tab","Caps","空格","菜单","回车"]) }
+        let tab = key("Tab"), caps = key("Caps"), space = key("空格")
+        let menu = key("菜单"), enter = key("回车")
+        let group = stack([tab, caps, space, menu, enter])
+        group.distribution = .fill
+        NSLayoutConstraint.activate([
+            caps.widthAnchor.constraint(equalTo: tab.widthAnchor),
+            menu.widthAnchor.constraint(equalTo: tab.widthAnchor),
+            space.widthAnchor.constraint(equalTo: tab.widthAnchor, multiplier: 2.5),
+            enter.widthAnchor.constraint(equalTo: tab.widthAnchor, multiplier: 1.5)
+        ])
+        return group
     }
 
     private func functionPage() -> UIView {
@@ -386,12 +421,14 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         lower.distribution = .fill
         let group = stack([common, symbols, num, lower], axis: .vertical)
         group.distribution = .fill
+        let blockHeight = lower.heightAnchor.constraint(equalTo: common.heightAnchor, multiplier: 4, constant: 12)
+        functionBlockHeight = blockHeight
         NSLayoutConstraint.activate([
             functions.widthAnchor.constraint(equalTo: navigation.widthAnchor),
             keypad.widthAnchor.constraint(equalTo: functions.widthAnchor, multiplier: 2.0 / 3.0),
             symbols.heightAnchor.constraint(equalTo: common.heightAnchor),
             num.heightAnchor.constraint(equalTo: common.heightAnchor),
-            lower.heightAnchor.constraint(equalTo: common.heightAnchor, multiplier: 4, constant: 12)
+            blockHeight
         ])
         return group
     }
@@ -407,7 +444,8 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         }
         b.setTitleColor(ThemePalette.keyText, for: .normal)
         b.setTitleColor(.white, for: .highlighted)
-        b.titleLabel?.font = .systemFont(ofSize: hint == nil ? 13 : 16, weight: .medium)
+        let isDigit = label.first?.isNumber == true
+        b.titleLabel?.font = .systemFont(ofSize: hint == nil ? 13 : (isDigit ? 14 : 16), weight: .medium)
         b.titleLabel?.adjustsFontSizeToFitWidth = true
         b.titleLabel?.minimumScaleFactor = 0.55
         b.tintColor = ThemePalette.keyText
@@ -417,19 +455,9 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         b.accessibilityLabel = label
         if let shortcut {
             b.accessibilityLabel = "\(shortcut)，\(label)"
-            b.titleLabel?.numberOfLines = 2
-            b.titleLabel?.textAlignment = .center
-            for state: UIControl.State in [.normal, .highlighted] {
-                let title = NSMutableAttributedString(string: shortcut, attributes: [
-                    .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
-                    .foregroundColor: state == .normal ? ThemePalette.keyText : UIColor.white
-                ])
-                title.append(NSAttributedString(string: "\n" + label, attributes: [
-                    .font: UIFont.systemFont(ofSize: 11, weight: .medium),
-                    .foregroundColor: state == .normal ? ThemePalette.secondaryText : UIColor.white
-                ]))
-                b.setAttributedTitle(title, for: state)
-            }
+            b.titleLabel?.minimumScaleFactor = 0.75
+            b.titleLabel?.numberOfLines = 1
+            b.layer.cornerRadius = 7
         }
         if let code = KeyboardInput.modifiers[label] {
             modifierButtons.append((b, code))
@@ -439,6 +467,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
             small.font = .systemFont(ofSize: 9)
             small.textColor = ThemePalette.secondaryText
             small.text = hint
+            if isDigit { digitHints.append(small) }
             small.translatesAutoresizingMaskIntoConstraints = false
             b.addSubview(small)
             NSLayoutConstraint.activate([

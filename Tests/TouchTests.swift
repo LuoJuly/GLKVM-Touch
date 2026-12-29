@@ -469,7 +469,8 @@ final class TouchTests: XCTestCase {
         }
         XCTAssertTrue(menuShown)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
-        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
+        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-tools", in: menu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-keyboard", in: menu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-full", in: menu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-lock", in: menu.view))
@@ -1151,6 +1152,13 @@ final class TouchTests: XCTestCase {
         let keysFrame = keys.view.frame
         XCTAssertGreaterThan(keysFrame.height, root.view.bounds.height * 0.32)
         XCTAssertLessThan(keysFrame.height, root.view.bounds.height * 0.36)
+        let page = try XCTUnwrap(findView(UIButton.self, id: "keyboardPage-0", in: keys.view))
+        let strip = page.convert(page.bounds, to: keys.view)
+        let space = try XCTUnwrap(findView(UIButton.self, id: "compactKey-空格", in: keys.view))
+        XCTAssertEqual(space.convert(space.bounds, to: keys.view).maxY, strip.minY, accuracy: 1)
+        if keys.view.safeAreaInsets.bottom >= 14 {
+            XCTAssertEqual(keys.view.bounds.maxY - strip.maxY, 14, accuracy: 1)
+        }
         XCTAssertEqual(root.hardware.frame, site.container.frame)
         XCTAssertEqual(root.trackpad.frame, site.container.frame)
         XCTAssertEqual(site.container.frame.maxY, keysFrame.minY, accuracy: 1)
@@ -1396,6 +1404,33 @@ final class TouchTests: XCTestCase {
         }
     }
 
+    private func openTouchSettings(_ root: Desktop) async throws -> UISegmentedControl {
+        let more = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMore", in: root.floating))
+        more.sendActions(for: .touchUpInside)
+        let menuShown = await waitUntil(3) {
+            guard let menu = root.presentedViewController as? MoreMenuController else { return false }
+            return !menu.isBeingPresented && menu.view.window != nil
+        }
+        XCTAssertTrue(menuShown)
+        let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
+        let tools = try XCTUnwrap(findView(UIButton.self, id: "liveMore-tools", in: menu.view))
+        tools.sendActions(for: .touchUpInside)
+        let settingsShown = await waitUntil(3) {
+            guard let sheet = root.presentedViewController as? Preferences else { return false }
+            return !sheet.isBeingPresented && sheet.view.window != nil
+        }
+        XCTAssertTrue(settingsShown)
+        let sheet = try XCTUnwrap(root.presentedViewController as? Preferences)
+        return try XCTUnwrap(findView(UISegmentedControl.self, id: "sessionTouchMode", in: sheet.view))
+    }
+
+    private func dismissTouchSettings(_ root: Desktop) async {
+        root.dismiss(animated: false)
+        let dismissed = await waitUntil(2) { root.presentedViewController == nil }
+        XCTAssertTrue(dismissed)
+    }
+
     func testLiveFloatingControlStaysOpenUntilManuallyCollapsed() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {
@@ -1513,10 +1548,10 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(root.floating.isExpanded)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         if let window = root.view.window { captureHierarchy("LiveMoreMenu", view: window) }
-        for id in ["tools", "trackpad", "lockedGuide", "reset", "exit"] {
+        for id in ["tools", "lockedGuide", "reset", "exit"] {
             XCTAssertNotNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view), "missing \(id)")
         }
-        for id in ["keyboard", "lock", "logs", "status", "session", "full", "snapshot", "back", "reload"] {
+        for id in ["trackpad", "keyboard", "lock", "logs", "status", "session", "full", "snapshot", "back", "reload"] {
             XCTAssertNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view),
                          "unexpected More menu row: \(id)")
         }
@@ -1524,31 +1559,31 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(menuTitle.text, "更多操作")
         let toolsRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-tools", in: menu.view))
         XCTAssertEqual(toolsRow.accessibilityLabel, "触控设置")
-        let modeRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
-        XCTAssertEqual(modeRow.accessibilityLabel, "触控方式：触控板")
         let close = try XCTUnwrap(findView(UIButton.self, id: "liveMoreClose", in: menu.view))
         close.sendActions(for: .touchUpInside)
         let dismissed = await waitUntil(3) { root.presentedViewController == nil }
         XCTAssertTrue(dismissed)
 
-        let trackpadWasHidden = root.trackpad.isHidden
         XCTAssertTrue(root.floating.isExpanded)
-        moreButton.sendActions(for: .touchUpInside)
-        let modeMenuShown = await waitUntil(3) {
-            guard let menu = root.presentedViewController as? MoreMenuController else { return false }
-            return !menu.isBeingPresented && menu.view.window != nil
-        }
-        XCTAssertTrue(modeMenuShown)
-        let modeMenu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
-        let modeTile = try XCTUnwrap(findView(UIButton.self, id: "liveMore-trackpad", in: modeMenu.view))
-        modeTile.sendActions(for: .touchUpInside)
-        let modeToggled = await waitUntil(3) {
-            root.presentedViewController == nil && root.trackpad.isHidden != trackpadWasHidden
-        }
-        XCTAssertTrue(modeToggled)
-        if root.trackpad.isHidden { root.toggleDirectTouch() }
+        let modePicker = try await openTouchSettings(root)
+        XCTAssertTrue(modePicker.isEnabled)
+        XCTAssertEqual(modePicker.titleForSegment(at: 0), "直接触摸")
+        XCTAssertEqual(modePicker.titleForSegment(at: 1), "触控板")
+        XCTAssertEqual(modePicker.selectedSegmentIndex, 1)
+        modePicker.selectedSegmentIndex = 0
+        modePicker.sendActions(for: .valueChanged)
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
+        await dismissTouchSettings(root)
+        XCTAssertTrue(root.trackpad.isHidden)
 
         root.toggleHardware()
+        let hardwarePicker = try await openTouchSettings(root)
+        XCTAssertTrue(hardwarePicker.isEnabled)
+        XCTAssertEqual(hardwarePicker.selectedSegmentIndex, 0)
+        hardwarePicker.selectedSegmentIndex = 1
+        hardwarePicker.sendActions(for: .valueChanged)
+        await dismissTouchSettings(root)
         XCTAssertFalse(root.hardware.isHidden)
         XCTAssertFalse(root.trackpad.isHidden)
         XCTAssertTrue(root.trackpad.physicalCaptureActive)
@@ -1573,9 +1608,8 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(hardwareMenuShown)
         let hardwareMenu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-hardware", in: hardwareMenu.view))
-        let hardwareTrackpadRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-trackpad",
-                                                         in: hardwareMenu.view))
-        XCTAssertEqual(hardwareTrackpadRow.accessibilityLabel, "触控方式：触控板")
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-trackpad", in: hardwareMenu.view))
+        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-tools", in: hardwareMenu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-logs", in: hardwareMenu.view))
         XCTAssertFalse(root.trackpad.controllerVisible)
         let backdrop = try XCTUnwrap(findView(UIControl.self, id: "liveMoreBackdrop", in: hardwareMenu.view))
@@ -2083,6 +2117,8 @@ final class TouchTests: XCTestCase {
     }
 
     func testDirectTouchCursorVirtualMouseLockAndSessionReset() async throws {
+        let homeSettings = Preferences()
+        XCTAssertNil(findView(UISegmentedControl.self, id: "sessionTouchMode", in: homeSettings.view))
         let (root, _, _, _) = try await startLivePracticeDesktop(fullBleed: false)
         defer {
             if let presented = root.presentedViewController { presented.dismiss(animated: false) }
@@ -2109,6 +2145,11 @@ final class TouchTests: XCTestCase {
         }
         XCTAssertTrue(mouseOpened)
         XCTAssertFalse(root.trackpad.expanded)
+        let mousePicker = try await openTouchSettings(root)
+        XCTAssertFalse(mousePicker.isEnabled)
+        XCTAssertEqual(mousePicker.selectedSegmentIndex, 1)
+        await dismissTouchSettings(root)
+        XCTAssertTrue(root.trackpad.controllerVisible)
         let dockButton = try XCTUnwrap(findView(UIButton.self, id: "trackpadDock", in: root.trackpad))
         dockButton.sendActions(for: .touchUpInside)
         let mouseDocked = await waitUntil(3) {
@@ -2136,6 +2177,11 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(root.lockedDisplay)
         XCTAssertTrue(root.trackpad.isHidden)
         XCTAssertTrue(root.cursor.isHidden)
+        let lockedPicker = try await openTouchSettings(root)
+        XCTAssertFalse(lockedPicker.isEnabled)
+        XCTAssertEqual(lockedPicker.selectedSegmentIndex, 0)
+        await dismissTouchSettings(root)
+        XCTAssertTrue(root.lockedDisplay)
         lockButton.sendActions(for: .touchUpInside)
         XCTAssertFalse(root.lockedDisplay)
         let trackpadAfterUnlock = await waitUntil(3) {

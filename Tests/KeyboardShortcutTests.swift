@@ -53,11 +53,23 @@ final class KeyboardShortcutTests: XCTestCase {
         let buttons = grid.subviews.compactMap { $0 as? KeyboardPressButton }
         XCTAssertEqual(buttons.count, 18)
         XCTAssertEqual(Set(buttons.compactMap { $0.accessibilityIdentifier }).count, buttons.count)
+        XCTAssertEqual(buttons.map { $0.currentTitle ?? "" }, [
+            "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+A", "Ctrl+Z", "Ctrl+S",
+            "Alt+F4", "Ctrl+W", "Win+D", "Win+Tab", "Win+P", "Alt+Shift",
+            "Alt+Tab", "Ctrl+Alt+Del", "Ctrl+F", "Ctrl+Shift+Esc", "Win+R", "Win+E"
+        ])
         for size in [CGSize(width: 320, height: 204), CGSize(width: 800, height: 218)] {
             keys.view.frame = CGRect(origin: .zero, size: size)
             keys.view.layoutIfNeeded()
             XCTAssertEqual(grid.bounds.width, grid.contentSize.width, accuracy: 1)
+            if size.width == 320 {
+                XCTAssertGreaterThan(grid.contentSize.height, grid.bounds.height)
+                XCTAssertTrue(buttons.allSatisfy {
+                    $0.frame.minY >= grid.bounds.height - 0.5 || $0.frame.maxY <= grid.bounds.height + 0.5
+                })
+            }
             for (i, button) in buttons.enumerated() {
+                XCTAssertEqual(button.titleLabel?.numberOfLines, 1)
                 XCTAssertTrue(button.accessibilityLabel?.contains("，") == true)
                 XCTAssertGreaterThanOrEqual(button.bounds.height, 44)
                 XCTAssertGreaterThanOrEqual(button.bounds.width, 90)

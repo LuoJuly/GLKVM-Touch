@@ -1,6 +1,13 @@
 import UIKit
 
 final class Preferences: UIViewController {
+    struct SessionTouch {
+        let direct: Bool
+        let disabledReason: String?
+        let select: (Bool) -> Bool
+    }
+
+    var sessionTouch: SessionTouch?
     var changed: () -> Void = {}
     var hardwareTitle: String?
     var hardwareAction: (() -> Void)?
@@ -32,10 +39,37 @@ final class Preferences: UIViewController {
         done.widthAnchor.constraint(equalToConstant: 44).isActive = true
         done.heightAnchor.constraint(equalToConstant: 44).isActive = true
         done.configuration?.baseForegroundColor = ThemePalette.accent
-        let header = UIStackView(arrangedSubviews: [textLabel("触控板与指针", 24, .bold, ThemePalette.text), done])
+        let title = sessionTouch == nil ? "触控板与指针" : "触控设置"
+        let header = UIStackView(arrangedSubviews: [textLabel(title, 24, .bold, ThemePalette.text), done])
         header.axis = .horizontal
         header.alignment = .center
         stack.addArrangedSubview(header)
+
+        if let sessionTouch {
+            let picker = UISegmentedControl(items: ["直接触摸", "触控板"])
+            picker.accessibilityIdentifier = "sessionTouchMode"
+            picker.accessibilityLabel = "手指操作"
+            picker.selectedSegmentTintColor = ThemePalette.accent
+            picker.backgroundColor = ThemePalette.field
+            picker.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+            picker.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            var selected = sessionTouch.direct ? 0 : 1
+            picker.selectedSegmentIndex = selected
+            picker.isEnabled = sessionTouch.disabledReason == nil
+            picker.addAction(UIAction { [weak picker] _ in
+                guard let picker else { return }
+                guard picker.isEnabled, sessionTouch.select(picker.selectedSegmentIndex == 0) else {
+                    picker.selectedSegmentIndex = selected
+                    return
+                }
+                selected = picker.selectedSegmentIndex
+            }, for: .valueChanged)
+            stack.addArrangedSubview(picker)
+            if let reason = sessionTouch.disabledReason {
+                stack.setCustomSpacing(6, after: picker)
+                stack.addArrangedSubview(textLabel(reason, 13, .regular, ThemePalette.secondaryText))
+            }
+        }
 
         stack.addArrangedSubview(textLabel("外观", 18, .semibold, ThemePalette.accent))
         ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
@@ -121,7 +155,17 @@ final class Preferences: UIViewController {
 
         stack.addArrangedSubview(textLabel("操作提示", 18, .semibold, ThemePalette.accent))
         let tips = textLabel(
-            "触控板：单指滑动移动指针，轻点左击，双击两次左击；短按后移动为左键拖动，长按停留后松开为右击。点鼠标图标打开紧凑虚拟鼠标，点箭头展开 L/R 和滚轮，拖动九点区移动指针，点 × 收回。\n手势：双指轻点右击，双指平行滑动滚动，双指捏合缩放本地视图，三指拖动平移。画面超出屏幕时，点左上角「恢复」可完整显示桌面。\n锁和鼠标图标可分别自由拖动，松手后吸附回右侧并自动避让，位置仅本次会话有效。右下角悬浮栏固定，可在「更多操作」中切换触控板或直接触摸，并开关外接键鼠；开启外接键鼠时触控仍可使用，实体键鼠与触控可同时操作。其他操作请看「手势帮助」。\n外观可选跟随系统、白天或黑夜；画质、分辨率与 EDID 可在原生桌面的「右侧悬浮栏 → 会话设置」中调整。设置仅保存在本机，指针大小固定。",
+            """
+            每次连接默认直接触摸，点哪里就点击哪里。在「更多操作 → 触控设置」可切换到触控板，仅本次会话生效。开启外接键鼠后仍可触摸。
+
+            使用触控板时，单指滑动移动指针，轻点左击，轻点两次双击。短按后移动可拖动，长按后松开可右击。
+
+            点鼠标图标打开虚拟鼠标，拖动九点区移动指针，点箭头展开左右键和滚轮。点 × 收回并恢复之前的操作模式。
+
+            双指轻点右击，双指平行滑动滚动，双指捏合缩放画面，三指拖动平移。点左上角「恢复」可完整显示桌面。更多手势见「手势帮助」。
+
+            锁和鼠标图标松手后吸附到右侧，位置仅本次会话有效。右下角悬浮栏固定。原生桌面的画质、分辨率与 EDID 可在「会话设置」中调整。
+            """,
             14, .regular, ThemePalette.secondaryText)
         stack.addArrangedSubview(tips)
     }

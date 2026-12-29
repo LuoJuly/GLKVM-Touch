@@ -282,6 +282,43 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(KeyboardInput.chord("÷"), ["NumpadDivide"])
     }
 
+    func testCompactKeyboardUsesLowerEdgeAndKeepsPageControlsClear() throws {
+        let keys = Keys(compact: true)
+        let pager = try XCTUnwrap(findView(UIScrollView.self, id: "pcKeyPager", in: keys.view))
+        let pageButton = try XCTUnwrap(findView(UIButton.self, id: "keyboardPage-0", in: keys.view))
+        func button(_ name: String) throws -> UIButton {
+            try XCTUnwrap(findView(UIButton.self, id: "compactKey-" + name, in: pager))
+        }
+        let tab = try button("Tab"), space = try button("空格"), enter = try button("回车")
+        for size in [CGSize(width: 440, height: 956), CGSize(width: 568, height: 320),
+                     CGSize(width: 320, height: 568), CGSize(width: 768, height: 1024)] {
+            keys.view.frame = CGRect(x: 0, y: 0, width: size.width, height: Keys.compactPanelHeight(for: size))
+            keys.view.layoutIfNeeded()
+            let strip = pageButton.convert(pageButton.bounds, to: keys.view)
+            let bottom = space.convert(space.bounds, to: keys.view)
+            XCTAssertEqual(pager.frame.maxY, strip.minY, accuracy: 1)
+            XCTAssertEqual(bottom.maxY, strip.minY, accuracy: 1)
+            XCTAssertLessThanOrEqual(strip.maxY, keys.view.bounds.maxY - 2)
+            XCTAssertLessThanOrEqual(keys.view.bounds.maxY - bottom.maxY, 28.5)
+            XCTAssertGreaterThan(tab.bounds.width, 40)
+            XCTAssertEqual(space.bounds.width, tab.bounds.width * 2.5, accuracy: 2)
+            XCTAssertEqual(enter.bounds.width, tab.bounds.width * 1.5, accuracy: 2)
+            XCTAssertGreaterThanOrEqual(space.bounds.height, 16)
+        }
+        var sent: [[String]] = []
+        keys.send = { sent.append($0) }
+        for (digit, shifted) in KeyboardInput.digits {
+            let number = try button(String(digit))
+            XCTAssertEqual(number.accessibilityHint, "Shift " + String(shifted))
+            try button("Shift").sendActions(for: .touchUpInside)
+            number.sendActions(for: .touchUpInside)
+            XCTAssertEqual(sent.last, ["ShiftLeft", "Digit" + String(digit)])
+        }
+        space.sendActions(for: .touchUpInside)
+        enter.sendActions(for: .touchUpInside)
+        XCTAssertEqual(Array(sent.suffix(2)), [["Space"], ["Enter"]])
+    }
+
     func testKeyboardPagingPreservesChordsAndDoesNotSendCancelledPresses() throws {
         let keys = Keys(compact: true)
         var sent: [[String]] = []

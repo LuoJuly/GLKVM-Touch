@@ -2,6 +2,7 @@ import UIKit
 
 // The stream accepts physical key codes. Each inner array is one chord.
 enum KeyboardInput {
+    static let digits = Array(zip("1234567890", "!@#$%^&*()"))
     static let symbols: [(String, String, String)] = [
         ("\u{60}", "~", "Backquote"), ("-", "_", "Minus"), ("=", "+", "Equal"),
         ("\\", "|", "Backslash"), ("[", "{", "BracketLeft"), ("]", "}", "BracketRight"),
@@ -25,7 +26,7 @@ enum KeyboardInput {
             result[String(ch)] = ["Key" + upper]
             result[upper] = ["ShiftLeft", "Key" + upper]
         }
-        for (digit, symbol) in zip("1234567890", "!@#$%^&*()") {
+        for (digit, symbol) in digits {
             let code = "Digit" + String(digit)
             result[String(digit)] = [code]
             result[String(symbol)] = ["ShiftLeft", code]

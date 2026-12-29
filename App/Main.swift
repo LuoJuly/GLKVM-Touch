@@ -1194,18 +1194,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 self?.toggleHardware()
             })
         }
-        let trackpadTitle: String
-        if lockedDisplay {
-            trackpadTitle = "触控方式：直接触摸（已锁定）"
-        } else if directTouch {
-            trackpadTitle = "触控方式：直接触摸"
-        } else {
-            trackpadTitle = "触控方式：触控板"
-        }
-        items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
-                                     destructive: false) { [weak self] in
-            self?.toggleDirectTouch()
-        })
         let lockedTitle = lockedDisplay ? "退出锁定显示模式" : "锁定显示模式（Windows 手势）"
         items.append(LiveMenuAction(id: "lock", icon: lockedDisplay ? "lock.open.fill" : "lock.fill",
                                      title: lockedTitle, destructive: false) { [weak self] in
@@ -1490,13 +1478,27 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         let sheet = Preferences()
-        if console?.ready == true, console?.isDesktopActive == true {
+        if let site = console, site.ready, site.isDesktopActive, !site.loading {
+            let reason: String?
+            if lockedDisplay {
+                reason = "显示已锁定，解锁后可切换。"
+            } else if trackpad.controllerVisible {
+                reason = "收回虚拟鼠标后可切换。"
+            } else {
+                reason = nil
+            }
+            sheet.sessionTouch = .init(direct: directTouch, disabledReason: reason) { [weak self, weak site] direct in
+                guard let self, let site, self.console === site, site.ready, site.isDesktopActive,
+                      !site.loading, !self.lockedDisplay, !self.trackpad.controllerVisible else { return false }
+                if self.directTouch != direct { self.toggleDirectTouch() }
+                return self.directTouch == direct
+            }
             sheet.hardwareTitle = capturing ? "退出外接键鼠模式" : "开启外接键鼠模式"
             sheet.hardwareAction = { [weak self] in self?.toggleHardware() }
-        }
-        if console?.ready == true, console?.isDesktopActive == true, !capturing, !lockedDisplay {
-            sheet.trimTitle = "框选画面范围"
-            sheet.trimAction = { [weak self] in self?.beginTrim() }
+            if !capturing, !lockedDisplay {
+                sheet.trimTitle = "框选画面范围"
+                sheet.trimAction = { [weak self] in self?.beginTrim() }
+            }
         }
         sheet.changed = { [weak self] in self?.refresh() }
         sheet.sheetPresentationController?.prefersGrabberVisible = true
