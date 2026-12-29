@@ -1,33 +1,41 @@
+<img src="App/Resources/Assets.xcassets/AppIcon.appiconset/Icon.png" width="76" alt="GLKVM Touch app icon">
+
 # GLKVM Touch
 
-**English** · [简体中文](README.md)
+**English** · [简体中文](README.md) · [Quick start](#quick-start) · [Desktop controls](#desktop-controls) · [Documentation](docs/details.en.md)
 
-![UI design preview: connection, quick bar, and More actions](docs/preview.png)
+Control a GLKVM desktop from your iPhone or iPad with gestures, a virtual mouse and an on-screen keyboard. This unofficial client requires iOS or iPadOS 16 or later.
 
-*UI design preview · Connection, quick bar, and More actions (design illustration, not screenshots)*
+![Local connection, a zoomed desktop with Restore at top left, and the remote keyboard in dark mode](docs/preview.png)
 
-GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device's remote desktop from an iPhone or iPad.
-
-## Features
-
-- **Cloud and local access**: sign in to a China cloud account and pick a device, connect directly over HTTPS on the same network (IP / `.local`), or use fully offline practice mode.
-- **Three viewing options**: native video is the default for local and device-relay connections; the admin password sheet offers Automatic / Direct H.264 / WebRTC / WebKit. Automatic tries H.264 first and falls back to WebRTC exactly once; WebKit full webpage remains an explicit fallback.
-- **Desktop controls**: a transparent relative trackpad and direct touch share tap, double-tap, right-click, drag, scroll, pinch, and pan gestures; tap the mouse icon to open the virtual mouse and × to dock it. Drag the lock and mouse buttons independently for the current session.
-- **Optional locked display**: freezes local zoom/pan and switches to absolute touch with Windows gestures (Win+Tab, Win+D, Win+Ctrl+arrows, Ctrl+wheel zoom); tap the padlock to toggle it. The icon shows the current state.
-- **Session settings** let you rotate the native desktop and select Adaptive, Best Picture Quality or Original Pixel. Open Session Settings from the floating toolbar to adjust the stream, EDID or HDMI OUT screen privacy on supported devices. Device changes require confirmation and are checked by reading the settings back.
-- **Appearance and help**: System / Light / Dark appearance is available at the top of the Home Settings tab and in session; includes gesture help cards, on-screen keyboard, long-press loupe, and sanitized diagnostics.
-- **Remote keyboard** provides press highlights and haptics. Swipe left on PC for function keys and right to return, or tap a page indicator. The other tabs offer shortcuts and the built-in iPhone or iPad keyboard. The remote receives US keyboard codes. For Chinese, enable Pinyin on the computer, type on the phone's English keyboard and choose candidates on the computer.
-- **Connection Status** on the floating toolbar shows the active transport, first frame, and input route. Logs exclude passwords, tokens, and URLs.
+*UI illustration showing local connection, desktop controls in light mode and the PC keyboard in dark mode, from left to right.*
 
 ## Quick start
 
-1. On Home choose Cloud to sign in and pick a device, or Local to enter the device's HTTPS address.
-2. Open the device and enter the device admin password (user `admin`); optionally enable Remember Password to store it in the local Keychain, or choose WebKit to open the webpage directly.
-3. The lower-right toolbar stays open until you tap ×. Tap the hand to switch between trackpad and direct touch. Enable external input in More actions → Touch Settings.
-4. Building from source requires macOS, Xcode (iOS 16+ SDK), and XcodeGen: run `xcodegen generate`, then sign with your own Team, Bundle ID, and provisioning profile. The repository's unsigned [build workflow](.github/workflows/ipa.yml) produces the unsigned IPA and checksum; when re-signing, also sign the embedded `Frameworks/WebRTC.framework`.
+1. On the same network, use Local to discover a device or enter its IP address or `.local` hostname. Use HTTPS with a trusted certificate. For remote access, sign in to the China cloud service and choose a device.
+2. Enter the device password for `admin`. Remember Password stores it in the local Keychain.
+3. Choose a video transport. Automatic tries Direct H.264 first and falls back to WebRTC once. Select WebKit to use the web console.
 
-## Notes and license
+Try gestures without hardware under Settings → Offline Practice. Home Settings also offers System, Light and Dark appearance and sanitized logs.
 
-- This project is independent of GL.iNet and the WebRTC project; available features depend on device firmware support. Direct H.264 is video-only. Device & Media includes optional WebRTC audio, microphone, USB mouse settings, power controls and virtual media. Camera forwarding depends on firmware. Choose the vendor FEC mode in the full web console.
-- Licensed under the [Noncommercial Source-Sharing License 1.0](LICENSE); third-party components and WebRTC keep their own terms. See [App/Resources/WebRTC-LICENSE.txt](App/Resources/WebRTC-LICENSE.txt) for the WebRTC notice.
-- See [Technical details](docs/details.en.md) for full protocol constraints, build, and test notes; the UI preview image is a design illustration only.
+## Desktop controls
+
+| Task | Action |
+| --- | --- |
+| Zoom, pan and fit | Pinch to zoom and drag with three fingers to pan. When the desktop extends beyond the viewport, tap Restore (恢复) at the top left to center the entire desktop and keep the cursor on the same remote point. The button disappears when the desktop fits. |
+| Click, drag and scroll | Tap or double-tap with one finger. Hold still and release or tap with two fingers to right-click. Press briefly and move to drag. Swipe with two fingers to scroll. |
+| Switch touch modes | Tap the hand at the bottom right to switch between relative trackpad and direct touch. Enable a physical keyboard and mouse separately under More → Touch Settings. |
+| Use the virtual mouse | Tap the mouse at the top right to expand it and × on the mouse to dock it. Move the lock and mouse buttons independently for the current session. |
+| Lock the display | The padlock shows the current state. Locking freezes local zoom and pan, hides Restore, and enables direct touch and Windows gestures. Pinching sends Ctrl + wheel to the remote app. |
+| Enter text and shortcuts | Swipe left on PC for function keys and right to return. Select Shortcuts or System for the built-in iOS keyboard. Keys provide highlights and haptics. |
+
+The translucent toolbar stays at the bottom right until you collapse it with ×. Connection Status shows the transport, first frame and input channel. On native connections, Session Settings controls rotation, scaling, streaming, EDID and HDMI OUT privacy. Restore switches Original Pixel to Adaptive if the desktop would otherwise remain cropped.
+
+- More → Device & Media includes WebRTC audio, microphone, USB mouse settings, Wake-on-LAN, power controls and virtual media. Availability depends on hardware and firmware. Direct H.264 carries video only. Camera forwarding requires firmware support. Select FEC in the official web console.
+- Show Full Webpage is available only in WebKit. The remote computer receives US keyboard codes. For Chinese input, enable Pinyin on the computer, type with the English keyboard on your phone and select candidates on the computer.
+
+## Build and license
+
+Install Xcode and XcodeGen on macOS, run `xcodegen generate`, then sign with your own Team, Bundle ID and provisioning profile. The [build workflow](.github/workflows/ipa.yml) produces an unsigned IPA and a SHA-256 checksum. When re-signing, sign the embedded `Frameworks/WebRTC.framework` as well.
+
+This project is independent of GL.iNet and the WebRTC project. It uses the [Noncommercial Source-Sharing License 1.0](LICENSE). Third-party terms apply separately. See the [WebRTC notices](App/Resources/WebRTC-LICENSE.txt).
