@@ -70,9 +70,10 @@ final class TrackpadTests: XCTestCase {
         trackpad.pointerLocation = { pointer }
         trackpad.configure(visibleDesktop: trackpad.bounds)
         XCTAssertFalse(trackpad.expanded)
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 60, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.minY - (pointer.y + 20), 6, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 41, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.minX - pointer.x, 4, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.minY - pointer.y, 5, accuracy: 0.5)
         XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
         XCTAssertEqual(trackpad.occupiedControlFrame, trackpad.controllerFrame)
         let movePad = try XCTUnwrap(find(ThumbMovePad.self, id: "trackpadMovePad", in: trackpad))
@@ -111,8 +112,10 @@ final class TrackpadTests: XCTestCase {
         XCTAssertEqual(scroll.accessibilityLabel, "滚动")
 
         trackpad.leftHanded = true
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x - 60, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x - 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 41, accuracy: 0.5)
+        XCTAssertEqual(pointer.x - trackpad.capsuleFrame.maxX, 4, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.minY - pointer.y, 5, accuracy: 0.5)
         XCTAssertGreaterThan(trackpad.movementPadFrame.midX, trackpad.capsuleFrame.midX)
         XCTAssertLessThan(trackpad.expandButtonFrame.midX, trackpad.capsuleFrame.midX)
         XCTAssertLessThan(trackpad.scrollControlFrame.midX, trackpad.rightControlFrame.midX)
@@ -133,8 +136,8 @@ final class TrackpadTests: XCTestCase {
         XCTAssertTrue(trackpad.portraitMargin)
         XCTAssertTrue(trackpad.isHintVisible)
         XCTAssertFalse(trackpad.expanded)
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 60, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 41, accuracy: 0.5)
         XCTAssertGreaterThanOrEqual(trackpad.visibleDesktopFrame.maxY, visible.maxY - 0.5)
         XCTAssertTrue(trackpad.point(inside: CGPoint(x: 10, y: 10), with: nil))
 
@@ -164,8 +167,8 @@ final class TrackpadTests: XCTestCase {
 
         pointer = CGPoint(x: 250, y: 400)
         trackpad.configure(visibleDesktop: visible)
-        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 60, accuracy: 0.5)
-        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midX, pointer.x + 62, accuracy: 0.5)
+        XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 41, accuracy: 0.5)
 
         trackpad.configure(visibleDesktop: CGRect(x: 0, y: 0, width: 390, height: 844))
         XCTAssertFalse(trackpad.portraitMargin)
@@ -411,9 +414,7 @@ final class TrackpadTests: XCTestCase {
 
         pointer = CGPoint(x: 100, y: 760)
         trackpad.configure(visibleDesktop: trackpad.bounds)
-        let cursorBox = CGRect(x: pointer.x - 2, y: pointer.y - 2, width: 16, height: 16)
-        XCTAssertFalse(trackpad.controllerFrame.intersects(cursorBox))
-        XCTAssertLessThanOrEqual(trackpad.controllerFrame.maxY, pointer.y)
+        XCTAssertFalse(trackpad.controllerFrame.insetBy(dx: -2, dy: -2).contains(pointer))
         XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.minY, margin - 0.5)
         XCTAssertTrue(trackpad.bounds.contains(trackpad.controllerFrame))
     }

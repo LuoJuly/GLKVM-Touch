@@ -75,6 +75,132 @@ private func stationaryReference(for view: UIView) -> UIView {
     return root
 }
 
+private enum TrackpadAppearance {
+    static let surfaceFill = UIColor.white.withAlphaComponent(0.20)
+    static let controlFill = UIColor.clear
+    static let outline = UIColor(white: 0.45, alpha: 0.38)
+    static let activeOutlineAlpha: CGFloat = 0.85
+
+    static func foreground(for traits: UITraitCollection) -> UIColor {
+        ThemePalette.text.resolvedColor(with: traits)
+    }
+
+    static func accent(for traits: UITraitCollection) -> UIColor {
+        mint.resolvedColor(with: traits)
+    }
+
+    static func halo(for traits: UITraitCollection) -> UIColor {
+        traits.userInterfaceStyle == .dark ? .black : .white
+    }
+
+    static func applyHalo(to layer: CALayer, traits: UITraitCollection, opacity: Float) {
+        layer.shadowColor = halo(for: traits).cgColor
+        layer.shadowOpacity = opacity
+        layer.shadowRadius = 1
+        layer.shadowOffset = .zero
+        layer.rasterizationScale = max(1, traits.displayScale)
+    }
+}
+
+private final class TrackpadDockButton: UIButton {
+    static let hitSize: CGFloat = 44
+    static let diskDiameter: CGFloat = 20
+    static let markSize: CGFloat = 10
+    static let visualEdgeOffset: CGFloat = 10
+    static let visualTopOffset: CGFloat = 10
+
+    private let diskLayer = CAShapeLayer()
+    private let markLayer = CAShapeLayer()
+
+    var leftHanded = false {
+        didSet {
+            guard leftHanded != oldValue else { return }
+            setNeedsLayout()
+        }
+    }
+
+    var visualCenter: CGPoint {
+        CGPoint(x: leftHanded ? bounds.width - Self.visualEdgeOffset : Self.visualEdgeOffset,
+                y: Self.visualTopOffset)
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        layer.masksToBounds = false
+        isAccessibilityElement = true
+        accessibilityTraits = [.button]
+        diskLayer.masksToBounds = false
+        markLayer.masksToBounds = false
+        markLayer.fillColor = UIColor.clear.cgColor
+        layer.addSublayer(diskLayer)
+        layer.addSublayer(markLayer)
+        applyAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            applyAppearance()
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        applyAppearance()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let center = visualCenter
+        let diskSide = Self.diskDiameter
+        let markSide = Self.markSize
+        let diskBounds = CGRect(x: 0, y: 0, width: diskSide, height: diskSide)
+        let markBounds = CGRect(x: 0, y: 0, width: markSide, height: markSide)
+        let half = markSide / 2 - 0.5
+        let markCenter = CGPoint(x: markBounds.midX, y: markBounds.midY)
+        let markPath = UIBezierPath()
+        markPath.move(to: CGPoint(x: markCenter.x - half, y: markCenter.y - half))
+        markPath.addLine(to: CGPoint(x: markCenter.x + half, y: markCenter.y + half))
+        markPath.move(to: CGPoint(x: markCenter.x - half, y: markCenter.y + half))
+        markPath.addLine(to: CGPoint(x: markCenter.x + half, y: markCenter.y - half))
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        diskLayer.bounds = diskBounds
+        diskLayer.position = center
+        diskLayer.path = UIBezierPath(ovalIn: diskBounds).cgPath
+        markLayer.bounds = markBounds
+        markLayer.position = center
+        markLayer.path = markPath.cgPath
+        markLayer.lineWidth = 1.5
+        markLayer.lineCap = .round
+        markLayer.lineJoin = .round
+        CATransaction.commit()
+    }
+
+    private func applyAppearance() {
+        let traits = traitCollection
+        let disk = UIColor(white: 0.42, alpha: isHighlighted ? 0.74 : 0.50)
+            .resolvedColor(with: traits)
+        let scale = max(1, traits.displayScale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        diskLayer.fillColor = disk.cgColor
+        diskLayer.contentsScale = scale
+        markLayer.strokeColor = UIColor.white.cgColor
+        markLayer.contentsScale = scale
+        markLayer.shadowColor = UIColor.black.cgColor
+        markLayer.shadowOpacity = 0.45
+        markLayer.shadowRadius = 1.2
+        markLayer.shadowOffset = .zero
+        markLayer.rasterizationScale = scale
+        CATransaction.commit()
+    }
+}
+
 final class TrackpadControlButton: UIControl {
     var onDown: ((CGPoint) -> Void)?
     var onMove: ((CGPoint, CGPoint, TimeInterval) -> Void)?
@@ -90,16 +216,15 @@ final class TrackpadControlButton: UIControl {
         isMultipleTouchEnabled = false
         layer.cornerRadius = 15
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
-        backgroundColor = ThemePalette.field.withAlphaComponent(0.86)
-        caption.textColor = ThemePalette.text
+        layer.borderWidth = 0.7
         caption.font = .systemFont(ofSize: 16, weight: .bold)
         caption.textAlignment = .center
         caption.isUserInteractionEnabled = false
+        caption.backgroundColor = .clear
         addSubview(caption)
         isAccessibilityElement = true
         accessibilityTraits = [.button]
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -119,23 +244,27 @@ final class TrackpadControlButton: UIControl {
         caption.frame = bounds.insetBy(dx: 4, dy: 4)
     }
 
+    private func applyAppearance() {
+        let traits = traitCollection
+        let accent = TrackpadAppearance.accent(for: traits)
+        let outline = (isHighlighted ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
+                                     : TrackpadAppearance.outline).resolvedColor(with: traits)
+        caption.textColor = TrackpadAppearance.foreground(for: traits)
+        TrackpadAppearance.applyHalo(to: caption.layer, traits: traits, opacity: 0.85)
+        backgroundColor = isHighlighted ? accent.withAlphaComponent(0.26) : TrackpadAppearance.controlFill
+        layer.borderColor = outline.cgColor
+    }
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        caption.textColor = ThemePalette.text
-        backgroundColor = isHighlighted ? mint.withAlphaComponent(0.26) : ThemePalette.field.withAlphaComponent(0.86)
-        layer.borderColor = (isHighlighted ? mint : ThemePalette.border)
-            .resolvedColor(with: traitCollection).cgColor
+        applyAppearance()
     }
+
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != previousHighlight else { return }
             previousHighlight = isHighlighted
-            alpha = isHighlighted ? 0.78 : 1
-            backgroundColor = isHighlighted
-                ? mint.withAlphaComponent(0.26)
-                : ThemePalette.field.withAlphaComponent(0.86)
-            layer.borderColor = (isHighlighted ? mint : ThemePalette.border)
-                .resolvedColor(with: traitCollection).cgColor
+            applyAppearance()
         }
     }
 
@@ -233,13 +362,20 @@ final class ThumbMovePad: UIControl {
     private func applyAppearance() {
         let active = isHighlighted || longPressed
         let traits = traitCollection
-        let accent = mint.resolvedColor(with: traits)
-        let base = ThemePalette.field.resolvedColor(with: traits)
+        let accent = TrackpadAppearance.accent(for: traits)
+        let outline = (active ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
+                              : TrackpadAppearance.outline).resolvedColor(with: traits)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        backgroundColor = active ? accent.withAlphaComponent(0.18) : base.withAlphaComponent(0.86)
-        layer.borderColor = accent.withAlphaComponent(active ? 0.60 : 0.38).cgColor
+        backgroundColor = active ? accent.withAlphaComponent(0.18) : TrackpadAppearance.controlFill
+        layer.borderWidth = 0.8
+        layer.borderColor = outline.cgColor
         dotsLayer.fillColor = accent.withAlphaComponent(active ? 0.95 : 0.72).cgColor
+        dotsLayer.shadowColor = TrackpadAppearance.halo(for: traits).cgColor
+        dotsLayer.shadowOpacity = 0.6
+        dotsLayer.shadowRadius = 0.8
+        dotsLayer.shadowOffset = .zero
+        dotsLayer.rasterizationScale = max(1, traits.displayScale)
         CATransaction.commit()
     }
 
@@ -355,19 +491,19 @@ final class ThumbScrollPad: UIControl {
         isMultipleTouchEnabled = false
         layer.cornerRadius = 15
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.6
-        layer.borderColor = mint.withAlphaComponent(0.40).resolvedColor(with: traitCollection).cgColor
-        backgroundColor = ThemePalette.accentPale
+        layer.borderWidth = 0.7
         icon.image = UIImage(systemName: "arrow.up.arrow.down",
                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-        icon.tintColor = mint
         icon.contentMode = .center
         icon.isUserInteractionEnabled = false
+        icon.backgroundColor = .clear
+        icon.layer.masksToBounds = false
         addSubview(icon)
         isAccessibilityElement = true
         accessibilityIdentifier = "trackpadScrollPad"
         accessibilityLabel = "滚动"
         accessibilityTraits = [.adjustable]
+        applyAppearance()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -377,22 +513,27 @@ final class ThumbScrollPad: UIControl {
         icon.frame = bounds
     }
 
+    private func applyAppearance() {
+        let traits = traitCollection
+        let accent = TrackpadAppearance.accent(for: traits)
+        let outline = (isHighlighted ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
+                                     : TrackpadAppearance.outline).resolvedColor(with: traits)
+        icon.tintColor = accent
+        TrackpadAppearance.applyHalo(to: icon.layer, traits: traits, opacity: 0.7)
+        backgroundColor = isHighlighted ? accent.withAlphaComponent(0.22) : TrackpadAppearance.controlFill
+        layer.borderColor = outline.cgColor
+    }
+
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != previousHighlight else { return }
             previousHighlight = isHighlighted
-            alpha = isHighlighted ? 0.78 : 1
-            backgroundColor = isHighlighted ? mint.withAlphaComponent(0.22) : ThemePalette.accentPale
-            layer.borderColor = mint.withAlphaComponent(isHighlighted ? 0.78 : 0.40)
-                .resolvedColor(with: traitCollection).cgColor
+            applyAppearance()
         }
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        icon.tintColor = mint
-        backgroundColor = isHighlighted ? mint.withAlphaComponent(0.22) : ThemePalette.accentPale
-        layer.borderColor = mint.withAlphaComponent(isHighlighted ? 0.78 : 0.40)
-            .resolvedColor(with: traitCollection).cgColor
+        applyAppearance()
     }
 
     private func stationaryY(_ touch: UITouch) -> CGFloat {
@@ -427,6 +568,7 @@ final class ThumbScrollPad: UIControl {
 private final class TrackpadSurfaceView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
+        isOpaque = false
         backgroundColor = .clear
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -572,11 +714,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let controller = TrackpadSurfaceView()
     private let capsule = TrackpadSurfaceView()
     private let pill = TrackpadSurfaceView()
-    private let capsuleBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
     private let movePad = ThumbMovePad()
     private let expandButton = UIButton(type: .system)
-    private let dockButton = UIButton(type: .system)
+    private let dockButton = TrackpadDockButton()
     var onDock: (() -> Void)?
     var controllerVisible: Bool { !controller.isHidden }
 
@@ -657,44 +797,44 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         scrollTimer?.cancel()
     }
 
-    private func styleSurface(_ view: UIView, radius: CGFloat, blur: UIVisualEffectView) {
-        view.backgroundColor = .clear
+    private func styleSurface(_ view: UIView, radius: CGFloat) {
+        view.isOpaque = false
+        view.backgroundColor = TrackpadAppearance.surfaceFill
         view.layer.cornerRadius = radius
         view.layer.cornerCurve = .continuous
         view.layer.borderWidth = 0.8
-        view.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
-        view.layer.shadowColor = ThemePalette.scrim.cgColor
-        view.layer.shadowOpacity = 0.22
-        view.layer.shadowRadius = 9
-        view.layer.shadowOffset = CGSize(width: 0, height: 4)
-        blur.isUserInteractionEnabled = false
-        blur.layer.cornerRadius = radius
-        blur.layer.cornerCurve = .continuous
-        blur.layer.masksToBounds = true
-        blur.contentView.backgroundColor = ThemePalette.card.withAlphaComponent(0.72)
-        view.addSubview(blur)
+        view.layer.borderColor = TrackpadAppearance.outline.resolvedColor(with: traitCollection).cgColor
+        view.layer.shadowOpacity = 0
+    }
+
+    private func applySurfaceAppearance() {
+        let traits = traitCollection
+        let outline = TrackpadAppearance.outline.resolvedColor(with: traits).cgColor
+        for surface in [capsule, pill] {
+            surface.backgroundColor = TrackpadAppearance.surfaceFill
+            surface.layer.borderColor = outline
+        }
+        expandButton.tintColor = TrackpadAppearance.accent(for: traits)
+        TrackpadAppearance.applyHalo(to: expandButton.layer, traits: traits, opacity: 0.7)
     }
 
     private func buildController() {
         controller.backgroundColor = .clear
         addSubview(controller)
-        styleSurface(capsule, radius: 28, blur: capsuleBlur)
-        styleSurface(pill, radius: 24, blur: pillBlur)
+        styleSurface(capsule, radius: 28)
+        styleSurface(pill, radius: 24)
         controller.addSubview(capsule)
         controller.addSubview(pill)
         capsule.addSubview(movePad)
         expandButton.accessibilityIdentifier = "trackpadControllerExpand"
-        expandButton.tintColor = mint
         expandButton.backgroundColor = .clear
+        expandButton.isOpaque = false
+        expandButton.layer.masksToBounds = false
         expandButton.addAction(UIAction { [weak self] _ in self?.toggleExpanded() }, for: .touchUpInside)
         capsule.addSubview(expandButton)
         dockButton.accessibilityIdentifier = "trackpadDock"
         dockButton.accessibilityLabel = "收回虚拟鼠标到侧边"
-        dockButton.setImage(UIImage(systemName: "xmark.circle.fill",
-                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 23)), for: .normal)
-        dockButton.tintColor = ThemePalette.text
-        dockButton.backgroundColor = ThemePalette.floatingButton
-        dockButton.layer.cornerRadius = 18
+        dockButton.backgroundColor = .clear
         dockButton.addAction(UIAction { [weak self] _ in self?.onDock?() }, for: .touchUpInside)
         controller.addSubview(dockButton)
 
@@ -716,8 +856,6 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
         configureControl(leftButton, title: "L", id: "trackpadLeft", label: "左键", button: 0)
         configureControl(rightButton, title: "R", id: "trackpadRight", label: "右键", button: 2)
-        leftButton.backgroundColor = ThemePalette.field.withAlphaComponent(0.86)
-        rightButton.backgroundColor = ThemePalette.field.withAlphaComponent(0.86)
         leftButton.layer.cornerRadius = 13
         rightButton.layer.cornerRadius = 13
         leftButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
@@ -729,6 +867,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         pill.addSubview(rightButton)
         pill.addSubview(scrollPad)
         pill.isHidden = true
+        applySurfaceAppearance()
         updateExpandButton()
         layoutController()
     }
@@ -816,19 +955,17 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let capsuleSize = CGSize(width: 116, height: 72)
         let pillSize = CGSize(width: 184, height: 52)
         let gap: CGFloat = 5
-        let controllerSize = CGSize(width: onDock == nil ? (expanded ? pillSize.width : capsuleSize.width) : 192,
+        let controllerSize = CGSize(width: onDock == nil ? (expanded ? pillSize.width : capsuleSize.width) : 204,
                                     height: capsuleSize.height + (expanded ? gap + pillSize.height : 0))
         let pointer = pointerLocation?() ?? bounds.center
-        let arrowSize = CGSize(width: 12, height: 20)
-        let arrowSpacing: CGFloat = 6
-        let cursorBox = CGRect(x: pointer.x - arrowSize.width - arrowSpacing,
-                               y: pointer.y - arrowSize.height - arrowSpacing,
-                               width: arrowSize.width * 2 + arrowSpacing * 2,
-                               height: arrowSize.height * 2 + arrowSpacing * 2)
         let margin: CGFloat = 8
         let side: CGFloat = leftHanded ? -1 : 1
-        let offsetX: CGFloat = 60
-        let pointerGap: CGFloat = 26
+        let offsetX: CGFloat = 62
+        let pointerGap: CGFloat = 5
+        let cursorMargin: CGFloat = 2
+        func trapsPointer(_ frame: CGRect) -> Bool {
+            frame.insetBy(dx: -cursorMargin, dy: -cursorMargin).contains(pointer)
+        }
         let maxOriginX = max(margin, bounds.width - margin - controllerSize.width)
         let maxOriginY = max(margin, bounds.height - margin - controllerSize.height)
         func clamped(_ origin: CGPoint) -> CGPoint {
@@ -852,7 +989,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             }
         }
         let preferredFrame = CGRect(origin: preferred, size: controllerSize)
-        if overlap(preferredFrame) > 0.5 || preferredFrame.intersects(cursorBox) {
+        if overlap(preferredFrame) > 0.5 || trapsPointer(preferredFrame) {
             var candidates = [below, above, mirroredBelow, mirroredAbove]
             for frame in avoidFrames where !frame.isNull && !frame.isEmpty {
                 candidates.append(CGPoint(x: preferred.x,
@@ -866,7 +1003,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
                 let frame = CGRect(origin: candidate, size: controllerSize)
                 let avoidArea = overlap(frame)
                 let avoidPenalty: CGFloat = avoidArea > 0.5 ? 3_000_000 + avoidArea : 0
-                let cursorPenalty: CGFloat = frame.intersects(cursorBox) ? 2_000_000 : 0
+                let cursorPenalty: CGFloat = trapsPointer(frame) ? 2_000_000 : 0
                 let score = avoidPenalty + cursorPenalty +
                     hypot(candidate.x - preferred.x, candidate.y - preferred.y)
                 if score < bestScore {
@@ -878,7 +1015,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         controllerFrame = CGRect(origin: origin, size: controllerSize)
         controller.frame = controllerFrame
         dockButton.isHidden = onDock == nil
-        dockButton.frame = CGRect(x: leftHanded ? 0 : controllerSize.width - 36, y: 0, width: 36, height: 36)
+        dockButton.leftHanded = leftHanded
+        let dockHit = TrackpadDockButton.hitSize
+        dockButton.frame = CGRect(x: leftHanded ? 0 : controllerSize.width - dockHit, y: 0,
+                                  width: dockHit, height: dockHit)
+        dockButton.layoutIfNeeded()
         let capsuleX = (controllerSize.width - capsuleSize.width) / 2
         capsule.frame = CGRect(x: capsuleX, y: 0, width: capsuleSize.width, height: capsuleSize.height)
         if expanded {
@@ -890,10 +1031,6 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             pill.frame = .zero
             pill.isHidden = true
         }
-        capsuleBlur.frame = capsule.bounds
-        pillBlur.frame = pill.bounds
-        capsule.layer.shadowPath = UIBezierPath(roundedRect: capsule.bounds, cornerRadius: 28).cgPath
-        pill.layer.shadowPath = UIBezierPath(roundedRect: pill.bounds, cornerRadius: 24).cgPath
         if leftHanded {
             movePad.frame = CGRect(x: 52, y: 8, width: 56, height: 56)
             expandButton.frame = CGRect(x: 4, y: 14, width: 44, height: 44)
@@ -1515,12 +1652,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         hintLabel.textColor = ThemePalette.secondaryText
-        for surface in [capsule, pill] {
-            surface.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
-        }
-        for blur in [capsuleBlur, pillBlur] {
-            blur.contentView.backgroundColor = ThemePalette.card.withAlphaComponent(0.72)
-        }
+        applySurfaceAppearance()
         movePad.setNeedsDisplay()
         layoutController()
     }

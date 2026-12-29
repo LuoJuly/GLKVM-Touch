@@ -1,6 +1,9 @@
 import UIKit
 
 final class NativeCursorView: UIView {
+    static let arrowSize = CGSize(width: 9, height: 15)
+    private static let geometryScale: CGFloat = 0.75
+
     private(set) var tipPosition = CGPoint.zero
     private(set) var inkSize = CGSize.zero
     private(set) var pixelScale: CGFloat = 0
@@ -27,10 +30,11 @@ final class NativeCursorView: UIView {
             isHidden = true
             return
         }
-        inkSize = CGSize(width: 12 * pixelScale, height: 20 * pixelScale)
+        inkSize = CGSize(width: Self.arrowSize.width * pixelScale,
+                         height: Self.arrowSize.height * pixelScale)
         let local = CGPoint(x: tip.x - clip.minX, y: tip.y - clip.minY)
-        let reach = 12 * pixelScale
-        let vertical = 20 * pixelScale
+        let reach = inkSize.width
+        let vertical = inkSize.height
         flippedX = local.x + reach > bounds.width && local.x - reach >= 0
         flippedY = local.y + vertical > bounds.height && local.y - vertical >= 0
         setNeedsDisplay()
@@ -39,8 +43,9 @@ final class NativeCursorView: UIView {
     override func draw(_ rect: CGRect) {
         guard pixelScale > 0, let context = UIGraphicsGetCurrentContext() else { return }
         let local = CGPoint(x: tipPosition.x - frame.minX, y: tipPosition.y - frame.minY)
-        let sx = flippedX ? -pixelScale : pixelScale
-        let sy = flippedY ? -pixelScale : pixelScale
+        let unit = pixelScale * Self.geometryScale
+        let sx = flippedX ? -unit : unit
+        let sy = flippedY ? -unit : unit
         context.saveGState()
         context.translateBy(x: local.x, y: local.y)
         context.scaleBy(x: sx, y: sy)
