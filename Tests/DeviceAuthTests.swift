@@ -890,6 +890,10 @@ final class DeviceAuthTests: XCTestCase {
             case ("GET", "/api/upgrade/get_edid"):
                 return (try jsonData(["ok": true, "result": ["edid": edidApplied]]),
                         try makeResponse(request, 200))
+            case ("GET", "/api/upgrade/version"):
+                if listMissing { return (Data(), try makeResponse(request, 404)) }
+                return (try jsonData(["ok": true, "result": ["model": "rm10"]]),
+                        try makeResponse(request, 200))
             case ("GET", "/api/upgrade/edid_list"):
                 if listMissing { return (Data(), try makeResponse(request, 404)) }
                 let list: [[String: Any]] = [["name": "Office FHD", "edid": edid]]
@@ -949,6 +953,7 @@ final class DeviceAuthTests: XCTestCase {
             return
         }
         XCTAssertEqual(load.current, "")
+        XCTAssertEqual(load.model, "rm10")
         XCTAssertEqual(load.presets?.count, 1)
         XCTAssertEqual(load.presets?.first?.displayTitle, "Office FHD（1920×1080）")
         XCTAssertNil(load.presetsError)
@@ -992,6 +997,7 @@ final class DeviceAuthTests: XCTestCase {
             return
         }
         XCTAssertNil(missingLoad.presets)
+        XCTAssertNil(missingLoad.model)
         XCTAssertEqual(missingLoad.presetsError, .unavailable)
         listMissing = false
 

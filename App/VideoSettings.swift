@@ -229,9 +229,33 @@ struct NativeEdidPreset: Equatable {
 }
 
 struct NativeEdidLoad {
-    let current: String
+    var current: String
     let presets: [NativeEdidPreset]?
     let presetsError: NativeVideoSettingsError?
+    var model: String? = nil
+
+    var isCometQ: Bool {
+        guard let key = model?.lowercased().filter({ $0.isLetter || $0.isNumber }) else { return false }
+        return ["rmq1", "glrmq1", "cometq"].contains(key)
+    }
+
+    func canApply(_ preset: NativeEdidPreset) -> Bool {
+        !(isCometQ && preset.resolution == "3840×2160")
+    }
+
+    func advice(for preset: NativeEdidPreset) -> String? {
+        if !canApply(preset) { return "Comet Q 最高支持 2K，无法应用 4K 预设。" }
+        if preset.resolution == "3840×2160" {
+            return "请确认 KVM、电脑和连接线支持 4K 30 Hz。切换后可能需要在电脑上选择 3840×2160。"
+        }
+        if preset.edid == NativeDisplayPresets.optional120Code {
+            return "此预设的首选刷新率约为 90 Hz。120 Hz 需在电脑端手动选择，远控串流帧率另行设置。"
+        }
+        if preset.edid.count == 256 {
+            return "这份 128 字节配置未包含音频扩展，电脑可能无法选择 HDMI 音频输出。"
+        }
+        return nil
+    }
 }
 
 enum NativeVideoSettingsParser {
@@ -328,6 +352,11 @@ enum NativeVideoSettingsParser {
         if let status = object["status"] as? String { return status == "success" }
         if let ok = object["ok"] as? Bool { return ok }
         return false
+    }
+
+    static func parseDeviceModel(data: Data, statusCode: Int) throws -> String? {
+        let result = try unwrapResult(data, statusCode: statusCode)
+        return (result["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func parseEdidCurrent(data: Data, statusCode: Int) throws -> String {
@@ -581,21 +610,30 @@ extension NativeKVMDClient {
         }
     }
 
+    private func displayDeviceModel() async -> String? {
+        guard let response = try? await authenticatedAPI(method: "GET", path: "/api/upgrade/version",
+                                                        timeout: 3) else { return nil }
+        return try? NativeVideoSettingsParser.parseDeviceModel(data: response.data, statusCode: response.statusCode)
+    }
+
     func loadEdidSettings() async -> Result<NativeEdidLoad, NativeVideoSettingsError> {
         do {
             let currentResponse = try await authenticatedAPI(method: "GET", path: "/api/upgrade/get_edid", timeout: 12)
             let current = try NativeVideoSettingsParser.parseEdidCurrent(data: currentResponse.data,
                                                                          statusCode: currentResponse.statusCode)
+            async let deviceModel = displayDeviceModel()
             do {
                 let listResponse = try await authenticatedAPI(method: "GET", path: "/api/upgrade/edid_list",
-                                                              timeout: 12)
+                                                              timeout: 5)
                 let presets = try NativeVideoSettingsParser.parseEdidList(data: listResponse.data,
                                                                           statusCode: listResponse.statusCode)
-                return .success(NativeEdidLoad(current: current, presets: presets, presetsError: nil))
+                return .success(NativeEdidLoad(current: current, presets: presets, presetsError: nil,
+                                               model: await deviceModel))
             } catch {
                 let mapped = mapSettingsError(error)
                 if mapped == .stale { return .failure(.stale) }
-                return .success(NativeEdidLoad(current: current, presets: nil, presetsError: mapped))
+                return .success(NativeEdidLoad(current: current, presets: nil, presetsError: mapped,
+                                               model: await deviceModel))
             }
         } catch {
             return .failure(mapSettingsError(error))
@@ -670,7 +708,7 @@ final class SessionSettingsController: UIViewController {
     private var selectedResolution: String?
     private var selectedVencMode: String?
     private var resolutionOptions: [String] = []
-    private var edidPresets: [NativeEdidPreset] = []
+    private var edidSections: [NativeDisplayPresets.Section] = []
     private var videoPresetControl: UISegmentedControl?
     private var fpsField: UITextField?
     private var bitrateField: UITextField?
@@ -1067,7 +1105,7 @@ final class SessionSettingsController: UIViewController {
             "未能读取当前 EDID，暂时无法更改。请重新读取或打开完整网页版。"
         applyEdidButton = nil
         edidButton = nil
-        edidPresets = []
+        edidSections = []
         guard error != .stale else { return }
         addEdidWebLink()
     }
@@ -1372,9 +1410,9 @@ final class SessionSettingsController: UIViewController {
         edidButton = nil
         applyEdidButton = nil
         guard let load = edidLoad else { return }
-        let presets = load.presets ?? []
-        let local = load.presetsError != nil || presets.isEmpty
-        edidPresets = local ? NativeDisplayPresets.fallback(for: load.current) : presets
+        let device = load.presets ?? []
+        edidSections = NativeDisplayPresets.sections(device: device)
+        let edidPresets = edidSections.flatMap(\.presets)
         let currentNormalized = NativeEdidTools.normalize(load.current)
         selectedEdid = NativeVideoSettingsParser.matchingPreset(currentEDID: load.current, presets: edidPresets)
         let currentText: String
@@ -1392,10 +1430,12 @@ final class SessionSettingsController: UIViewController {
         let hint: String
         if edidPresets.isEmpty {
             hint = "已读取当前 EDID，设备预设不可用。可粘贴自定义 EDID 或打开完整网页版。"
-        } else if local {
-            hint = "已读取当前 EDID，设备预设不可用。使用本地预设前，请确认电脑和 KVM 支持所选分辨率和刷新率。"
+        } else if load.isCometQ {
+            hint = "已识别 Comet Q，最高支持 2K。请确认所选规格与设备兼容。"
+        } else if device.isEmpty {
+            hint = "设备预设不可用，已列出本地预设。请确认电脑和 KVM 支持所选分辨率和刷新率。"
         } else {
-            hint = "EDID 告诉电脑可用的显示规格。切换时可能短暂黑屏。"
+            hint = "优先选择设备预设。使用本地预设前，请确认电脑和 KVM 支持所选规格。"
         }
         edidMessage.text = hint
         let field = makeEdidField(current: currentNormalized, hint: hint)
@@ -1403,7 +1443,7 @@ final class SessionSettingsController: UIViewController {
             let button = makeMenuButton(title: "", id: "sessionEdidPreset", actions: [])
             edidButton = button
             rebuildEdidMenu(field: field, hint: hint)
-            edidStack.addArrangedSubview(labeled(local ? "本地预设" : "设备预设", control: button))
+            edidStack.addArrangedSubview(labeled("分辨率与刷新率", control: button))
         }
         edidStack.addArrangedSubview(field)
         let apply = makeActionButton("应用显示分辨率", id: "sessionApplyEdid")
@@ -1438,9 +1478,12 @@ final class SessionSettingsController: UIViewController {
             self.selectedEdid = nil
             if let value = NativeEdidTools.normalize(raw) {
                 let name = NativeEdidTools.presetName(value).map { "自定义 EDID · \($0)" } ?? "自定义 EDID"
-                self.selectedEdid = NativeEdidPreset(name: name, edid: value, resolution: nil)
+                let custom = NativeEdidPreset(name: name, edid: value,
+                                              resolution: NativeEdidTools.resolution(fromNormalized: value))
+                self.selectedEdid = custom
                 self.edidMessage.text = value == current
-                    ? "与当前 EDID 相同，无需应用。" : name + "。格式校验通过，请确认设备兼容。"
+                    ? "与当前 EDID 相同，无需应用。"
+                    : (self.edidLoad?.advice(for: custom) ?? name + "。格式校验通过，请确认设备兼容。")
             } else {
                 self.edidMessage.text = raw.isEmpty ? hint : "EDID 无效，请检查十六进制内容、长度、扩展块数量和校验和。"
             }
@@ -1451,35 +1494,43 @@ final class SessionSettingsController: UIViewController {
     }
 
     private func rebuildEdidMenu(field: UITextField, hint: String) {
-        guard let edidButton else { return }
-        let selected = edidPresets.first { $0 == selectedEdid }
-        edidButton.configuration?.title = selected?.displayTitle ?? "选择显示分辨率预设"
-        let actions = edidPresets.map { preset in
-            UIAction(title: preset.displayTitle, state: selected == preset ? .on : .off) { [weak self, weak field] _ in
-                guard let self, let field, !self.busy else { return }
-                field.resignFirstResponder()
-                field.text = ""
-                self.edidMessage.text = hint
-                self.selectedEdid = preset
-                self.rebuildEdidMenu(field: field, hint: hint)
-                self.updateEdidApplyState()
+        guard let edidButton, let load = edidLoad else { return }
+        edidButton.configuration?.title = selectedEdid?.displayTitle ?? "选择显示分辨率预设"
+        let groups = edidSections.map { section in
+            let actions = section.presets.map { preset in
+                let enabled = load.canApply(preset)
+                let title = preset.displayTitle + (enabled ? "" : "（机型不支持）")
+                return UIAction(title: title, attributes: enabled ? [] : .disabled,
+                                state: selectedEdid?.edid == preset.edid ? .on : .off) { [weak self, weak field] _ in
+                    guard let self, let field, !self.busy, enabled else { return }
+                    field.resignFirstResponder()
+                    field.text = ""
+                    self.edidMessage.text = self.edidLoad?.advice(for: preset) ?? hint
+                    self.selectedEdid = preset
+                    self.rebuildEdidMenu(field: field, hint: hint)
+                    self.updateEdidApplyState()
+                }
             }
+            return UIMenu(title: section.title, options: .displayInline, children: actions)
         }
-        edidButton.menu = UIMenu(children: actions)
+        edidButton.menu = UIMenu(children: groups)
     }
 
     private func updateEdidApplyState() {
         guard let button = applyEdidButton, let load = edidLoad else { return }
         let current = NativeEdidTools.normalize(load.current)
-        button.isEnabled = !busy && selectedEdid != nil && selectedEdid?.edid != current
+        button.isEnabled = !busy && selectedEdid.map { load.canApply($0) && $0.edid != current } == true
     }
 
     private func confirmEdidApply() {
-        guard !busy, let load = edidLoad, let preset = selectedEdid,
+        guard !busy, let load = edidLoad, let preset = selectedEdid, load.canApply(preset),
               preset.edid != NativeEdidTools.normalize(load.current) else { return }
+        let message = [preset.displayTitle, load.advice(for: preset),
+                       "不兼容的显示配置可能导致黑屏。切换后可能需要重新连接，并在电脑端选择分辨率。"]
+            .compactMap { $0 }.joined(separator: "\n\n")
         let alert = UIAlertController(
             title: "将 EDID 写入设备？",
-            message: "\(preset.displayTitle)\n\n不兼容的显示配置可能导致黑屏。切换后可能需要重新连接，并在电脑端选择分辨率。",
+            message: message,
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "确认应用", style: .destructive) { [weak self] _ in
@@ -1489,7 +1540,8 @@ final class SessionSettingsController: UIViewController {
     }
 
     private func applyEdid(_ preset: NativeEdidPreset) {
-        guard !busy else { return }
+        guard !busy, let load = edidLoad, load.canApply(preset), preset == selectedEdid,
+              preset.edid != NativeEdidTools.normalize(load.current) else { return }
         busy = true
         edidMessage.text = "正在应用显示配置并等待设备回读确认…"
         operationTask = Task { [weak self] in
@@ -1499,11 +1551,10 @@ final class SessionSettingsController: UIViewController {
             self.busy = false
             switch result {
             case .success(let current):
-                self.edidLoad = NativeEdidLoad(current: current,
-                                               presets: self.edidLoad?.presets,
-                                               presetsError: self.edidLoad?.presetsError)
+                self.edidLoad?.current = current
                 self.renderEdid()
-                self.edidMessage.text = "设备已确认保存 EDID。若画面尺寸未变，请在电脑上选择分辨率。"
+                self.edidMessage.text = "设备已确认保存 EDID。" +
+                    (self.edidLoad?.advice(for: preset) ?? "若画面尺寸未变，请在电脑上选择分辨率。")
             case .failure(let error):
                 self.edidMessage.text = error.message
                 self.updateEdidApplyState()

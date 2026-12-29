@@ -31,7 +31,9 @@ Try gestures without hardware under Settings → Offline Practice. Home Settings
 | Capture the desktop | In a native session, open More → Screenshot to copy the image locally, retake it or share it. Check the full frame first, including areas outside your zoomed view. Devices with Live Text also support text selection and copying the full transcript. |
 | Paste and transfer files | In a native session, open More → Paste & File Transfer → Paste to Computer. Preview the text or image before sending. The two clipboards do not sync. |
 | Adjust streaming | In Session Settings choose a supported streaming preset or target frame rate. Review the settings before applying. Presets preserve resolution and EDID. |
-| Display resolution (EDID) | Once Session Settings reads the current EDID, it shows device presets or eight local 60 Hz presets if the list is unavailable. You can also paste a hexadecimal EDID. An incompatible setting can cause a black screen. The app asks for confirmation before writing and reads the result back to verify it. |
+| Display resolution (EDID) | After reading the current EDID, Session Settings lists device presets first, then adds local presets with distinct EDID data. All 25 local profiles covering 17 resolutions remain available if the device list is missing. You can also paste a hexadecimal EDID. |
+
+EDID options include 3840×2160 (4K) at 30 Hz and 3440×1440 at 50 Hz. The AOC 1080p profile defaults to about 90 Hz. Select 120 Hz manually on the computer if supported. Display refresh rate and stream frame rate are independent. Compatibility depends on the computer, KVM model and firmware. An incompatible setting can cause a black screen. The app asks before writing. A matching readback confirms only that the device saved the profile.
 
 Paste & File Transfer works without installing software on the computer.
 

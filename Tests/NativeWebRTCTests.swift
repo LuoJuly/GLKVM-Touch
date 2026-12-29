@@ -1082,6 +1082,7 @@ final class NativeWebRTCTests: XCTestCase {
             .success(.init(current: current, presets: [device], presetsError: nil)),
             .success(.init(current: current, presets: nil, presetsError: .unavailable)),
             .success(.init(current: current, presets: [], presetsError: nil)),
+            .success(.init(current: current, presets: [], presetsError: nil, model: "GL-RMQ1")),
             .failure(.unavailable)
         ]
         for result in loads {
@@ -1107,12 +1108,21 @@ final class NativeWebRTCTests: XCTestCase {
                 XCTAssertNil(menu)
                 continue
             }
+            let groups = try XCTUnwrap(menu).children.compactMap { $0 as? UIMenu }
+            let actions = groups.flatMap(\.children).compactMap { $0 as? UIAction }
+            let uhd = try XCTUnwrap(actions.first { $0.title.contains("3840×2160") })
+            XCTAssertEqual(uhd.attributes.contains(.disabled), load.isCometQ)
+            XCTAssertTrue(actions.contains { $0.title.contains("120 Hz") })
             if load.presets?.isEmpty == false {
-                XCTAssertEqual(menu?.children.map(\.title), [device.displayTitle])
+                XCTAssertEqual(groups.first?.title, "设备预设")
+                XCTAssertEqual(groups.first?.children.map(\.title), [device.displayTitle])
+                XCTAssertEqual(actions.count, 26)
+            } else if load.isCometQ {
+                XCTAssertTrue(message.contains("Comet Q"))
             } else {
                 XCTAssertTrue(message.contains("设备预设不可用"))
                 XCTAssertTrue(message.contains("本地预设"))
-                XCTAssertNotNil(menu)
+                XCTAssertEqual(actions.count, 25)
             }
             XCTAssertFalse(message.contains("未提供此设置接口"))
             let input = try XCTUnwrap(field)
