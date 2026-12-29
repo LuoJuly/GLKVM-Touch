@@ -85,12 +85,12 @@ final class PointerTools: UIView {
         addSubview(restoreButton)
         lockButton.accessibilityIdentifier = "liveFloatingLock"
         mouseButton.accessibilityIdentifier = "liveFloatingMouse"
-        mouseButton.accessibilityLabel = "展开虚拟鼠标"
+        mouseButton.accessibilityLabel = "打开虚拟鼠标"
         mouseButton.setSymbol("computermouse", pointSize: 19)
         mouseButton.addAction(UIAction { [weak self] _ in self?.onMouse?() }, for: .touchUpInside)
         lockButton.addAction(UIAction { [weak self] _ in self?.onLock?() }, for: .touchUpInside)
         for button in [lockButton, mouseButton] {
-            button.accessibilityHint = "拖动可调整本次会话的位置"
+            button.accessibilityHint = "上下拖动可调整本次会话的位置，始终靠右"
             let drag = UIPanGestureRecognizer(target: self, action: #selector(moveTool(_:)))
             drag.maximumNumberOfTouches = 1
             drag.cancelsTouchesInView = true
@@ -100,16 +100,20 @@ final class PointerTools: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private struct VerticalMetrics {
+        let side: CGFloat
+        let gap: CGFloat
+        let minY: CGFloat
+        let maxY: CGFloat
+    }
+
     var onMove: (() -> Void)?
-    private var lockPosition: CGPoint?
-    private var mousePosition: CGPoint?
-    private var dragStart = CGPoint.zero
+    private var lockPosition: CGFloat?
+    private var mousePosition: CGFloat?
+    private var dragStartY: CGFloat = 0
     private var reserved = CGRect.zero
     var restoreFrame: CGRect? {
         isHidden || restoreButton.isHidden ? nil : restoreButton.frame
-    }
-    private var fixedControls: [CGRect] {
-        [reserved] + (restoreFrame.map { [$0] } ?? [])
     }
     var occupied: [CGRect] {
         let controls: [UIButton] = [lockButton, mouseButton, restoreButton]
@@ -130,50 +134,88 @@ final class PointerTools: UIView {
                              tint: locked ? ThemePalette.accentStrong : ThemePalette.text, pointSize: 18)
         lockButton.accessibilityLabel = "显示锁定"
         lockButton.accessibilityValue = locked ? "已锁定" : "已解锁"
-        lockButton.accessibilityHint = locked ? "轻点解锁，拖动调整位置" : "轻点锁定，拖动调整位置"
+        lockButton.accessibilityHint = locked ? "轻点解锁，上下拖动调整右侧位置" : "轻点锁定，上下拖动调整右侧位置"
         mouseButton.isHidden = mouseVisible
-        // Resolve from session coordinates on each resize. A keyboard or toolbar
-        // can displace a button temporarily without overwriting its saved spot.
-        func center(_ position: CGPoint?, fallback: CGPoint) -> CGPoint {
-            guard let position else { return fallback }
-            return CGPoint(x: position.x * bounds.width, y: position.y * bounds.height)
-        }
-        let top = CGPoint(x: bounds.maxX - 28, y: 28)
-        let second = bounds.height >= 158 ? CGPoint(x: top.x, y: 80) : CGPoint(x: top.x - 52, y: 28)
-        lockButton.bounds.size = CGSize(width: 44, height: 44)
-        mouseButton.bounds.size = lockButton.bounds.size
-        lockButton.center = availableCenter(center(lockPosition, fallback: top), avoiding: fixedControls)
-        mouseButton.center = availableCenter(center(mousePosition, fallback: second), avoiding: fixedControls + [lockButton.frame])
+        layoutButtons()
     }
 
-    private func availableCenter(_ desired: CGPoint, avoiding obstacles: [CGRect]) -> CGPoint {
-        let edges = obstacles.map { $0.insetBy(dx: -26, dy: -26) }
-        let xs: [CGFloat] = [desired.x, 28, bounds.maxX - 28] + edges.flatMap { [$0.minX, $0.maxX] }
-        let ys: [CGFloat] = [desired.y, 28, bounds.maxY - 28] + edges.flatMap { [$0.minY, $0.maxY] }
-        var result = CGPoint(x: 28, y: 28)
-        var distance = CGFloat.greatestFiniteMagnitude
-        for x in xs {
-            for y in ys {
-                let p = CGPoint(x: max(28, min(bounds.maxX - 28, x)), y: max(28, min(bounds.maxY - 28, y)))
-                if edges.contains(where: { $0.insetBy(dx: 0.1, dy: 0.1).contains(p) }) { continue }
-                let d = hypot(p.x - desired.x, p.y - desired.y)
-                if d < distance { distance = d; result = p }
-            }
+    private func verticalMetrics() -> VerticalMetrics {
+        let topMargin: CGFloat = 6
+        let bottomMargin: CGFloat = 6
+        let fullSide: CGFloat = 44
+        let fullGap: CGFloat = 8
+        let bottomEdge: CGFloat
+        if reserved.isEmpty || reserved.maxX <= bounds.maxX - 54 {
+            bottomEdge = bounds.height
+        } else {
+            bottomEdge = min(bounds.height, reserved.minY)
         }
-        return result
+        let available = max(0, bottomEdge - topMargin - bottomMargin)
+        let scale = min(1, available / (fullSide * 2 + fullGap))
+        let side = fullSide * scale
+        let gap = fullGap * scale
+        let half = side / 2
+        let minY = topMargin + half
+        let maxY = max(minY, bottomEdge - bottomMargin - half)
+        return VerticalMetrics(side: side, gap: side + gap, minY: minY, maxY: maxY)
+    }
+
+    private func layoutButtons() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let metrics = verticalMetrics()
+        let lockPreferred = lockPosition.map { $0 * bounds.height } ?? 28
+        let mousePreferred = mousePosition.map { $0 * bounds.height } ?? 80
+        let lockFirst = lockPreferred <= mousePreferred
+        let upperPreferred = lockFirst ? lockPreferred : mousePreferred
+        let lowerPreferred = lockFirst ? mousePreferred : lockPreferred
+        let upper = min(max(upperPreferred, metrics.minY), max(metrics.minY, metrics.maxY - metrics.gap))
+        let lower = min(max(lowerPreferred, upper + metrics.gap), metrics.maxY)
+        let lockY = lockFirst ? upper : lower
+        let mouseY = lockFirst ? lower : upper
+        let size = CGSize(width: metrics.side, height: metrics.side)
+        lockButton.bounds = CGRect(origin: .zero, size: size)
+        mouseButton.bounds = CGRect(origin: .zero, size: size)
+        lockButton.center = CGPoint(x: bounds.maxX - 28, y: lockY)
+        mouseButton.center = CGPoint(x: bounds.maxX - 28, y: mouseY)
+    }
+
+    private func clampedDragY(_ target: CGFloat, other: CGFloat?, metrics: VerticalMetrics) -> CGFloat {
+        let minY = metrics.minY
+        let maxY = metrics.maxY
+        guard let other else { return min(max(target, minY), maxY) }
+        let above = (minY, other - metrics.gap)
+        let below = (other + metrics.gap, maxY)
+        func clamped(_ range: (CGFloat, CGFloat), _ value: CGFloat) -> CGFloat? {
+            guard range.0 <= range.1 else { return nil }
+            return min(max(value, range.0), range.1)
+        }
+        if target <= other {
+            if let y = clamped(above, target) { return y }
+            if let y = clamped(below, target) { return y }
+        } else {
+            if let y = clamped(below, target) { return y }
+            if let y = clamped(above, target) { return y }
+        }
+        return min(max(target, minY), maxY)
+    }
+
+    func moveButton(_ button: UIButton, from startY: CGFloat, by deltaY: CGFloat) {
+        guard bounds.width > 0, bounds.height > 0,
+              button === lockButton || button === mouseButton else { return }
+        let metrics = verticalMetrics()
+        let other = button === lockButton ? mouseButton : lockButton
+        let y = clampedDragY(startY + deltaY, other: other.isHidden ? nil : other.center.y, metrics: metrics)
+        button.bounds = CGRect(x: 0, y: 0, width: metrics.side, height: metrics.side)
+        button.center = CGPoint(x: bounds.maxX - 28, y: y)
+        let normalized = y / bounds.height
+        if button === lockButton { lockPosition = normalized } else { mousePosition = normalized }
+        onMove?()
     }
 
     @objc private func moveTool(_ drag: UIPanGestureRecognizer) {
-        guard let button = drag.view as? CircleIconButton, bounds.width > 0, bounds.height > 0 else { return }
-        if drag.state == .began { dragStart = button.center }
-        let delta = drag.translation(in: self)
-        let other = button === lockButton ? mouseButton : lockButton
-        let obstacles = fixedControls + (other.isHidden ? [] : [other.frame])
-        let target = CGPoint(x: dragStart.x + delta.x, y: dragStart.y + delta.y)
-        button.center = availableCenter(target, avoiding: obstacles)
-        let normalized = CGPoint(x: button.center.x / bounds.width, y: button.center.y / bounds.height)
-        if button === lockButton { lockPosition = normalized } else { mousePosition = normalized }
-        onMove?()
+        guard let button = drag.view as? CircleIconButton else { return }
+        if drag.state == .began { dragStartY = button.center.y }
+        moveButton(button, from: dragStartY, by: drag.translation(in: self).y)
     }
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -201,12 +243,10 @@ final class LiveFloatingControl: UIView {
     private let toggleButton = CircleIconButton()
     private let keyboardButton = CircleIconButton()
     private let moreButton = CircleIconButton()
-    var onTouchMode: (() -> Void)?
-    private let touchButton = CircleIconButton()
     private let statusButton = CircleIconButton()
     private let sessionButton = CircleIconButton()
     private var actionButtons: [CircleIconButton] {
-        var actions = [keyboardButton, touchButton, statusButton]
+        var actions = [keyboardButton, statusButton]
         if sessionAvailable { actions.append(sessionButton) }
         return actions + [moreButton]
     }
@@ -230,9 +270,6 @@ final class LiveFloatingControl: UIView {
         toggleButton.accessibilityLabel = "展开更多操作"
         keyboardButton.accessibilityIdentifier = "liveFloatingKeyboard"
         keyboardButton.accessibilityLabel = "远程键盘"
-        touchButton.accessibilityIdentifier = "liveFloatingTouch"
-        touchButton.setSymbol("hand.tap.fill", pointSize: 18)
-        touchButton.addAction(UIAction { [weak self] _ in self?.onTouchMode?() }, for: .touchUpInside)
         statusButton.accessibilityIdentifier = "liveFloatingStatus"
         statusButton.accessibilityLabel = "连接状态"
         statusButton.setSymbol("wifi")
@@ -298,11 +335,6 @@ final class LiveFloatingControl: UIView {
                 if !expanded { $0.isHidden = true }
             }
         }
-    }
-    func setTouchMode(direct: Bool, locked: Bool, hardware: Bool) {
-        touchButton.accessibilityLabel = hardware ? "退出外接键鼠模式，恢复触控板"
-            : (locked ? "直接触摸，已锁定" : (direct ? "切换到触控板" : "切换到直接触摸"))
-        touchButton.accessibilityValue = hardware ? "外接键鼠" : (direct ? "直接触摸" : "触控板")
     }
     private func updateToggleAppearance() {
         toggleButton.setSymbol(isExpanded ? "xmark" : "slider.horizontal.3",

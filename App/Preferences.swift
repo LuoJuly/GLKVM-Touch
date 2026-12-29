@@ -62,7 +62,7 @@ final class Preferences: UIViewController {
             stack.addArrangedSubview(control)
             stack.setCustomSpacing(6, after: control)
             stack.addArrangedSubview(textLabel(
-                "将连接到本机的实体键盘和鼠标输入发送到远程电脑。开启后暂停触控板手势，退出后恢复触控板。",
+                "将连接到本机的实体键盘和鼠标输入发送到远程电脑。开启后仍可使用触控，实体键鼠与触控可同时操作；退出后恢复仅触控。",
                 13, .regular, ThemePalette.secondaryText))
         }
         if let trimTitle {
@@ -141,7 +141,7 @@ final class Preferences: UIViewController {
 
         stack.addArrangedSubview(textLabel("操作提示", 18, .semibold, ThemePalette.accent))
         let tips = textLabel(
-            "触控板：单指滑动移动指针，轻点左击，双击两次左击；短按后移动为左键拖动，长按停留后松开为右击。点鼠标图标展开虚拟鼠标，拖动九点区移动指针，点 × 收回。\n手势：双指轻点右击，双指平行滑动滚动，双指捏合缩放本地视图，三指拖动平移。画面超出屏幕时，点左上角「恢复」可完整显示桌面。\n锁和鼠标图标可分别拖动，位置仅本次会话有效。右下角悬浮栏固定，点手指图标切换触控方式。其他操作请看「手势帮助」。\n外观可选跟随系统、白天或黑夜；画质、分辨率与 EDID 可在原生桌面的「右侧悬浮栏 → 会话设置」中调整。设置仅保存在本机，指针大小固定。",
+            "触控板：单指滑动移动指针，轻点左击，双击两次左击；短按后移动为左键拖动，长按停留后松开为右击。点鼠标图标打开紧凑虚拟鼠标，点箭头展开 L/R 和滚轮，拖动九点区移动指针，点 × 收回。\n手势：双指轻点右击，双指平行滑动滚动，双指捏合缩放本地视图，三指拖动平移。画面超出屏幕时，点左上角「恢复」可完整显示桌面。\n锁和鼠标图标固定在右侧边缘，可分别上下拖动，位置仅本次会话有效。右下角悬浮栏固定，可在「更多操作」中切换触控板或直接触摸，并开关外接键鼠；开启外接键鼠时触控仍可使用，实体键鼠与触控可同时操作。其他操作请看「手势帮助」。\n外观可选跟随系统、白天或黑夜；画质、分辨率与 EDID 可在原生桌面的「右侧悬浮栏 → 会话设置」中调整。设置仅保存在本机，指针大小固定。",
             14, .regular, ThemePalette.secondaryText)
         stack.addArrangedSubview(tips)
     }

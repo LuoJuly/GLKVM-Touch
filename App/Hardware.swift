@@ -1,26 +1,87 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+final class IndirectPointerGestureRecognizer: UIGestureRecognizer {
+    private(set) var button = 0
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard touches.first != nil else { return }
+        let mask = event.buttonMask.rawValue
+        button = mask & 2 != 0 ? 2 : (mask & 4 != 0 ? 1 : 0)
+        state = .began
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .began || state == .changed else { return }
+        state = .changed
+    }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .began || state == .changed else { return }
+        state = .ended
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard state == .began || state == .changed else { return }
+        state = .cancelled
+    }
+    override func reset() {
+        super.reset()
+        button = 0
+    }
+}
 
 // Opt-in first responder over the stream only. WebKit handles ordinary login input.
-final class Hardware: UIView {
+final class Hardware: UIView, UIGestureRecognizerDelegate {
     var send: (Command) -> Void = { _ in }
     var scrollFactor: CGFloat = 1
+    var allowsTouch: ((UIView?) -> Bool)?
+    var passesTouchesThrough = false
     private var button: Int?
     private var keys = Set<Int>()
     private var carry: CGFloat = 0
+    private let hoverRecognizer = UIHoverGestureRecognizer()
+    private let scrollRecognizer = UIPanGestureRecognizer()
+    private let pointerRecognizer = IndirectPointerGestureRecognizer(target: nil, action: nil)
     override var canBecomeFirstResponder: Bool { !isHidden }
     override init(frame:CGRect) {
         super.init(frame:frame)
         isHidden = true
         isMultipleTouchEnabled = false
         accessibilityIdentifier = "hardwareCapture"
-        addGestureRecognizer(UIHoverGestureRecognizer(target:self,action:#selector(hover(_:))))
-        let pan = UIPanGestureRecognizer(target:self,action:#selector(scroll(_:)))
-        pan.allowedTouchTypes = []
-        pan.allowedScrollTypesMask = .all
-        pan.cancelsTouchesInView = false
-        addGestureRecognizer(pan)
+        hoverRecognizer.addTarget(self,action:#selector(hover(_:)))
+        scrollRecognizer.addTarget(self,action:#selector(scroll(_:)))
+        scrollRecognizer.allowedTouchTypes = []
+        scrollRecognizer.allowedScrollTypesMask = .all
+        scrollRecognizer.cancelsTouchesInView = false
+        pointerRecognizer.addTarget(self,action:#selector(pointer(_:)))
+        pointerRecognizer.delegate = self
+        routeRecognizers(to: nil)
     }
     required init?(coder:NSCoder) { fatalError() }
+
+    func routeRecognizers(to surface: UIView?) {
+        let target = surface ?? self
+        let recognizers: [UIGestureRecognizer] = [hoverRecognizer, scrollRecognizer, pointerRecognizer]
+        guard !recognizers.allSatisfy({ $0.view === target }) else { return }
+        for recognizer in recognizers {
+            recognizer.view?.removeGestureRecognizer(recognizer)
+            target.addGestureRecognizer(recognizer)
+        }
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard touch.type == .indirectPointer else { return false }
+        return allowsTouch?(touch.view) ?? true
+    }
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        !passesTouchesThrough && super.point(inside: point, with: event)
+    }
 
     private func locate(_ p:CGPoint) {
         guard bounds.width > 0, bounds.height > 0 else { return }
@@ -41,23 +102,23 @@ final class Hardware: UIView {
             carry -= CGFloat(steps) * 13
         }
     }
-    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
-        guard let t = touches.first else { return }
-        becomeFirstResponder()
-        locate(t.location(in:self))
-        let mask = event?.buttonMask.rawValue ?? 0
-        let b = mask & 2 != 0 ? 2 : (mask & 4 != 0 ? 1 : 0)
-        button = b
-        send(Command(op:"down",button:b))
+    @objc private func pointer(_ g: IndirectPointerGestureRecognizer) {
+        switch g.state {
+        case .began:
+            button = g.button
+            locate(g.location(in: self))
+            send(Command(op:"down",button:g.button))
+        case .changed:
+            locate(g.location(in: self))
+        case .ended:
+            locate(g.location(in: self))
+            releaseButton()
+        case .cancelled, .failed:
+            releaseButton()
+        default:
+            break
+        }
     }
-    override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?) {
-        if let t = touches.first { locate(t.location(in:self)) }
-    }
-    override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?) {
-        if let t = touches.first { locate(t.location(in:self)) }
-        releaseButton()
-    }
-    override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?) { releaseButton() }
     private func releaseButton() {
         if let button { send(Command(op:"up",button:button)) }
         button = nil

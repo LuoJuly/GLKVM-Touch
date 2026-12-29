@@ -515,6 +515,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     var sensitivity: CGFloat = 1
     var scrollSpeed: CGFloat = 1
+    var physicalCaptureActive = false
     var leftHanded = false { didSet { layoutController() } }
     var loupeEnabled = false { didSet { if !loupeEnabled { hideLoupe() } } }
     var idleFoldDelay: TimeInterval = 4
@@ -561,8 +562,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         guard visible != controllerVisible else { return }
         cancel(fold: true)
         controller.isHidden = !visible
-        if visible { toggleExpanded() }
-        else { layoutController() }
+        layoutController()
     }
     private let leftButton = TrackpadControlButton()
     private let rightButton = TrackpadControlButton()
@@ -964,7 +964,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         scheduleIdleFold()
     }
 
-    private func isControllerTouch(_ view: UIView?) -> Bool {
+    func isControllerTouch(_ view: UIView?) -> Bool {
         var current = view
         while let v = current, v !== self {
             if v === controller || v === capsule || v === pill || v === movePad ||
@@ -977,7 +977,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !isControllerTouch(touch.view)
+        if physicalCaptureActive && touch.type == .indirectPointer { return false }
+        return !isControllerTouch(touch.view)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

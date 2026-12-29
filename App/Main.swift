@@ -108,7 +108,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private var dismissTask: DispatchWorkItem?
     private var externalInputEvents = 0
     private var lastLoggedViewportSize = CGSize.zero
-    private var twoFingerMenuGesture: UITapGestureRecognizer?
     private var blankMenuGesture: UITapGestureRecognizer?
     private var embeddedKeys: Keys?
     private var refreshing = false
@@ -156,7 +155,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         message.isUserInteractionEnabled = false
         loader.color = mint
         floating.onKeyboard = { [weak self] in self?.keyboard() }
-        floating.onTouchMode = { [weak self] in self?.toggleDirectTouch() }
         pointerTools.onRestore = { [weak self] in
             guard let self, self.trimView == nil, !self.lockedDisplay,
                   let restored = self.console?.fitDesktop(keeping: self.pointer) else { return }
@@ -179,7 +177,22 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.send = { [weak self] c in
             guard let self else { return }
             self.externalInputEvents += 1
-            self.console?.send(c)
+            guard let site = self.console else { return }
+            if c.op == "point", site.isDesktopActive, site.ready, !site.loading, self.trimView == nil {
+                let bounds = self.pointerBounds
+                self.pointer = CGPoint(x: min(bounds.maxX, max(bounds.minX, c.x)),
+                                       y: min(bounds.maxY, max(bounds.minY, c.y)))
+                self.lastPreview = nil
+                self.layoutTrackpad()
+                self.updateNativeCursor()
+                site.send(Command(op: "point", x: self.pointer.x, y: self.pointer.y))
+                return
+            }
+            site.send(c)
+        }
+        hardware.allowsTouch = { [weak self] view in
+            guard let self, let view, view.isDescendant(of: self.trackpad) else { return true }
+            return !self.trackpad.isControllerTouch(view)
         }
         trackpad.mouseFeedback = { [weak self] action in self?.indicateMouse(action) }
         lockedSurface.onHoldReady = { [weak self] in self?.indicateMouse(.rightClick) }
@@ -219,13 +232,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             let containerPoint = site.container.convert(point, from: self.trackpad)
             site.snapshotForLoupe(atContainerPoint: containerPoint, completion: completion)
         }
-        let twoFinger = UITapGestureRecognizer(target: self, action: #selector(twoFingerMenu(_:)))
-        twoFinger.numberOfTapsRequired = 1
-        twoFinger.numberOfTouchesRequired = 2
-        twoFinger.cancelsTouchesInView = true
-        twoFinger.delegate = self
-        view.addGestureRecognizer(twoFinger)
-        twoFingerMenuGesture = twoFinger
         let blank = UITapGestureRecognizer(target: self, action: #selector(blankMenu(_:)))
         blank.numberOfTapsRequired = 1
         blank.numberOfTouchesRequired = 1
@@ -267,17 +273,10 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         if let keys = embeddedKeys, keys.view.frame.contains(location) { return false }
         if !floating.isHidden, floating.frame.contains(location) { return false }
         if !pointerTools.isHidden, pointerTools.point(inside: pointerTools.convert(location, from: view), with: nil) { return false }
-        if gestureRecognizer === twoFingerMenuGesture {
-            return capturing
-        }
         if gestureRecognizer === blankMenuGesture {
             return !usable.contains(location)
         }
         return true
-    }
-    @objc private func twoFingerMenu(_ gesture: UITapGestureRecognizer) {
-        guard gesture.state == .ended, console?.isDesktopActive == true else { return }
-        showMenu()
     }
     @objc private func blankMenu(_ gesture: UITapGestureRecognizer) {
         guard gesture.state == .ended, console?.isDesktopActive == true else { return }
@@ -449,9 +448,29 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         trackpad.avoidFrames = avoid
         trackpad.configure(visibleDesktop: desktopLocal)
     }
+    private func routeHardwareInput(liveDesktop: Bool) {
+        let surface: UIView?
+        if capturing, liveDesktop, !lockedDisplay, trimView == nil,
+           let site = console, site.isDesktopActive, site.ready, !site.loading {
+            if !trackpad.isHidden {
+                surface = trackpad
+            } else if !site.overlay.isHidden {
+                surface = site.overlay
+            } else {
+                surface = nil
+            }
+        } else {
+            surface = nil
+        }
+        let activeCapture = capturing && liveDesktop
+        trackpad.physicalCaptureActive = activeCapture
+        console?.overlay.physicalCaptureActive = activeCapture
+        hardware.passesTouchesThrough = surface != nil
+        hardware.routeRecognizers(to: surface)
+    }
     private var expandedFloatingSize: CGSize {
         floating.expandedSize(in: CGSize(width: max(44, contentFrame.width - 12),
-                                         height: max(44, contentFrame.height - 12)))
+                                         height: max(44, contentFrame.height - 12 - 100)))
     }
     private func layoutFloating(animated: Bool = false) {
         guard console?.isDesktopActive == true, trimView == nil, contentFrame.width > 1, contentFrame.height > 1 else {
@@ -464,11 +483,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let area = contentFrame
         let margin: CGFloat = 6
         floating.sessionAvailable = console?.isNativeTransport == true
-        floating.setTouchMode(direct: directTouch, locked: lockedDisplay, hardware: capturing)
         let size = floating.isExpanded ? expandedFloatingSize : CGSize(width: 44, height: 44)
         let width = size.width
         let height = size.height
-        let x = area.maxX - margin - width
+        let rightInset: CGFloat = (area.height < 140 && area.width >= width + 64) ? 52 : 0
+        let x = area.maxX - margin - rightInset - width
         let target = CGRect(x: x, y: area.maxY - margin - height, width: width, height: height)
         pointerTools.isHidden = false
         pointerTools.place(in: area, locked: lockedDisplay,
@@ -488,7 +507,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
     }
     private func updateNativeCursor() {
-        guard trimView == nil, let site = console, site.ready, !site.loading, !capturing,
+        guard trimView == nil, let site = console, site.ready, !site.loading,
               site.isDesktopActive else {
             cursor.isHidden = true
             return
@@ -530,8 +549,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
     }
     private func clickCurrent(count: Int) {
-        guard !lockedDisplay, trimView == nil, let console, console.ready, !console.loading,
-              !capturing else { return }
+        guard !lockedDisplay, trimView == nil, let console, console.ready, !console.loading else { return }
         syncPointerMove(force: true)
         let taps = max(1, min(2, count))
         for _ in 0..<taps {
@@ -540,8 +558,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
     }
     private func rightClickCurrent() {
-        guard !lockedDisplay, trimView == nil, let console, console.ready, !console.loading,
-              !capturing else { return }
+        guard !lockedDisplay, trimView == nil, let console, console.ready, !console.loading else { return }
         syncPointerMove(force: true)
         console.send(Command(op: "down", button: 2))
         console.send(Command(op: "up", button: 2))
@@ -651,7 +668,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     private func directTapFromTrackpad(at point: CGPoint, count: Int) {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading,
-              !capturing, trimView == nil else { return }
+              trimView == nil else { return }
         let rootPoint = trackpad.convert(point, to: view)
         let containerPoint = site.container.convert(rootPoint, from: view)
         let size = site.container.bounds.size
@@ -667,7 +684,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private func directPointerTarget(at normalized: CGPoint,
                                      fromTrackpad: Bool = false) -> DirectPointerTarget? {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading,
-              !capturing, trimView == nil,
+              trimView == nil,
               normalized.x.isFinite, normalized.y.isFinite else { return nil }
         let containerSize = site.container.bounds.size
         guard containerSize.width > 1, containerSize.height > 1 else { return nil }
@@ -972,7 +989,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let nativeStatusActive = console?.isNativeStatusPresenting == true
         exit.isHidden = !connected || liveDesktop || nativeStatusActive
         menu.isHidden = !connected || liveDesktop || nativeStatusActive
-        if console?.ready != true || console?.loading == true { capturing = false }
+        if console?.ready != true || console?.loading == true || !liveDesktop { capturing = false }
         if lockedDisplay && (!liveDesktop || capturing || console?.ready != true ||
                              console?.loading == true || trimView != nil) {
             endLockedDisplay(restoreMode: true)
@@ -992,11 +1009,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         trackpad.leftHanded = prefs.bool(forKey: "trackpadLeftHanded")
         trackpad.loupeEnabled = prefs.bool(forKey: "trackpadLoupe")
         hardware.scrollFactor = trackpad.scrollSpeed
-        if capturing || directTouch || lockedDisplay || !liveDesktop {
+        if directTouch || lockedDisplay || !liveDesktop {
             trackpad.setControllerVisible(false)
             restoreDirectAfterMouse = false
         }
-        trackpad.isHidden = capturing || directTouch || lockedDisplay || !liveDesktop ||
+        trackpad.isHidden = directTouch || lockedDisplay || !liveDesktop ||
             console?.ready != true || console?.loading == true
         if trackpad.isHidden {
             trackpad.cancel(fold: true)
@@ -1004,7 +1021,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         let ready = console?.ready == true && console?.loading == false
         if ready {
-            let native = !capturing
+            let native = !capturing || liveDesktop
             if nativeModeSent != native {
                 console?.send(Command(op: native ? "native" : "remote"))
                 nativeModeSent = native
@@ -1012,7 +1029,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         } else {
             nativeModeSent = nil
         }
-        let interactive = ready && liveDesktop && !capturing && trimView == nil
+        let interactive = ready && liveDesktop && trimView == nil
         let lockedVisible = interactive && lockedDisplay
         if !lockedVisible && !lockedSurface.isHidden { lockedSurface.cancelAll() }
         if lockedSurface.isHidden == lockedVisible { lockedSurface.isHidden = !lockedVisible }
@@ -1020,6 +1037,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             lockedSurface.isUserInteractionEnabled = lockedVisible
         }
         if lockedVisible && lockedSurface.frame != contentFrame { lockedSurface.frame = contentFrame }
+        routeHardwareInput(liveDesktop: liveDesktop)
         console?.send(Command(op: interactive ? "show" : "hide"))
         if console?.ready == true, !trackpad.isHidden { syncPreview(force: false) }
         layoutTrackpad()
@@ -1053,6 +1071,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         clearManualTrim()
         mouseFeedback.clear()
         console?.close(); console = nil
+        hardware.routeRecognizers(to: nil)
         home.cloudHome.cancelRelayRefresh()
         trackpad.cancel(fold: true)
         trackpad.isHidden = true
@@ -1068,7 +1087,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private func openVirtualMouse() {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading, trimView == nil else { return }
         guard !lockedDisplay else { toast("请先解锁显示，再使用虚拟鼠标"); return }
-        guard !capturing else { toast("请先退出外接键鼠模式"); return }
         guard !trackpad.controllerVisible else { return }
         if contentFrame.height < 145 { closeKeyboardPanel() }
         restoreDirectAfterMouse = directTouch
@@ -1088,31 +1106,29 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
 
     func toggleDirectTouch() {
         guard !lockedDisplay else {
-            toast("锁定显示时使用绝对触控，请先点锁图标解锁")
+            toast("锁定显示时使用直接触摸，请先点锁图标解锁")
             return
         }
         guard console?.ready == true else { toast("尚未识别到远程画面\n请先登录并打开 RM10 控制台"); return }
-        if capturing { toggleHardware(); return }
         suspend()
         directTouch.toggle()
         refresh()
         Diagnostics.shared.record(.trackpadVisibility(!trackpad.isHidden))
     }
     func toggleHardware() {
-        guard console?.ready == true else { toast("请先打开设备控制画面"); return }
+        guard let site = console, site.ready, site.isDesktopActive else { toast("请先打开设备控制画面"); return }
         if closeKeyboardPanel() { view.layoutIfNeeded() }
         suspend()
-        endLockedDisplay(restoreMode: false)
+        endLockedDisplay(restoreMode: true)
         directTouchBeforeLock = false
         capturing.toggle()
-        directTouch = false
         refresh()
         Diagnostics.shared.record(.hardwareMode(capturing))
         if !capturing {
             Diagnostics.shared.record(.externalInputSummary(events: externalInputEvents))
             externalInputEvents = 0
         }
-        toast(capturing ? "外接键鼠已开启，画面内输入发往远端\n从菜单可退出外接键鼠" : "已恢复触控板")
+        toast(capturing ? "外接键鼠已开启，触控与键鼠可同时使用\n从菜单可退出外接键鼠" : "已关闭外接键鼠")
     }
     private func menuActions(site: Console) -> [LiveMenuAction] {
         var items: [LiveMenuAction] = [
@@ -1128,20 +1144,19 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                         title: "退出外接键鼠模式", destructive: false) { [weak self] in
                 self?.toggleHardware()
             })
-        } else {
-            let trackpadTitle: String
-            if lockedDisplay {
-                trackpadTitle = "触控方式：绝对（直接触摸，已锁定）"
-            } else if directTouch {
-                trackpadTitle = "触控方式：绝对（直接触摸）"
-            } else {
-                trackpadTitle = "触控方式：相对（触控板）"
-            }
-            items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
-                                         destructive: false) { [weak self] in
-                self?.toggleDirectTouch()
-            })
         }
+        let trackpadTitle: String
+        if lockedDisplay {
+            trackpadTitle = "触控方式：直接触摸（已锁定）"
+        } else if directTouch {
+            trackpadTitle = "触控方式：直接触摸"
+        } else {
+            trackpadTitle = "触控方式：触控板"
+        }
+        items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
+                                     destructive: false) { [weak self] in
+            self?.toggleDirectTouch()
+        })
         let lockedTitle = lockedDisplay ? "退出锁定显示模式" : "锁定显示模式（Windows 手势）"
         items.append(LiveMenuAction(id: "lock", icon: lockedDisplay ? "lock.open.fill" : "lock.fill",
                                      title: lockedTitle, destructive: false) { [weak self] in
@@ -1230,7 +1245,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         directTouch = true
         lockedDisplay = true
         refresh()
-        toast("已锁定显示：绝对触控与 Windows 手势生效\n本地缩放和平移已冻结，点锁图标可解锁")
+        toast("已锁定显示：直接触摸与 Windows 手势生效\n本地缩放和平移已冻结，点锁图标可解锁")
     }
     func showGestureHelp() {
         guard presentedViewController == nil else { return }
@@ -1403,7 +1418,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         let sheet = Preferences()
-        if console?.ready == true {
+        if console?.ready == true, console?.isDesktopActive == true {
             sheet.hardwareTitle = capturing ? "退出外接键鼠模式" : "开启外接键鼠模式"
             sheet.hardwareAction = { [weak self] in self?.toggleHardware() }
         }

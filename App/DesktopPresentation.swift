@@ -221,6 +221,7 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     var onPanBegan: (() -> Void)?
     var onPanChanged: ((CGPoint) -> Void)?
     var onPanEnded: (() -> Void)?
+    var physicalCaptureActive = false
     private let pinch = UIPinchGestureRecognizer()
     private let threeFingerPan = UIPanGestureRecognizer()
     private let parallelScroll = DesktopParallelScrollRecognizer()
@@ -291,6 +292,10 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        !(physicalCaptureActive && touch.type == .indirectPointer)
+    }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {

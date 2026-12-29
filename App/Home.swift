@@ -243,7 +243,7 @@ final class Home: UIView {
             if themePicker.superview != nil { themePicker.removeFromSuperview() }
             stack.addArrangedSubview(themePicker)
             stack.setCustomSpacing(18, after: themePicker)
-            card("离线练习","体验相对触控板、拖放和滚动","cursorarrow.motionlines") { [weak self] in self?.practice() }
+            card("离线练习","体验触控板、拖放和滚动","cursorarrow.motionlines") { [weak self] in self?.practice() }
             card("触控板设置","灵敏度、左手模式、放大镜","hand.tap.fill") { [weak self] in self?.prefs() }
             card("手势帮助","常规操作与锁定显示的手势图解","hand.draw.fill") { [weak self] in self?.help() }
             card("运行日志","本机脱敏诊断日志，可导出或清空","doc.text.magnifyingglass") { [weak self] in self?.logs() }

@@ -560,7 +560,7 @@ final class LockedGestureGuideController: UIViewController {
         Card(title: "鼠标双击", gesture: "快速轻点两次", hint: "两次左击", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .doubleTap)),
         Card(title: "鼠标右键", gesture: "单指长按或双指轻点", hint: "长按后原地松开", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .tap)),
         Card(title: "框选或拖动", gesture: "单指短按后移动", hint: "停约 0.16 秒再拖动", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .drag)),
-        Card(title: "指针移动", gesture: "单指滑动", hint: "相对移动", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .move)),
+        Card(title: "指针移动", gesture: "单指滑动", hint: "移动指针", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .move)),
         Card(title: "滚轮滚动", gesture: "双指平行滑动", hint: "上下 / 左右", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .scroll)),
         Card(title: "缩放视图", gesture: "双指捏合或张开", hint: "仅本地视图", diagram: GestureDiagram(cell: 4, fingers: [0, 1], motif: .pinch)),
         Card(title: "平移视图", gesture: "三指拖动", hint: "仅本地视图", diagram: GestureDiagram(cell: 2, fingers: [0, 1, 2], motif: .pan))
@@ -693,7 +693,7 @@ final class LockedGestureGuideController: UIViewController {
         guard isViewLoaded else { return }
         gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if currentMode == .mouse {
-            noteLabel.text = "点鼠标图标展开，点 × 收回侧边。锁和鼠标图标可分别拖动。"
+            noteLabel.text = "点鼠标图标打开紧凑控制器，点箭头展开 L/R 和滚轮，点 × 收回侧边。锁和鼠标图标固定在右侧边缘，可分别上下拖动。"
             gridStack.addArrangedSubview(MouseGuideView(leftHanded: UserDefaults.standard.bool(forKey: "trackpadLeftHanded")))
             return
         }

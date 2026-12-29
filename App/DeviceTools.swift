@@ -104,14 +104,22 @@ final class DeviceTools: UITableViewController, UIDocumentPickerDelegate {
         result.append(("音视频", media, "按需启用，取决于设备协商。进入后台停止采集。后台播放仅用于收听远程声音，可能增加流量。"))
         var input: [Row] = []
         if let hid {
+            let currentMode: String?
+            if hid.relative {
+                currentMode = "相对鼠标"
+            } else if ["usb", "absolute"].contains(hid.active ?? "") {
+                currentMode = "绝对鼠标"
+            } else {
+                currentMode = nil
+            }
             if let output = hid.target(!hid.relative) {
-                input.append(Row("computermouse", "USB 鼠标", hid.relative ? "相对移动" : "绝对坐标") {
-                    self.confirm("切换为\(hid.relative ? "绝对" : "相对")鼠标？", "设备可能重新连接 USB。相对模式建议使用触控板，以远端指针为准。") {
+                input.append(Row("computermouse", "鼠标模式", currentMode ?? "模式未识别") {
+                    self.confirm("切换为\(hid.relative ? "绝对鼠标" : "相对鼠标")？", "设备可能重新连接 USB。绝对鼠标发送坐标，相对鼠标发送移动增量。") {
                         self.updateHID("mouse_output", output)
                     }
                 })
             } else {
-                input.append(Row("computermouse", "USB 鼠标", hid.relative ? "相对 · 固件未提供切换" : "固件未提供切换"))
+                input.append(Row("computermouse", "鼠标模式", hid.relative ? "相对鼠标 · 固件未提供切换" : "固件未提供切换"))
             }
             if let active = hid.jiggler {
                 input.append(Row("timer", "鼠标抖动防休眠", active ? "已开启" : "已关闭") {

@@ -1037,20 +1037,33 @@ final class TouchTests: XCTestCase {
         root.applyTrim(nil)
         XCTAssertTrue(root.trackpad.isHidden)
 
-        let currentBlockedLayout = try XCTUnwrap(site.desktopPresentation)
-        let blockedPoint = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: currentBlockedLayout,
-                                                         requireOverlayHit: false))
-        let pointerBeforeHardware = root.pointer
+        let currentLiveLayout = try XCTUnwrap(site.desktopPresentation)
+        let livePoint = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: currentLiveLayout,
+                                                      requireOverlayHit: true))
         root.toggleHardware()
         XCTAssertFalse(root.hardware.isHidden)
         XCTAssertTrue(root.trackpad.isHidden)
-        let baselineHardware = await stableClickCount(web)
-        site.overlay.onSingleTap?(blockedPoint)
-        XCTAssertEqual(root.pointer.x, pointerBeforeHardware.x, accuracy: 0.0001)
-        let hardwareClicks = try await clickEventCount(web)
-        XCTAssertEqual(hardwareClicks, baselineHardware)
+        XCTAssertTrue(root.hardware.passesTouchesThrough)
+        XCTAssertFalse(root.hardware.point(inside: CGPoint(x: root.hardware.bounds.midX,
+                                                           y: root.hardware.bounds.midY), with: nil))
+        XCTAssertFalse(root.hardware.gestureRecognizers?.contains {
+            $0 is IndirectPointerGestureRecognizer
+        } ?? false)
+        XCTAssertTrue(site.overlay.gestureRecognizers?.contains {
+            $0 is IndirectPointerGestureRecognizer
+        } ?? false)
+        let beforeHardwareTouch = await stableEventCount(web)
+        site.overlay.onSingleTap?(livePoint)
+        let hardwareFresh = await waitSingleClick(web, since: beforeHardwareTouch)
+        assertSingleClick(hardwareFresh, at: currentLiveLayout.inverseHost(livePoint))
+        XCTAssertEqual(root.pointer.x, livePoint.x / containerSize.width, accuracy: 0.002)
+        XCTAssertEqual(root.pointer.y, livePoint.y / containerSize.height, accuracy: 0.002)
         root.toggleHardware()
         XCTAssertTrue(root.hardware.isHidden)
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertFalse(site.overlay.gestureRecognizers?.contains {
+            $0 is IndirectPointerGestureRecognizer
+        } ?? false)
         if !root.trackpad.isHidden { root.toggleDirectTouch() }
         XCTAssertTrue(root.trackpad.isHidden)
 
@@ -1196,7 +1209,8 @@ final class TouchTests: XCTestCase {
             rail.layoutIfNeeded()
             XCTAssertLessThanOrEqual(rail.frame.height, available.height)
             let buttons = rail.subviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
-            XCTAssertEqual(buttons.count, 6)
+            XCTAssertEqual(buttons.count, 5)
+            XCTAssertNil(findView(UIButton.self, id: "liveFloatingTouch", in: rail))
             for button in buttons {
                 XCTAssertTrue(rail.bounds.contains(button.frame))
                 XCTAssertEqual(button.bounds.width, 44)
@@ -1209,6 +1223,63 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(session.isHidden)
         rail.setExpanded(false, animated: false)
         XCTAssertEqual(rail.subviews.filter { !$0.isHidden }.count, 1)
+    }
+
+    func testPointerToolsPinRightAndAvoidBottomRail() throws {
+        let host = UIView(frame: CGRect(x: 0, y: 0, width: 500, height: 700))
+        let tools = PointerTools()
+        tools.isHidden = false
+        host.addSubview(tools)
+        let area = CGRect(x: 20, y: 40, width: 320, height: 600)
+        let rail = CGRect(x: area.maxX - 50, y: area.maxY - 50, width: 44, height: 44)
+        tools.place(in: area, locked: false, mouseVisible: false, needsFit: false, avoiding: rail)
+        tools.layoutIfNeeded()
+        let lock = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingLock", in: tools))
+        let mouse = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: tools))
+        let rightX = area.maxX - 28
+        XCTAssertEqual(tools.frame, area)
+        XCTAssertEqual(tools.convert(lock.center, to: host).x, rightX, accuracy: 0.5)
+        XCTAssertEqual(tools.convert(mouse.center, to: host).x, rightX, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 28, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 80, accuracy: 0.5)
+        XCTAssertEqual(lock.bounds.size, CGSize(width: 44, height: 44))
+        XCTAssertEqual(mouse.bounds.size, CGSize(width: 44, height: 44))
+
+        tools.moveButton(mouse, from: mouse.center.y, by: 120)
+        XCTAssertEqual(tools.convert(mouse.center, to: host).x, rightX, accuracy: 0.5)
+        XCTAssertEqual(lock.center.y, 28, accuracy: 0.5)
+        XCTAssertGreaterThan(mouse.center.y, 80)
+        tools.resetPositions()
+        tools.place(in: area, locked: false, mouseVisible: false, needsFit: false, avoiding: rail)
+        XCTAssertEqual(lock.center.y, 28, accuracy: 0.5)
+        XCTAssertEqual(mouse.center.y, 80, accuracy: 0.5)
+
+        let shortArea = CGRect(x: 12, y: 30, width: 300, height: 140)
+        let shortRail = CGRect(x: shortArea.maxX - 290, y: shortArea.maxY - 50, width: 284, height: 44)
+        tools.place(in: shortArea, locked: false, mouseVisible: false, needsFit: false, avoiding: shortRail)
+        tools.layoutIfNeeded()
+        let localRailMinY = shortRail.minY - shortArea.minY
+        XCTAssertEqual(tools.convert(lock.center, to: host).x, shortArea.maxX - 28, accuracy: 0.5)
+        XCTAssertEqual(tools.convert(mouse.center, to: host).x, shortArea.maxX - 28, accuracy: 0.5)
+        XCTAssertLessThan(lock.bounds.height, 44)
+        XCTAssertGreaterThanOrEqual(lock.frame.minY, 6 - 0.5)
+        XCTAssertFalse(lock.frame.intersects(mouse.frame))
+        XCTAssertGreaterThan(mouse.frame.minY, lock.frame.maxY)
+        XCTAssertLessThanOrEqual(mouse.frame.maxY, localRailMinY - 6 + 0.5)
+
+        let landscapeArea = CGRect(x: 10, y: 20, width: 560, height: 90)
+        let landscapeRail = CGRect(x: landscapeArea.maxX - 58 - 236, y: landscapeArea.maxY - 6 - 44,
+                                   width: 236, height: 44)
+        tools.resetPositions()
+        tools.place(in: landscapeArea, locked: false, mouseVisible: false, needsFit: false,
+                    avoiding: landscapeRail)
+        tools.layoutIfNeeded()
+        let localLandscapeRail = landscapeRail.offsetBy(dx: -landscapeArea.minX, dy: -landscapeArea.minY)
+        XCTAssertGreaterThan(lock.bounds.width, 32)
+        XCTAssertGreaterThan(mouse.bounds.width, 32)
+        XCTAssertFalse(lock.frame.intersects(mouse.frame))
+        XCTAssertFalse(lock.frame.intersects(localLandscapeRail))
+        XCTAssertFalse(mouse.frame.intersects(localLandscapeRail))
     }
 
     func testLiveFloatingControlStaysOpenUntilManuallyCollapsed() async throws {
@@ -1227,20 +1298,28 @@ final class TouchTests: XCTestCase {
         let mouseButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: root.pointerTools))
         let moreButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMore", in: root.floating))
         XCTAssertEqual(lockButton.accessibilityValue, "已解锁")
-        XCTAssertEqual(mouseButton.accessibilityLabel, "展开虚拟鼠标")
+        XCTAssertEqual(mouseButton.accessibilityLabel, "打开虚拟鼠标")
         XCTAssertFalse(root.trackpad.controllerVisible)
         let initialMousePosition = mouseButton.center
         let initialMenuFrame = root.floating.frame
         mouseButton.sendActions(for: .touchUpInside)
         XCTAssertTrue(root.trackpad.controllerVisible)
-        XCTAssertTrue(root.trackpad.expanded)
+        XCTAssertFalse(root.trackpad.expanded)
         XCTAssertTrue(mouseButton.isHidden)
+        let expandButton = try XCTUnwrap(findView(UIButton.self, id: "trackpadControllerExpand", in: root.trackpad))
+        expandButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(root.trackpad.expanded)
         let dock = try XCTUnwrap(findView(UIButton.self, id: "trackpadDock", in: root.trackpad))
         dock.sendActions(for: .touchUpInside)
         XCTAssertFalse(root.trackpad.controllerVisible)
         XCTAssertFalse(mouseButton.isHidden)
         XCTAssertEqual(mouseButton.center, initialMousePosition)
         XCTAssertEqual(root.floating.frame, initialMenuFrame)
+        mouseButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(root.trackpad.controllerVisible)
+        XCTAssertFalse(root.trackpad.expanded)
+        dock.sendActions(for: .touchUpInside)
+        XCTAssertFalse(root.trackpad.controllerVisible)
         lockButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(lockButton.accessibilityValue, "已锁定")
         lockButton.sendActions(for: .touchUpInside)
@@ -1284,6 +1363,7 @@ final class TouchTests: XCTestCase {
         let session = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingSession", in: root.floating))
         XCTAssertFalse(status.isHidden)
         XCTAssertTrue(session.isHidden)
+        XCTAssertNil(findView(UIButton.self, id: "liveFloatingTouch", in: root.floating))
         captureHierarchy("LiveFloatingExpanded", view: root.view)
 
         let pointerBeforeTap = root.pointer
@@ -1318,8 +1398,7 @@ final class TouchTests: XCTestCase {
         let toolsRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-tools", in: menu.view))
         XCTAssertEqual(toolsRow.accessibilityLabel, "触控设置")
         let modeRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
-        let modeLabel = modeRow.accessibilityLabel ?? ""
-        XCTAssertTrue(modeLabel.contains("相对") || modeLabel.contains("绝对"), modeLabel)
+        XCTAssertEqual(modeRow.accessibilityLabel, "触控方式：触控板")
         let close = try XCTUnwrap(findView(UIButton.self, id: "liveMoreClose", in: menu.view))
         close.sendActions(for: .touchUpInside)
         let dismissed = await waitUntil(3) { root.presentedViewController == nil }
@@ -1344,7 +1423,20 @@ final class TouchTests: XCTestCase {
 
         root.toggleHardware()
         XCTAssertFalse(root.hardware.isHidden)
-        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertFalse(root.trackpad.isHidden)
+        XCTAssertTrue(root.trackpad.physicalCaptureActive)
+        XCTAssertTrue(root.hardware.passesTouchesThrough)
+        XCTAssertTrue(root.trackpad.gestureRecognizers?.contains {
+            $0 is IndirectPointerGestureRecognizer
+        } ?? false)
+        XCTAssertFalse(root.hardware.gestureRecognizers?.contains {
+            $0 is IndirectPointerGestureRecognizer
+        } ?? false)
+        let beforeHardwareTap = await stableEventCount(web)
+        root.trackpad.handleTap(double: false)
+        let hardwareTap = await waitSingleClick(web, since: beforeHardwareTap)
+        assertSingleClick(hardwareTap, at: mappedClientPoint(root: root, site: site,
+                                                             layout: try XCTUnwrap(site.desktopPresentation)))
         XCTAssertTrue(root.floating.isExpanded)
         moreButton.sendActions(for: .touchUpInside)
         let hardwareMenuShown = await waitUntil(3) {
@@ -1354,7 +1446,9 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(hardwareMenuShown)
         let hardwareMenu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-hardware", in: hardwareMenu.view))
-        XCTAssertNil(findView(UIButton.self, id: "liveMore-trackpad", in: hardwareMenu.view))
+        let hardwareTrackpadRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-trackpad",
+                                                         in: hardwareMenu.view))
+        XCTAssertEqual(hardwareTrackpadRow.accessibilityLabel, "触控方式：触控板")
         XCTAssertNil(findView(UIButton.self, id: "liveMore-logs", in: hardwareMenu.view))
         XCTAssertFalse(root.trackpad.controllerVisible)
         let backdrop = try XCTUnwrap(findView(UIControl.self, id: "liveMoreBackdrop", in: hardwareMenu.view))
@@ -1363,6 +1457,11 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(hardwareMenuGone)
         root.toggleHardware()
         XCTAssertTrue(root.hardware.isHidden)
+        XCTAssertFalse(root.trackpad.isHidden)
+        XCTAssertFalse(root.trackpad.physicalCaptureActive)
+        XCTAssertTrue(root.hardware.gestureRecognizers?.contains {
+            $0 is IndirectPointerGestureRecognizer
+        } ?? false)
     }
 
     func testTrimSelectionNormalizedAndDirections() {
