@@ -14,10 +14,10 @@ GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device
 - **Three viewing options**: native video is the default for local and device-relay connections; the admin password sheet offers Automatic / Direct H.264 / WebRTC / WebKit. Automatic tries H.264 first and falls back to WebRTC exactly once; WebKit full webpage remains an explicit fallback.
 - **Desktop controls**: a transparent relative trackpad and direct touch share tap, double-tap, right-click, drag, scroll, pinch, and pan gestures; the pointer-coupled capsule controller adds L/R, scrolling, and left-handed mode.
 - **Optional locked display**: freezes local zoom/pan and switches to absolute touch with Windows gestures (Win+Tab, Win+D, Win+Ctrl+arrows, Ctrl+wheel zoom); toggle it from the floating rail or menu.
-- **Session settings** let you rotate the native desktop and select Adaptive, Best Picture Quality or Original Pixel. Go to More actions → Session Settings to adjust the stream, EDID or HDMI OUT screen privacy on supported devices. Device changes require confirmation and are checked by reading the settings back.
+- **Session settings** let you rotate the native desktop and select Adaptive, Best Picture Quality or Original Pixel. Open Session Settings from the floating toolbar to adjust the stream, EDID or HDMI OUT screen privacy on supported devices. Device changes require confirmation and are checked by reading the settings back.
 - **Appearance and help**: System / Light / Dark appearance is available at the top of the Home Settings tab and in session; includes gesture help cards, on-screen keyboard, long-press loupe, and sanitized diagnostics.
 - **Remote keyboard** provides press highlights and haptics. Swipe left on PC for function keys and right to return, or tap a page indicator. The other tabs offer shortcuts and the built-in iPhone or iPad keyboard. The remote receives US keyboard codes. For Chinese, enable Pinyin on the computer, type on the phone's English keyboard and choose candidates on the computer.
-- **Connection Status** shows the active transport, first frame, and input route. Logs exclude passwords, tokens, and URLs.
+- **Connection Status** on the floating toolbar shows the active transport, first frame, and input route. Logs exclude passwords, tokens, and URLs.
 
 ## Quick start
 

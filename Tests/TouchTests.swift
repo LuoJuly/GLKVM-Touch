@@ -461,7 +461,7 @@ final class TouchTests: XCTestCase {
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-keyboard", in: menu.view))
-        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-full", in: menu.view))
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-full", in: menu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-lock", in: menu.view))
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-lockedGuide", in: menu.view))
         root.dismiss(animated: false)
@@ -1170,6 +1170,32 @@ final class TouchTests: XCTestCase {
         XCTAssertNil(root.presentedViewController)
     }
 
+    func testFloatingActionsWrapWhenKeyboardReducesHeight() throws {
+        let rail = LiveFloatingControl()
+        rail.isHidden = false
+        rail.sessionAvailable = true
+        rail.setExpanded(true, animated: false)
+        for height in [640, 280, 140, 80] {
+            let available = CGSize(width: 560, height: CGFloat(height))
+            rail.frame = CGRect(origin: .zero, size: rail.expandedSize(in: available))
+            rail.layoutIfNeeded()
+            XCTAssertLessThanOrEqual(rail.frame.height, available.height)
+            let buttons = rail.subviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+            XCTAssertEqual(buttons.count, 7)
+            for button in buttons {
+                XCTAssertTrue(rail.bounds.contains(button.frame))
+                XCTAssertEqual(button.bounds.width, 44)
+                XCTAssertTrue(rail.hitTest(button.center, with: nil) === button)
+                XCTAssertFalse(buttons.contains { $0 !== button && $0.frame.intersects(button.frame) })
+            }
+        }
+        rail.sessionAvailable = false
+        let session = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingSession", in: rail))
+        XCTAssertTrue(session.isHidden)
+        rail.setExpanded(false, animated: false)
+        XCTAssertEqual(rail.subviews.filter { !$0.isHidden }.count, 1)
+    }
+
     func testLiveFloatingControlAutoCollapseMoreMenuAndAttachments() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {
@@ -1205,7 +1231,7 @@ final class TouchTests: XCTestCase {
         toggle.sendActions(for: .touchUpInside)
         let expanded = await waitUntil(2) {
             root.floating.isExpanded && !keyboardButton.isHidden && keyboardButton.alpha > 0.9 &&
-                abs(root.floating.frame.height - LiveFloatingControl.expandedHeight) < 1
+                abs(root.floating.frame.height - root.floating.expandedSize(in: usable.insetBy(dx: 6, dy: 6).size).height) < 1
         }
         XCTAssertTrue(expanded)
         try? await Task.sleep(nanoseconds: 300_000_000)
@@ -1220,6 +1246,10 @@ final class TouchTests: XCTestCase {
         let gapPoint = root.floating.convert(CGPoint(x: root.floating.bounds.midX, y: 47), to: root.view)
         let gapHit = root.view.hitTest(gapPoint, with: nil)
         XCTAssertFalse(gapHit?.isDescendant(of: root.floating) == true)
+        let status = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingStatus", in: root.floating))
+        let session = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingSession", in: root.floating))
+        XCTAssertFalse(status.isHidden)
+        XCTAssertTrue(session.isHidden)
         captureHierarchy("LiveFloatingExpanded", view: root.view)
 
         let pointerBeforeTap = root.pointer
@@ -1262,10 +1292,10 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.floating.isExpanded)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         if let window = root.view.window { captureHierarchy("LiveMoreMenu", view: window) }
-        for id in ["tools", "trackpad", "lockedGuide", "status", "reset", "full", "exit"] {
+        for id in ["tools", "trackpad", "lockedGuide", "reset", "exit"] {
             XCTAssertNotNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view), "missing \(id)")
         }
-        for id in ["keyboard", "lock", "logs"] {
+        for id in ["keyboard", "lock", "logs", "status", "session", "full"] {
             XCTAssertNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view),
                          "unexpected More menu row: \(id)")
         }

@@ -158,6 +158,15 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             self.floating.setExpanded(false, animated: true)
             self.toggleDirectTouch()
         }
+        floating.onStatus = { [weak self] in
+            guard let self, self.presentedViewController == nil else { return }
+            self.floating.setExpanded(false, animated: true)
+            self.showStatus()
+        }
+        floating.onSession = { [weak self] in
+            self?.floating.setExpanded(false, animated: true)
+            self?.showSessionSettings()
+        }
         floating.onMore = { [weak self] in
             guard let self else { return }
             self.floating.setExpanded(false, animated: true)
@@ -436,15 +445,19 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let desktopLocal = trackpad.convert(visibleDesktopRect, from: view)
         var avoid: [CGRect] = []
         if !floating.isHidden, floating.bounds.width > 1 {
-            let expandedHeight = max(floating.frame.height, LiveFloatingControl.expandedHeight)
-            let expandedRect = CGRect(x: floating.frame.minX, y: floating.frame.maxY - expandedHeight,
-                                      width: floating.frame.width, height: expandedHeight)
+            let size = expandedFloatingSize
+            let expandedRect = CGRect(x: floating.frame.maxX - size.width, y: floating.frame.maxY - size.height,
+                                      width: size.width, height: size.height)
             avoid.append(trackpad.convert(expandedRect, from: view))
         }
         if !exit.isHidden { avoid.append(trackpad.convert(exit.frame, from: view)) }
         if !menu.isHidden { avoid.append(trackpad.convert(menu.frame, from: view)) }
         trackpad.avoidFrames = avoid
         trackpad.configure(visibleDesktop: desktopLocal)
+    }
+    private var expandedFloatingSize: CGSize {
+        floating.expandedSize(in: CGSize(width: max(44, contentFrame.width - 12),
+                                         height: max(44, contentFrame.height - 12)))
     }
     private func layoutFloating(animated: Bool = false) {
         guard console?.isDesktopActive == true, trimView == nil, contentFrame.width > 1, contentFrame.height > 1 else {
@@ -456,9 +469,10 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         floating.alpha = 1
         let area = contentFrame
         let margin: CGFloat = 6
-        let width: CGFloat = 44
-        let desiredHeight = floating.isExpanded ? LiveFloatingControl.expandedHeight : 44
-        let height = min(desiredHeight, max(44, area.height - margin * 2))
+        floating.sessionAvailable = console?.isNativeTransport == true
+        let size = floating.isExpanded ? expandedFloatingSize : CGSize(width: 44, height: 44)
+        let width = size.width
+        let height = size.height
         let x = area.maxX - margin - width
         let minY = area.minY + 4
         let maxY = max(minY, area.maxY - margin - height)
@@ -1142,9 +1156,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                      title: "手势帮助", destructive: false) { [weak self] in
             self?.showGestureHelp()
         })
-        items.append(LiveMenuAction(id: "status", icon: "wifi", title: "连接状态", destructive: false) { [weak self] in
-            self?.showStatus()
-        })
+        if !site.isDesktopActive {
+            items.append(LiveMenuAction(id: "status", icon: "wifi", title: "连接状态", destructive: false) { [weak self] in
+                self?.showStatus()
+            })
+        }
         items.append(LiveMenuAction(id: "reset", icon: "scope", title: "指针和缩放复位", destructive: false) { [weak self] in
             self?.centerPointer()
         })
@@ -1170,20 +1186,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                 nav.preferredContentSize = CGSize(width: 560, height: 720)
                 self.present(nav, animated: true)
             })
-            items.append(LiveMenuAction(id: "session", icon: "display", title: "会话设置", destructive: false) { [weak self] in
-                self?.showSessionSettings()
-            })
         }
-        if site.isNativeTransport {
-            let title = site.isDesktopActive ? "显示完整网页（WebKit）" : "切换网页版（WebKit）"
-            let fullPage = site.isDesktopActive
-            items.append(LiveMenuAction(id: "full", icon: "globe", title: title,
-                                        destructive: false) { [weak self] in
-                guard let self else { return }
-                self.endLockedDisplay(restoreMode: true)
-                self.console?.switchToWebKit(fullPage: fullPage)
-            })
-        } else if site.canToggleDesktopPresentation {
+        if !site.isNativeTransport, !site.practice, site.canToggleDesktopPresentation {
             if site.isDesktopActive {
                 items.append(LiveMenuAction(id: "full", icon: "rectangle.on.rectangle", title: "显示完整网页",
                                             destructive: false) { [weak self] in
@@ -1427,6 +1431,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     private func showStatus() {
         closeKeyboardForModal()
+        trackpad.cancel(fold: true)
         hardware.releaseAll()
         guard let site = console else { return }
         let mode: String

@@ -45,7 +45,18 @@ final class CircleIconButton: UIButton {
 }
 
 final class LiveFloatingControl: UIView {
-    static let expandedHeight: CGFloat = 44 * 5 + 4 * 4
+    var onStatus: (() -> Void)?
+    var onSession: (() -> Void)?
+    var sessionAvailable = false {
+        didSet {
+            guard oldValue != sessionAvailable else { return }
+            sessionButton.isHidden = !sessionAvailable || !isExpanded
+            sessionButton.isUserInteractionEnabled = !sessionButton.isHidden
+            sessionButton.alpha = sessionButton.isHidden ? 0 : 1
+            sessionButton.transform = .identity
+            setNeedsLayout()
+        }
+    }
     var onKeyboard: (() -> Void)?
     var onMouse: (() -> Void)?
     var onLock: (() -> Void)?
@@ -58,7 +69,23 @@ final class LiveFloatingControl: UIView {
     private let lockButton = CircleIconButton()
     private let moreButton = CircleIconButton()
     private var autoCollapse: Timer?
-    private var actionButtons: [CircleIconButton] { [keyboardButton, mouseButton, lockButton, moreButton] }
+    private let statusButton = CircleIconButton()
+    private let sessionButton = CircleIconButton()
+    private var actionButtons: [CircleIconButton] {
+        var actions = [keyboardButton, mouseButton, lockButton, statusButton]
+        if sessionAvailable { actions.append(sessionButton) }
+        return actions + [moreButton]
+    }
+
+    // Keep the toggle at bottom right. Wrap to the left if the keyboard limits height.
+    func expandedSize(in space: CGSize) -> CGSize {
+        let count = actionButtons.count + 1
+        let capacity = max(1, Int((space.height + 4) / 48))
+        let columns = (count + capacity - 1) / capacity
+        let rows = (count + columns - 1) / columns
+        return CGSize(width: min(space.width, CGFloat(columns * 48 - 4)),
+                      height: min(space.height, CGFloat(rows * 48 - 4)))
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -73,6 +100,12 @@ final class LiveFloatingControl: UIView {
         mouseButton.accessibilityLabel = "切换到绝对（直接触摸）"
         lockButton.accessibilityIdentifier = "liveFloatingLock"
         lockButton.accessibilityLabel = "锁定显示模式"
+        statusButton.accessibilityIdentifier = "liveFloatingStatus"
+        statusButton.accessibilityLabel = "连接状态"
+        statusButton.setSymbol("wifi", tint: ThemePalette.text)
+        sessionButton.accessibilityIdentifier = "liveFloatingSession"
+        sessionButton.accessibilityLabel = "会话设置"
+        sessionButton.setSymbol("display", tint: ThemePalette.text)
         moreButton.accessibilityIdentifier = "liveFloatingMore"
         moreButton.accessibilityLabel = "更多操作"
         toggleButton.setSymbol("slider.horizontal.3", tint: ThemePalette.accent, pointSize: 16, weight: .semibold)
@@ -88,8 +121,14 @@ final class LiveFloatingControl: UIView {
         mouseButton.addAction(UIAction { [weak self] _ in self?.onMouse?() }, for: .touchUpInside)
         lockButton.addAction(UIAction { [weak self] _ in self?.onLock?() }, for: .touchUpInside)
         moreButton.addAction(UIAction { [weak self] _ in self?.onMore?() }, for: .touchUpInside)
-        [toggleButton, moreButton, lockButton, mouseButton, keyboardButton].forEach(addSubview)
-        actionButtons.forEach { $0.isHidden = true; $0.isUserInteractionEnabled = false }
+        statusButton.addAction(UIAction { [weak self] _ in self?.onStatus?() }, for: .touchUpInside)
+        sessionButton.addAction(UIAction { [weak self] _ in self?.onSession?() }, for: .touchUpInside)
+        addSubview(toggleButton)
+        for button in actionButtons + [sessionButton] {
+            addSubview(button)
+            button.isHidden = true
+            button.isUserInteractionEnabled = false
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
     deinit { autoCollapse?.invalidate() }
@@ -195,7 +234,7 @@ final class LiveFloatingControl: UIView {
         }
     }
     private func visibleButtons() -> [CircleIconButton] {
-        [toggleButton, moreButton, lockButton, mouseButton, keyboardButton].filter {
+        ([toggleButton] + actionButtons).filter {
             !$0.isHidden && $0.isUserInteractionEnabled && $0.alpha > 0.05
         }
     }
@@ -211,24 +250,19 @@ final class LiveFloatingControl: UIView {
     }
     override func layoutSubviews() {
         super.layoutSubviews()
-        let side: CGFloat = 44
-        let width = bounds.width
-        func place(_ button: CircleIconButton, side: CGFloat, y: CGFloat) {
-            button.bounds = CGRect(origin: .zero, size: CGSize(width: side, height: side))
-            button.center = CGPoint(x: width / 2, y: y + side / 2)
-        }
-        place(toggleButton, side: side, y: max(0, bounds.height - side))
-        let area = max(0, bounds.height - side)
-        let step = area / 4
-        guard step > 0 else {
-            actionButtons.forEach { $0.bounds = .zero }
-            return
-        }
-        let itemSide = min(side, step)
-        let order: [CircleIconButton] = [moreButton, lockButton, mouseButton, keyboardButton]
-        for (index, button) in order.enumerated() {
-            let y = max(0, area - CGFloat(index + 1) * step)
-            place(button, side: itemSide, y: y)
+        let buttons = [toggleButton] + Array(actionButtons.reversed())
+        let rows = max(1, Int((bounds.height + 4) / 48))
+        let columns = (buttons.count + rows - 1) / rows
+        let stepX = isExpanded ? (bounds.width + 4) / CGFloat(columns) : 48
+        let stepY = (bounds.height + 4) / CGFloat(rows)
+        let side = max(0, min(44, stepX - 4, stepY - 4))
+        for (index, button) in buttons.enumerated() {
+            guard isExpanded || index == 0 else { continue }
+            let column = index / rows
+            let row = index % rows
+            button.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+            button.center = CGPoint(x: bounds.width - side / 2 - CGFloat(column) * stepX,
+                                    y: bounds.height - side / 2 - CGFloat(row) * stepY)
         }
     }
 }
@@ -482,7 +516,7 @@ final class MoreMenuController: UIViewController {
         var used = Set<String>()
         let groups: [(String, [String])] = [
             ("触控与键鼠", ["trackpad", "hardware", "tools", "lockedGuide"]),
-            ("画面与连接", ["reset", "status", "admin", "session", "full"])
+            ("画面与连接", ["reset", "admin", "full"])
         ]
         func addRow(_ action: LiveMenuAction) {
             used.insert(action.id)

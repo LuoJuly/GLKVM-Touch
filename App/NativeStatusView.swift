@@ -40,7 +40,7 @@ final class NativeStatusView: UIView {
         detailLabel.numberOfLines = 0
         detailLabel.accessibilityIdentifier = "nativeStatusDetail"
         configure(retryButton, title: "重试", id: "nativeRetry", style: .primary) { [weak self] in self?.onRetry?() }
-        configure(webKitButton, title: "切换网页版（WebKit）", id: "nativeWebKit", style: .secondary) { [weak self] in
+        configure(webKitButton, title: "切换网页版", id: "nativeWebKit", style: .secondary) { [weak self] in
             self?.onWebKit?()
         }
         configure(exitButton, title: "退出", id: "nativeExit", style: .exit) { [weak self] in self?.onExit?() }
@@ -185,7 +185,7 @@ final class NativeStatusView: UIView {
         case .failed(let message, let transport):
             backgroundColor = ThemePalette.background
             titleLabel.text = "\(transport) 连接失败"
-            detailLabel.text = message + "\n可重试并重新获取设备访问，或切换到网页版（WebKit）。"
+            detailLabel.text = message + "\n可重试并重新获取设备访问，或切换到网页版。"
             retryButton.isHidden = false
             spinner.isHidden = true
             spinner.stopAnimating()
