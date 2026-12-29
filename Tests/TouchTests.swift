@@ -1823,7 +1823,14 @@ final class TouchTests: XCTestCase {
             trackpad.toggleExpanded()
             assertDockClearOfSurfaces(trackpad, leftHanded: leftHanded)
             XCTAssertEqual(trackpad.controllerFrame.size, CGSize(width: 192, height: 129))
-            XCTAssertEqual(trackpad.pillFrame.size, CGSize(width: 184, height: 52))
+            XCTAssertEqual(trackpad.pillFrame.size, CGSize(width: 166, height: 52))
+            XCTAssertEqual(trackpad.pillFrame.midX, trackpad.capsuleFrame.midX, accuracy: 0.5)
+            XCTAssertEqual(trackpad.leftControlFrame.size, CGSize(width: 44, height: 44))
+            XCTAssertEqual(trackpad.rightControlFrame.size, CGSize(width: 44, height: 44))
+            let wheel = trackpad.scrollControlFrame
+            XCTAssertEqual(wheel.size, CGSize(width: 60, height: 44))
+            let right = trackpad.rightControlFrame
+            XCTAssertEqual(leftHanded ? right.minX - wheel.maxX : wheel.minX - right.maxX, 5, accuracy: 0.5)
             let after = try XCTUnwrap(dockVisualRects(trackpad, dock))
             XCTAssertEqual(trackpad.capsuleFrame, capsuleBeforeExpand)
             XCTAssertEqual(after.disk, before.disk)

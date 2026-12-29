@@ -959,7 +959,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             return
         }
         let capsuleSize = CGSize(width: 116, height: 72)
-        let pillSize = CGSize(width: 184, height: 52)
+        let scrollWidth: CGFloat = 60
+        let scrollStart: CGFloat = 99
+        let pillSize = CGSize(width: scrollStart + scrollWidth + 7, height: 52)
         let gap: CGFloat = 5
         let controllerSize = CGSize(width: onDock == nil ? (expanded ? pillSize.width : capsuleSize.width) : 192,
                                     height: capsuleSize.height + (expanded ? gap + pillSize.height : 0))
@@ -1042,20 +1044,20 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             pill.frame = .zero
             pill.isHidden = true
         }
+        func pillControlFrame(x: CGFloat, width: CGFloat) -> CGRect {
+            CGRect(x: leftHanded ? pillSize.width - x - width : x, y: 4, width: width, height: 44)
+        }
+        leftButton.frame = pillControlFrame(x: 5, width: 44)
+        rightButton.frame = pillControlFrame(x: 50, width: 44)
+        scrollPad.frame = pillControlFrame(x: scrollStart, width: scrollWidth)
         if leftHanded {
             movePad.frame = CGRect(x: 52, y: 8, width: 56, height: 56)
             expandButton.frame = CGRect(x: 4, y: 14, width: 44, height: 44)
-            leftButton.frame = CGRect(x: 135, y: 4, width: 44, height: 44)
-            rightButton.frame = CGRect(x: 90, y: 4, width: 44, height: 44)
-            scrollPad.frame = CGRect(x: 7, y: 4, width: 78, height: 44)
             leftButton.setJoinedCorners([.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
             rightButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
         } else {
             movePad.frame = CGRect(x: 8, y: 8, width: 56, height: 56)
             expandButton.frame = CGRect(x: 68, y: 14, width: 44, height: 44)
-            leftButton.frame = CGRect(x: 5, y: 4, width: 44, height: 44)
-            rightButton.frame = CGRect(x: 50, y: 4, width: 44, height: 44)
-            scrollPad.frame = CGRect(x: 99, y: 4, width: 78, height: 44)
             leftButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
             rightButton.setJoinedCorners([.layerMaxXMinYCorner, .layerMaxXMaxYCorner])
         }
