@@ -16,7 +16,8 @@ GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device
 - **Optional locked display**: freezes local zoom/pan and switches to absolute touch with Windows gestures (Win+Tab, Win+D, Win+Ctrl+arrows, Ctrl+wheel zoom); toggle it from the floating rail or menu.
 - **Session settings** let you rotate the native desktop and select Adaptive, Best Picture Quality or Original Pixel. Go to More actions → Session Settings to adjust the stream, EDID or HDMI OUT screen privacy on supported devices. Device changes require confirmation and are checked by reading the settings back.
 - **Appearance and help**: System / Light / Dark appearance is available at the top of the Home Settings tab and in session; includes gesture help cards, on-screen keyboard, long-press loupe, and sanitized diagnostics.
-- **Keyboard and status**: on-screen keys provide press highlighting and haptics; Connection Status shows the active transport, first frame, and input route, while logs exclude passwords, tokens, and URLs.
+- **Remote keyboard** provides press highlights and haptics. Swipe left on PC for function keys and right to return, or tap a page indicator. The other tabs offer shortcuts and the built-in iPhone or iPad keyboard. The remote receives US keyboard codes. For Chinese, enable Pinyin on the computer, type on the phone's English keyboard and choose candidates on the computer.
+- **Connection Status** shows the active transport, first frame, and input route. Logs exclude passwords, tokens, and URLs.
 
 ## Quick start
 

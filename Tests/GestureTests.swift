@@ -252,6 +252,49 @@ final class GestureTests: XCTestCase {
         XCTAssertNotNil(findView(GestureIllustrationView.self, id: "gestureDiagram-0", in: guide.view))
     }
 
+    func testSystemKeyboardTranslatesCommittedTextWithoutPartialUnicode() {
+        XCTAssertEqual(KeyboardInput.committedText("aB +!\n"), [
+            ["KeyA"], ["ShiftLeft","KeyB"], ["Space"], ["ShiftLeft","Equal"],
+            ["ShiftLeft","Digit1"], ["Enter"]
+        ])
+        for value in 32...126 {
+            let ch = String(UnicodeScalar(value)!)
+            XCTAssertEqual(KeyboardInput.committedText(ch)?.count, 1, ch)
+        }
+        XCTAssertNil(KeyboardInput.committedText("a中b"))
+        XCTAssertNil(KeyboardInput.committedText("🙌"))
+        XCTAssertEqual(KeyboardInput.chord("Ctrl+Alt+Del"), ["ControlLeft","AltLeft","Delete"])
+        XCTAssertEqual(KeyboardInput.chord("+"), ["NumpadAdd"])
+        XCTAssertEqual(KeyboardInput.chord("确认"), ["NumpadEnter"])
+        XCTAssertEqual(KeyboardInput.chord("/"), ["Slash"])
+        XCTAssertEqual(KeyboardInput.chord("÷"), ["NumpadDivide"])
+    }
+
+    func testKeyboardPagingPreservesChordsAndDoesNotSendCancelledPresses() throws {
+        let keys = Keys(compact: true)
+        var sent: [[String]] = []
+        keys.send = { sent.append($0) }
+        keys.view.frame = CGRect(x: 0, y: 0, width: 390, height: 300)
+        keys.view.layoutIfNeeded()
+        let pager = try XCTUnwrap(findView(UIScrollView.self, id: "pcKeyPager", in: keys.view))
+        XCTAssertTrue(pager.isPagingEnabled)
+        XCTAssertEqual(pager.contentSize.width, pager.bounds.width * 2, accuracy: 1)
+        let ctrl = try XCTUnwrap(findView(UIButton.self, id: "compactKey-Ctrl", in: pager))
+        ctrl.sendActions(for: .touchUpInside)
+        let q = try XCTUnwrap(findView(UIButton.self, id: "compactKey-q", in: pager))
+        q.sendActions(for: .touchDown)
+        q.sendActions(for: .touchCancel)
+        pager.contentOffset = CGPoint(x: pager.bounds.width, y: 0)
+        XCTAssertTrue(sent.isEmpty)
+        let f = try XCTUnwrap(findView(UIButton.self, id: "compactKey-F12", in: pager))
+        f.sendActions(for: .touchUpInside)
+        f.sendActions(for: .touchUpInside)
+        XCTAssertEqual(sent, [["ControlLeft","F12"], ["F12"]])
+        keys.view.frame = CGRect(x: 0, y: 0, width: 800, height: 214)
+        keys.view.layoutIfNeeded()
+        XCTAssertEqual(pager.contentOffset.x, pager.bounds.width, accuracy: 1)
+    }
+
     func testKeyboardPressFeedbackSendsOnlyOnTouchUpInsideAndKeepsModifiers() throws {
         let keys = Keys(compact: true)
         var sent: [[String]] = []

@@ -63,158 +63,347 @@ final class KeyboardPressButton: UIButton {
     }
 }
 
-final class Keys: UIViewController {
+private final class KeyPager: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view is UIControl || super.touchesShouldCancel(in: view)
+    }
+}
+
+final class Keys: UIViewController, UIScrollViewDelegate {
     var send: ([String]) -> Void = { _ in }
     var closed: (Int) -> Void = { _ in }
     var closeRequested: (() -> Void)?
+    var systemModeChanged: ((Bool) -> Void)?
+    var showNotice: ((String) -> Void)?
+    private enum Tab: Int, CaseIterable {
+        case pc, shortcuts, system
+        var title: String { ["PC", "快捷键", "系统"][rawValue] }
+    }
+    private var tab = Tab.pc
+    var usesSystemInput: Bool { tab == .system }
+    static let barHeight: CGFloat = 44
     private let compact: Bool
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private var sent = 0
     private var didNotifyClosed = false
-    private let rows = UIStackView()
-    private let pagePicker = UISegmentedControl(items:["PC","快捷键","功能键"])
     private var modifiers: [String] = []
-    private let map = ["Ctrl":"ControlLeft","Alt":"AltLeft","Win":"MetaLeft","Shift":"ShiftLeft",
-                       "Esc":"Escape","退格":"Backspace","空格":"Space","回车":"Enter","Del":"Delete",
-                       "↑":"ArrowUp","←":"ArrowLeft","↓":"ArrowDown","→":"ArrowRight",
-                       "PgUp":"PageUp","PgDn":"PageDown","Caps":"CapsLock","菜单":"ContextMenu"]
+    private var modifierButtons: [(KeyboardPressButton, String)] = []
+    private let bar = UIView()
+    private let tabs = UIStackView()
+    private let underline = UIView()
+    private let close = UIButton(type: .system)
+    private let pager = KeyPager()
+    private var pages: [UIView] = []
+    private var page = 0
+    private let indicators = UIStackView()
+    private var pills: [UIView] = []
+    private let shortcuts = UIStackView()
+    private let input = SystemKeyField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+
     init(compact: Bool = false) {
         self.compact = compact
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
+
     static func compactPanelHeight(for size: CGSize) -> CGFloat {
         let portrait = size.width <= size.height
-        return max(180, (size.height * (portrait ? 0.34 : 0.55)).rounded())
+        return max(180, (size.height * (portrait ? 0.35 : 0.55)).rounded())
     }
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        haptic.prepare()
-    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         haptic.prepare()
-        view.backgroundColor = compact ? ThemePalette.background : ThemePalette.card
-        let root = UIStackView()
-        root.axis = .vertical; root.spacing = compact ? 4 : 8
-        root.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(root)
-        let safe = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo:safe.leadingAnchor,constant: compact ? 5 : 8),
-            root.trailingAnchor.constraint(equalTo:safe.trailingAnchor,constant: compact ? -5 : -8),
-            root.topAnchor.constraint(equalTo:safe.topAnchor,constant: compact ? 4 : 10),
-            root.bottomAnchor.constraint(equalTo:safe.bottomAnchor,constant: compact ? -2 : -5)
-        ])
-        pagePicker.selectedSegmentIndex = 0
-        pagePicker.addAction(UIAction { [weak self] _ in self?.render() }, for:.valueChanged)
-        pagePicker.accessibilityIdentifier = compact ? "compactKeyboardPage" : "keyboardPage"
-        if compact {
-            pagePicker.selectedSegmentTintColor = ThemePalette.accent
-            pagePicker.backgroundColor = ThemePalette.field
-            pagePicker.setTitleTextAttributes([.foregroundColor: ThemePalette.text,
-                                               .font: UIFont.systemFont(ofSize:12,weight:.medium)], for:.normal)
-            pagePicker.setTitleTextAttributes([.foregroundColor: UIColor.white,
-                                               .font: UIFont.systemFont(ofSize:12,weight:.semibold)], for:.selected)
+        view.backgroundColor = ThemePalette.dynamic(light: 0xE8EBF1, dark: 0x1F1F21)
+        makeBar()
+        pager.isPagingEnabled = true
+        pager.delaysContentTouches = false
+        pager.canCancelContentTouches = true
+        pager.showsHorizontalScrollIndicator = false
+        pager.contentInsetAdjustmentBehavior = .never
+        pager.delegate = self
+        pager.accessibilityIdentifier = "pcKeyPager"
+        view.addSubview(pager)
+        var normal = [modifierRow()]
+        for letters in ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"] {
+            normal.append(row(letters.map { String($0) }))
         }
-        let close = action("xmark","关闭键盘") { [weak self] in
-            guard let self else { return }
-            if self.compact { self.closeRequested?() } else { self.dismiss(animated:true) }
+        normal.append(row(["Tab","Caps","空格","菜单","回车"]))
+        pages = [stack(normal, axis: .vertical), functionPage()]
+        for page in pages { pager.addSubview(page) }
+        makeIndicators()
+        shortcuts.axis = .vertical
+        shortcuts.spacing = 4
+        shortcuts.distribution = .fillEqually
+        for group in [["Ctrl+C","Ctrl+V","Ctrl+X"],["Ctrl+A","Ctrl+Z","Ctrl+S"],
+                      ["Alt+F4","Ctrl+W","Win+D"],["Win+Tab","Win+P","Alt+Shift"],
+                      ["Alt+Tab","Ctrl+Alt+Del"]] {
+            shortcuts.addArrangedSubview(row(group))
         }
-        close.configuration?.baseForegroundColor = ThemePalette.text
-        close.accessibilityIdentifier = compact ? "compactKeyboardClose" : "keyboardClose"
-        close.widthAnchor.constraint(equalToConstant: compact ? 34 : 44).isActive = true
-        let top = UIStackView(arrangedSubviews:[pagePicker,close])
-        top.spacing = 4
-        top.heightAnchor.constraint(equalToConstant: compact ? 30 : 39).isActive = true
-        root.addArrangedSubview(top)
-        rows.axis = .vertical; rows.spacing = compact ? 3 : 4; rows.distribution = .fillEqually
-        root.addArrangedSubview(rows)
-        render()
+        view.addSubview(shortcuts)
+        view.addSubview(input)
+        input.onKeys = { [weak self] codes in self?.emit(codes) }
+        input.onUnsupported = { [weak self] in self?.unsupportedText() }
+        updateTab()
     }
+
+    private func makeBar() {
+        bar.backgroundColor = ThemePalette.dynamic(light: 0xF5F6FA, dark: 0x262628)
+        view.addSubview(bar)
+        tabs.distribution = .fillEqually
+        tabs.accessibilityIdentifier = compact ? "compactKeyboardPage" : "keyboardPage"
+        bar.addSubview(tabs)
+        for item in Tab.allCases {
+            let button = UIButton(type: .custom)
+            button.setTitle(item.title, for: .normal)
+            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+            button.setTitleColor(ThemePalette.secondaryText, for: .normal)
+            button.setTitleColor(ThemePalette.text, for: .selected)
+            button.accessibilityIdentifier = "keyboardTab-\(item.rawValue)"
+            button.addAction(UIAction { [weak self] _ in self?.select(item) }, for: .touchUpInside)
+            tabs.addArrangedSubview(button)
+        }
+        underline.backgroundColor = ThemePalette.accent
+        underline.layer.cornerRadius = 1
+        underline.isUserInteractionEnabled = false
+        bar.addSubview(underline)
+        close.setImage(UIImage(systemName: "xmark"), for: .normal)
+        close.tintColor = ThemePalette.text
+        close.accessibilityLabel = "关闭键盘"
+        close.accessibilityIdentifier = compact ? "compactKeyboardClose" : "keyboardClose"
+        close.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.input.endInput()
+            if self.compact { self.closeRequested?() } else { self.dismiss(animated: true) }
+        }, for: .touchUpInside)
+        bar.addSubview(close)
+    }
+
+    private func makeIndicators() {
+        indicators.distribution = .fillEqually
+        view.addSubview(indicators)
+        for index in pages.indices {
+            let button = UIButton(type: .custom)
+            button.accessibilityLabel = index == 0 ? "字母与数字" : "功能键"
+            button.accessibilityIdentifier = "keyboardPage-\(index)"
+            button.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                let x = self.pager.bounds.width * CGFloat(index)
+                self.pager.setContentOffset(CGPoint(x: x, y: 0), animated: !UIAccessibility.isReduceMotionEnabled)
+            }, for: .touchUpInside)
+            let pill = UIView()
+            pill.layer.cornerRadius = 2
+            pill.isUserInteractionEnabled = false
+            pill.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(pill)
+            NSLayoutConstraint.activate([
+                pill.widthAnchor.constraint(equalToConstant: 30), pill.heightAnchor.constraint(equalToConstant: 4),
+                pill.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                pill.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+            ])
+            pills.append(pill)
+            indicators.addArrangedSubview(button)
+        }
+        updateIndicators()
+    }
+
+    private func updateIndicators() {
+        for (index, pill) in pills.enumerated() {
+            pill.backgroundColor = ThemePalette.text.withAlphaComponent(index == page ? 1 : 0.35)
+            indicators.arrangedSubviews[index].accessibilityTraits = index == page ? [.button, .selected] : .button
+        }
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard scrollView.bounds.width > 0 else { return }
+        let next = scrollView.contentOffset.x >= scrollView.bounds.width / 2 ? 1 : 0
+        if next != page { page = next; updateIndicators() }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let safe = view.safeAreaLayoutGuide.layoutFrame
+        let header: CGFloat = safe.height < 245 && !usesSystemInput ? 32 : Self.barHeight
+        bar.frame = CGRect(x: 0, y: safe.minY, width: view.bounds.width, height: header)
+        close.frame = CGRect(x: safe.maxX - 44, y: 0, width: 44, height: header)
+        tabs.frame = CGRect(x: safe.minX, y: 0, width: max(0, safe.width - 44), height: header)
+        let width = tabs.bounds.width / 3
+        let center = tabs.frame.minX + (CGFloat(tab.rawValue) + 0.5) * width
+        underline.frame = CGRect(x: center - 32, y: header - 7, width: 64, height: 2)
+        guard !usesSystemInput else { return }
+        let y = bar.frame.maxY + 4
+        let bottom = safe.maxY - 2
+        shortcuts.frame = CGRect(x: safe.minX + 6, y: y, width: max(0, safe.width - 12), height: max(0, bottom - y))
+        let indicatorHeight: CGFloat = safe.height < 245 ? 14 : 22
+        indicators.frame = CGRect(x: safe.midX - 44, y: bottom - indicatorHeight, width: 88, height: indicatorHeight)
+        let target = CGRect(x: safe.minX, y: y, width: safe.width, height: max(0, indicators.frame.minY - y))
+        guard pager.frame != target else { return }
+        let selected = page
+        pager.frame = target
+        pager.contentSize = CGSize(width: target.width * 2, height: target.height)
+        for (index, keys) in pages.enumerated() {
+            keys.frame = CGRect(x: CGFloat(index) * target.width + 6, y: 0,
+                                width: max(0, target.width - 12), height: target.height)
+        }
+        pager.contentOffset = CGPoint(x: CGFloat(selected) * target.width, y: 0)
+    }
+
+    private func select(_ item: Tab) {
+        guard !didNotifyClosed else { return }
+        if item != tab {
+            let wasSystem = usesSystemInput
+            tab = item
+            modifiers.removeAll()
+            updateModifiers()
+            if wasSystem { input.endInput() }
+            updateTab()
+            if wasSystem != usesSystemInput { systemModeChanged?(usesSystemInput) }
+        }
+        if usesSystemInput && !input.beginInput() { select(.pc) }
+    }
+
+    private func updateTab() {
+        for (index, button) in tabs.arrangedSubviews.enumerated() {
+            (button as? UIButton)?.isSelected = index == tab.rawValue
+        }
+        pager.isHidden = tab != .pc
+        indicators.isHidden = tab != .pc
+        shortcuts.isHidden = tab != .shortcuts
+        input.isHidden = !usesSystemInput
+        view.setNeedsLayout()
+    }
+
+    private func unsupportedText() {
+        let hint = "这段文字未发送。输入中文请在电脑端开启拼音，在手机上切到英文键盘输入拼音。"
+        if let showNotice { showNotice(hint) }
+        else {
+            let alert = UIAlertController(title: "远端仅接收键盘按键", message: hint, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "知道了", style: .default))
+            present(alert, animated: true)
+        }
+    }
+
     func notifyClosed() {
         guard !didNotifyClosed else { return }
         didNotifyClosed = true
+        input.endInput()
         closed(sent)
     }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || presentingViewController == nil { notifyClosed() }
+        if isBeingDismissed || (parent == nil && presentingViewController == nil) { notifyClosed() }
     }
-    private func code(_ key: String) -> String {
-        if key.count == 1, let c = key.first, c.isASCII && (c.isLetter || c.isNumber) {
-            return (c.isNumber ? "Digit" : "Key") + key.uppercased()
-        }
-        return map[key] ?? key
+
+    private func emit(_ codes: [String]) {
+        guard !didNotifyClosed else { return }
+        sent += 1
+        send(codes)
     }
-    private func triggerKeyDownFeedback() {
-        haptic.impactOccurred()
-        haptic.prepare()
-    }
+
     private func press(_ label: String) {
-        let parts = label.split(separator:"+").map { code(String($0)) }
-        if ["Ctrl","Alt","Shift","Win"].contains(label), let value = parts.first {
-            if let i = modifiers.firstIndex(of:value) { modifiers.remove(at:i) }
-            else { modifiers.append(value) }
-            render()
+        guard !usesSystemInput, tab != .pc || (!pager.isDragging && !pager.isDecelerating) else { return }
+        if let code = KeyboardInput.modifiers[label] {
+            if let i = modifiers.firstIndex(of: code) { modifiers.remove(at: i) }
+            else { modifiers.append(code) }
         } else {
-            let all = modifiers + parts.filter { !modifiers.contains($0) }
-            let hadModifiers = !modifiers.isEmpty
-            sent += 1
-            send(all)
+            emit(modifiers + KeyboardInput.chord(label).filter { !modifiers.contains($0) })
+            guard !modifiers.isEmpty else { return }
             modifiers.removeAll()
-            if hadModifiers { render() }
+        }
+        updateModifiers()
+    }
+
+    private func updateModifiers() {
+        for (button, code) in modifierButtons {
+            let active = modifiers.contains(code)
+            button.configureBaseColor(active ? ThemePalette.accentPale : ThemePalette.key)
+            button.accessibilityTraits = active ? [.button, .selected] : .button
         }
     }
-    private func render() {
-        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let layout: [[String]]
-        if pagePicker.selectedSegmentIndex == 1 {
-            modifiers.removeAll()
-            layout = [["Ctrl+C","Ctrl+V","Ctrl+X"],["Ctrl+A","Ctrl+Z","Ctrl+S"],
-                      ["Alt+F4","Ctrl+W","Win+D"],["Win+Tab","Win+P","Alt+Shift"],
-                      ["Alt+Tab","Ctrl+Alt+Del"]]
-        } else if pagePicker.selectedSegmentIndex == 2 {
-            layout = [["Esc","Ctrl","Shift","Alt","Win","退格"],
-                      ["F1","F2","F3","F4","F5","F6"],["F7","F8","F9","F10","F11","F12"],
-                      ["Insert","Home","PgUp","Del","End","PgDn"],["←","↑","↓","→","回车"]]
+
+    private func stack(_ views: [UIView], axis: NSLayoutConstraint.Axis = .horizontal) -> UIStackView {
+        let group = UIStackView(arrangedSubviews: views)
+        group.axis = axis
+        group.spacing = 4
+        group.distribution = .fillEqually
+        return group
+    }
+
+    private func row(_ labels: [String], raised: Bool = false) -> UIStackView {
+        stack(labels.map { key($0, raised: raised) })
+    }
+
+    private func modifierRow() -> UIStackView {
+        row(["Esc","Ctrl","Shift","Alt","Win","退格"])
+    }
+
+    private func functionPage() -> UIView {
+        let common = modifierRow()
+        let symbols = stack(KeyboardInput.symbols.map { key($0.0, hint: $0.1) })
+        let num = row(["Num","÷","*","−","Prt","Scr","Pau"])
+        let functions = stack((0..<4).map { i in
+            row((1...3).map { "F\(i * 3 + $0)" }, raised: true)
+        }, axis: .vertical)
+        let keypad = stack([key("+"), key("确认")], axis: .vertical)
+        let navigation = stack([row(["Ins","Home","PgUp"]), row(["Del","End","PgDn"]),
+                                stack([UIView(), key("↑", raised: true), UIView()]),
+                                row(["←","↓","→"], raised: true)], axis: .vertical)
+        let lower = stack([functions, keypad, navigation])
+        lower.distribution = .fill
+        let group = stack([common, symbols, num, lower], axis: .vertical)
+        group.distribution = .fill
+        NSLayoutConstraint.activate([
+            functions.widthAnchor.constraint(equalTo: navigation.widthAnchor),
+            keypad.widthAnchor.constraint(equalTo: functions.widthAnchor, multiplier: 2.0 / 3.0),
+            symbols.heightAnchor.constraint(equalTo: common.heightAnchor),
+            num.heightAnchor.constraint(equalTo: common.heightAnchor),
+            lower.heightAnchor.constraint(equalTo: common.heightAnchor, multiplier: 4, constant: 12)
+        ])
+        return group
+    }
+
+    private func key(_ label: String, hint: String? = nil, raised: Bool = false) -> KeyboardPressButton {
+        let b = KeyboardPressButton(frame: .zero)
+        let icons = ["退格":"delete.left", "↑":"arrow.up", "↓":"arrow.down", "←":"arrow.left", "→":"arrow.right"]
+        if let name = icons[label] {
+            b.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
         } else {
-            layout = [["Esc","Ctrl","Shift","Alt","Win","退格"]] +
-                ["1234567890","qwertyuiop","asdfghjkl","zxcvbnm"].map { $0.map { String($0) } } +
-                [["Tab","Caps","空格","菜单","回车"]]
+            b.setTitle(["÷": "/", "−": "-"][label] ?? label, for: .normal)
         }
-        for labels in layout {
-            let row = UIStackView()
-            row.spacing = compact ? 3 : 4; row.distribution = .fillEqually
-            for key in labels {
-                let b = KeyboardPressButton(frame:.zero)
-                b.setTitle(key,for:.normal)
-                b.setTitleColor(ThemePalette.keyText, for: .normal)
-                b.setTitleColor(.white, for: .highlighted)
-                b.titleLabel?.font = .systemFont(ofSize: 14, weight: compact ? .medium : .regular)
-                b.titleLabel?.adjustsFontSizeToFitWidth = true
-                b.titleLabel?.minimumScaleFactor = 0.55
-                b.tintColor = ThemePalette.keyText
-                let base = modifiers.contains(code(key)) ? ThemePalette.accentPale : ThemePalette.key
-                b.configureBaseColor(base)
-                b.layer.cornerRadius = compact ? 5 : 6
-                b.accessibilityIdentifier = "\(compact ? "compactKey" : "key")-\(key)"
-                if compact { b.accessibilityLabel = key }
-                b.onPressDown = { [weak self] in self?.triggerKeyDownFeedback() }
-                b.addAction(UIAction { [weak b] _ in
-                    guard let b else { return }
-                    b.setManualPressed(true)
-                    b.onPressDown?()
-                }, for: .touchDown)
-                b.addAction(UIAction { [weak b] _ in b?.setManualPressed(true) }, for: .touchDragEnter)
-                let releaseEvents: [UIControl.Event] = [.touchDragExit, .touchUpInside, .touchUpOutside, .touchCancel]
-                for event in releaseEvents {
-                    b.addAction(UIAction { [weak b] _ in b?.setManualPressed(false) }, for: event)
-                }
-                b.addAction(UIAction { [weak self] _ in self?.press(key) },for:.touchUpInside)
-                row.addArrangedSubview(b)
-            }
-            rows.addArrangedSubview(row)
+        b.setTitleColor(ThemePalette.keyText, for: .normal)
+        b.setTitleColor(.white, for: .highlighted)
+        b.titleLabel?.font = .systemFont(ofSize: hint == nil ? 13 : 16, weight: .medium)
+        b.titleLabel?.adjustsFontSizeToFitWidth = true
+        b.titleLabel?.minimumScaleFactor = 0.55
+        b.tintColor = ThemePalette.keyText
+        b.configureBaseColor(raised ? ThemePalette.dynamic(light: 0xF6F7FA, dark: 0x3A3A3C) : ThemePalette.key)
+        b.layer.cornerRadius = 5
+        b.accessibilityIdentifier = "\(compact ? "compactKey" : "key")-\(label)"
+        b.accessibilityLabel = label
+        if let code = KeyboardInput.modifiers[label] {
+            modifierButtons.append((b, code))
         }
+        if let hint {
+            let small = UILabel()
+            small.font = .systemFont(ofSize: 9)
+            small.textColor = ThemePalette.secondaryText
+            small.text = hint
+            small.translatesAutoresizingMaskIntoConstraints = false
+            b.addSubview(small)
+            NSLayoutConstraint.activate([
+                small.topAnchor.constraint(equalTo: b.topAnchor, constant: 1),
+                small.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -2)
+            ])
+            b.accessibilityHint = "Shift \(hint)"
+        }
+        b.onPressDown = { [weak self] in
+            self?.haptic.impactOccurred()
+            self?.haptic.prepare()
+        }
+        b.addAction(UIAction { [weak b] _ in b?.simulatePressDown() }, for: .touchDown)
+        b.addAction(UIAction { [weak b] _ in b?.simulatePressEnd() }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        b.addAction(UIAction { [weak self] _ in self?.press(label) }, for: .touchUpInside)
+        return b
     }
 }

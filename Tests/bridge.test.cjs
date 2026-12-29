@@ -1024,6 +1024,20 @@ test('HID prefixed device frame uses relative directory socket then root fallbac
   const rootOnly=load('cn1.glkvm.cn',{allowHID:true,pathname:'/'});
   assert.equal(rootOnly.firstSocket().url,'wss://cn1.glkvm.cn/api/ws?stream=false');
 });
+test('function page and system typing preserve keypad codes and release each chord',()=>{
+  const loaded=load('cn1.glkvm.cn',{allowHID:true});
+  const socket=loaded.firstSocket();
+  socket.onopen();
+  socket.onmessage({data:JSON.stringify({event_type:'pong'})});
+  const id=loaded.reports.find(r=>r.ready).id;
+  const chords=[['ControlLeft','F12'],['NumpadAdd'],['NumpadEnter'],['ArrowUp'],
+    ['ShiftLeft','Equal'],['Slash'],['Backspace'],['Enter']];
+  for (const codes of chords) loaded.g.touchInput(id,{op:'keys',codes});
+  const keys=socket.sent.map(s=>JSON.parse(s)).filter(m=>m.event_type==='key');
+  assert.deepEqual(keys.map(m=>[m.event.key,m.event.state]),chords.flatMap(codes=>[
+    ...codes.map(key=>[key,true]), ...codes.slice().reverse().map(key=>[key,false])
+  ]));
+});
 test('HID socket survives native cursor mode, routes Main keyboard and direct-touch sequence, and closes on pagehide',()=>{
   const loaded=load('cn1.glkvm.cn',{allowHID:true});
   const socket=loaded.firstSocket();

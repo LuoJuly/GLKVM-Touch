@@ -319,7 +319,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         menu.frame = CGRect(x:bounds.maxX-56,y:bounds.minY+4,width:44,height:44)
         message.frame = CGRect(x: bounds.minX + 10, y: bounds.minY + 12, width: bounds.width - 20, height: 65)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
-        if let keys = embeddedKeys { keys.view.frame = keyboardFrame }
+        if let keys = embeddedKeys, !keys.usesSystemInput { keys.view.frame = keyboardFrame }
         console?.container.frame = contentFrame
         lockedSurface.frame = contentFrame
         trackpad.frame = contentFrame
@@ -345,8 +345,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         return CGRect(x: view.bounds.minX, y: view.bounds.maxY - height, width: view.bounds.width, height: height)
     }
     private var contentFrame: CGRect {
-        guard embeddedKeys != nil else { return usable }
-        let bottom = min(usable.maxY, view.bounds.maxY - compactKeyboardHeight)
+        guard let keys = embeddedKeys else { return usable }
+        let bottom = min(usable.maxY, keys.usesSystemInput ? keys.view.frame.minY : keyboardFrame.minY)
         return CGRect(x: usable.minX, y: usable.minY, width: usable.width, height: max(0, bottom - usable.minY))
     }
     private var activeViewport: CGRect {
@@ -951,6 +951,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         suspend()
     }
     func sceneBackground() {
+        if embeddedKeys?.usesSystemInput == true { closeKeyboardPanel() }
         console?.prepareBackgroundPause()
     }
     func sceneActive() {
@@ -995,7 +996,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         console?.localGesturesFrozen = lockedDisplay
         hardware.isHidden = !capturing
-        if capturing {
+        let typing = embeddedKeys?.usesSystemInput == true || (presentedViewController as? Keys)?.usesSystemInput == true
+        if capturing && !typing {
             if !hardware.isFirstResponder { hardware.becomeFirstResponder() }
         } else {
             hardware.releaseAll(); hardware.resignFirstResponder()
@@ -1512,6 +1514,31 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             keys.send = { [weak site] codes in site?.send(Command(op:"keys", codes: codes)) }
             keys.closed = { count in Diagnostics.shared.record(.keyboardClosed(keys: count)) }
             keys.closeRequested = { [weak self] in self?.setKeyboardPanel(visible: false) }
+            keys.showNotice = { [weak self] in self?.toast($0) }
+            var dock: [NSLayoutConstraint] = []
+            keys.systemModeChanged = { [weak self, weak keys] active in
+                guard let self, let keys, self.embeddedKeys === keys else { return }
+                // Track the system keyboard in this window, including candidate bar changes.
+                if active {
+                    self.hardware.releaseAll()
+                    self.hardware.resignFirstResponder()
+                    keys.view.translatesAutoresizingMaskIntoConstraints = false
+                    dock = [
+                        keys.view.leadingAnchor.constraint(equalTo: self.view.leadingAnchor),
+                        keys.view.trailingAnchor.constraint(equalTo: self.view.trailingAnchor),
+                        keys.view.heightAnchor.constraint(equalToConstant: Keys.barHeight),
+                        keys.view.bottomAnchor.constraint(equalTo: self.view.keyboardLayoutGuide.topAnchor)
+                    ]
+                    NSLayoutConstraint.activate(dock)
+                } else {
+                    NSLayoutConstraint.deactivate(dock)
+                    dock.removeAll()
+                    keys.view.translatesAutoresizingMaskIntoConstraints = true
+                    keys.view.frame = self.keyboardFrame
+                }
+                self.view.setNeedsLayout()
+                self.refresh()
+            }
             addChild(keys)
             embeddedKeys = keys
             keys.view.frame = keyboardFrame
@@ -1536,9 +1563,9 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         guard let keys = embeddedKeys else { return false }
         embeddedKeys = nil
         keys.willMove(toParent: nil)
+        keys.notifyClosed()
         keys.view.removeFromSuperview()
         keys.removeFromParent()
-        keys.notifyClosed()
         view.setNeedsLayout()
         return true
     }
