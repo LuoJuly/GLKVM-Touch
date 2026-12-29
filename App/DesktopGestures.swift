@@ -14,6 +14,15 @@ final class DesktopPressRecognizer: UIGestureRecognizer {
     private(set) var point = CGPoint.zero
     private(set) var dragging = false
     private var start: TimeInterval?
+    var feedback: ((MouseAction) -> Void)?
+
+    private func preview(_ action: MouseAction, after delay: TimeInterval, started: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.state == .possible, self.start == started,
+                  !self.dragging, self.view?.window != nil else { return }
+            self.feedback?(action)
+        }
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard start == nil, touches.count == 1, let touch = touches.first else {
@@ -23,6 +32,8 @@ final class DesktopPressRecognizer: UIGestureRecognizer {
         origin = touch.location(in: view)
         point = origin
         start = touch.timestamp
+        preview(.drag, after: DesktopPressRules.dragDelay, started: touch.timestamp)
+        preview(.rightClick, after: DesktopPressRules.rightClickDelay, started: touch.timestamp)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {

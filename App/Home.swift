@@ -3,6 +3,14 @@ import UIKit
 @MainActor
 final class Home: UIView {
     private let scroll = UIScrollView()
+    private lazy var columnWidth = stack.widthAnchor.constraint(equalToConstant: 360)
+
+    override func layoutSubviews() {
+        if bounds.width > 28 {
+            columnWidth.constant = min(620, bounds.width - 28)
+        }
+        super.layoutSubviews()
+    }
     private let tabs = UIStackView()
     private let stack = UIStackView()
     private let host = UITextField()
@@ -61,8 +69,6 @@ final class Home: UIView {
         scroll.addSubview(stack)
         [scroll, tabs, stack].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
         let guide = scroll.contentLayoutGuide
-        let idealWidth = stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -28)
-        idealWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             tabs.leadingAnchor.constraint(equalTo:leadingAnchor),tabs.trailingAnchor.constraint(equalTo:trailingAnchor),
             tabs.bottomAnchor.constraint(equalTo:bottomAnchor),tabs.heightAnchor.constraint(equalToConstant:58),
@@ -71,10 +77,10 @@ final class Home: UIView {
             stack.topAnchor.constraint(equalTo:guide.topAnchor,constant:16),
             stack.centerXAnchor.constraint(equalTo:scroll.frameLayoutGuide.centerXAnchor),
             guide.widthAnchor.constraint(equalTo:scroll.frameLayoutGuide.widthAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant:620),
-            stack.bottomAnchor.constraint(equalTo:guide.bottomAnchor,constant:-30),
-            idealWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -28)
+            columnWidth,
+            stack.bottomAnchor.constraint(equalTo:guide.bottomAnchor,constant:-30)
         ])
+        cloudHome.openCloudAction = { [weak self] invitation in self?.manageCloud(invitation: invitation) }
         cloudHome.onPortal = { [weak self] in self?.portal() }
         cloudHome.onRelay = { [weak self] url in self?.relay(url) }
         cloudHome.onLogoutWeb = { [weak self] in self?.onLogoutWeb() }
@@ -166,8 +172,6 @@ final class Home: UIView {
         stack.addArrangedSubview(title); stack.setCustomSpacing(24,after:title)
         if tab == 0 {
             stack.addArrangedSubview(cloudHome)
-            card("其他登录方式", "在系统浏览器中使用官方云支持的账号", "person.crop.circle.badge.checkmark") { [weak self] in self?.manageCloud(invitation: false) }
-            card("设备邀请与绑定", "在官方云确认后刷新设备列表", "person.2") { [weak self] in self?.manageCloud(invitation: true) }
             hint("GLKVM Touch   ·   非官方客户端")
         } else if tab == 1 {
             let icon = UIImageView(image:UIImage(systemName:"server.rack",withConfiguration:UIImage.SymbolConfiguration(pointSize:56)))

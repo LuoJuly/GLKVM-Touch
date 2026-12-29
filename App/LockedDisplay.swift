@@ -30,6 +30,7 @@ final class LockedTouchSurface: UIView {
     var isPointAllowed: ((CGPoint) -> Bool)?
     var onTap: ((CGPoint) -> Void)?
     var onRightTap: ((CGPoint) -> Void)?
+    var onHoldReady: (() -> Void)?
     var onDragBegan: ((CGPoint) -> Void)?
     var onDragMoved: ((CGPoint) -> Void)?
     var onDragEnded: (() -> Void)?
@@ -96,6 +97,7 @@ final class LockedTouchSurface: UIView {
             guard let self, self.singleState == .pending,
                   self.activePoints.count == 1 else { return }
             self.singleState = .longPending
+            self.onHoldReady?()
         }
         singleTimer = work
         DispatchQueue.main.asyncAfter(deadline: .now() + LockedGestureRules.longPressDelay, execute: work)

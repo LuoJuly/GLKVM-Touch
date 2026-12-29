@@ -566,6 +566,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
     private let longPress = DesktopPressRecognizer(target: nil, action: nil)
+    var mouseFeedback: ((MouseAction) -> Void)? {
+        didSet { longPress.feedback = mouseFeedback }
+    }
     private var wheelTracker = DesktopWheelTracker()
     private var wheelActive = false
 
@@ -1239,6 +1242,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     func beginLongPress(at point: CGPoint, timestamp: TimeInterval = 0) {
         guard !longPressHeld else { return }
         longPressHeld = true
+        mouseFeedback?(.drag)
         longPressLastPoint = point
         longPressStartedAt = ProcessInfo.processInfo.systemUptime
         longPressSteps = 0

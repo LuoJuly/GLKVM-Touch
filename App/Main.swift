@@ -69,6 +69,13 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private var nativeModeSent: Bool?
     let home = Home()
     let message = textLabel("", 14, .medium)
+    private let mouseFeedback = MouseFeedback(frame: .zero)
+
+    private func indicateMouse(_ action: MouseAction) {
+        guard let site = console, site.isDesktopActive, site.ready, !site.loading,
+              trimView == nil, presentedViewController == nil, message.isHidden else { return }
+        mouseFeedback.show(action, in: usable)
+    }
     let loader = UIActivityIndicatorView(style: .medium)
     private(set) var console: Console?
     private var directTouch = false
@@ -162,7 +169,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             self.toggleLockedDisplay()
         }
         floating.onExpansionChanged = { [weak self] _ in self?.layoutFloating(animated: true) }
-        [hardware, trackpad, cursor, exit, menu, floating, message, loader].forEach(view.addSubview)
+        [hardware, trackpad, cursor, exit, menu, floating, mouseFeedback, message, loader].forEach(view.addSubview)
         hardware.send = { [weak self] c in
             guard let self else { return }
             self.externalInputEvents += 1
@@ -171,6 +178,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             }
             self.console?.send(c)
         }
+        trackpad.mouseFeedback = { [weak self] action in self?.indicateMouse(action) }
+        lockedSurface.onHoldReady = { [weak self] in self?.indicateMouse(.rightClick) }
         trackpad.onRelativeMove = { [weak self] delta in self?.follow(delta) }
         trackpad.onButton = { [weak self] button, down in
             self?.trackpadButton(button, down: down)
@@ -305,6 +314,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                                 landscape: bounds.width > bounds.height))
         }
         home.frame = bounds
+        if !mouseFeedback.isHidden { mouseFeedback.place(in: bounds) }
         exit.frame = CGRect(x:bounds.minX+12,y:bounds.minY+4,width:44,height:44)
         menu.frame = CGRect(x:bounds.maxX-56,y:bounds.minY+4,width:44,height:44)
         message.frame = CGRect(x: bounds.minX + 10, y: bounds.minY + 12, width: bounds.width - 20, height: 65)
@@ -607,6 +617,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         site.container.frame = usable
         trackpad.frame = contentFrame
         lockedSurface.frame = contentFrame
+        site.mouseFeedback = { [weak self] action in self?.indicateMouse(action) }
         site.stateChanged = { [weak self] in self?.refresh() }
         site.failed = { [weak self] msg in self?.toast(msg) }
         site.onMenuRequest = { [weak self] in self?.showMenu() }
@@ -728,6 +739,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         guard !lockedDisplay, !directLongPressActive,
               let target = directPointerTarget(at: normalized) else { return }
         directLongPressActive = true
+        indicateMouse(.drag)
         let site = applyDirectPointer(target)
         site.send(Command(op: "point", x: pointer.x, y: pointer.y))
         site.send(Command(op: "down", button: 0))
@@ -848,6 +860,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
               let normalized = lockedNormalizedPoint(surfacePoint),
               let site = lockedSetPointer(normalized) else { return }
         lockedDragActive = true
+        indicateMouse(.drag)
         lockedSendPoint(site)
         site.send(Command(op: "down", button: 0))
     }
@@ -923,6 +936,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         site.send(Command(op: "keys", codes: ["MetaLeft", "ControlLeft", key]))
     }
     func suspend() {
+        mouseFeedback.clear()
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         lockedSurface.cancelAll()
@@ -1046,6 +1060,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         initialPointerPending = false
         directTouch = false
         clearManualTrim()
+        mouseFeedback.clear()
         console?.close(); console = nil
         home.cloudHome.cancelRelayRefresh()
         trackpad.cancel(fold: true)

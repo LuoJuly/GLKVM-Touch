@@ -174,6 +174,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     var localGesturesFrozen = false
     var onDirectTap: ((CGPoint, Int) -> Void)?
     var onDirectRightTap: ((CGPoint) -> Void)?
+    var mouseFeedback: ((MouseAction) -> Void)?
     var onDirectLongPressBegan: ((CGPoint) -> Void)?
     var onDirectLongPressMoved: ((CGPoint) -> Void)?
     var onDirectLongPressEnded: (() -> Void)?
@@ -341,6 +342,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         overlay.onSingleTap = { [weak self] point in self?.overlayTapped(point) }
         overlay.onDoubleTap = { [weak self] point in self?.overlayDoubleTapped(point) }
         overlay.onTwoFingerTap = { [weak self] point in self?.overlayRightTapped(point) }
+        overlay.mouseFeedback = { [weak self] action in self?.mouseFeedback?(action) }
         overlay.onLongPressBegan = { [weak self] point in self?.overlayLongPressBegan(point) }
         overlay.onLongPressMoved = { [weak self] point in self?.overlayLongPressMoved(point) }
         overlay.onLongPressEnded = { [weak self] in self?.overlayLongPressEnded() }
@@ -1839,6 +1841,9 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
                               completion: completion)
     }
     func send(_ command: Command) {
+        if command.op == "down", command.button == 2, ready, !loading, isDesktopActive {
+            mouseFeedback?(.rightClick)
+        }
         if isNativeTransport {
             guard let session = nativeSession else { return }
             var outgoing = command

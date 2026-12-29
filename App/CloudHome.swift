@@ -54,6 +54,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
     private var active = false
     var onRelay: (URL) -> Void = { _ in }
     var onPortal: () -> Void = {}
+    var openCloudAction: (Bool) -> Void = { _ in }
     var onLogoutWeb: () -> Void = {}
 
     init(store: CloudSessionStore = KeychainCloudSessionStore(), client: ChinaCloudClient = ChinaCloudClient(),
@@ -379,7 +380,11 @@ final class CloudHome: UIView, UITextFieldDelegate {
         }
         fallback.accessibilityIdentifier = "cloudPortal"
         fallback.isEnabled = busy != .login
-        stack.addArrangedSubview(fallback)
+        let other = linkButton("其他登录方式") { [weak self] in self?.openCloudAction(false) }
+        other.isEnabled = fallback.isEnabled
+        let choices = UIStackView(arrangedSubviews: [other, fallback])
+        choices.distribution = .fillEqually
+        stack.addArrangedSubview(choices)
         stack.addArrangedSubview(textLabel("仅在本机钥匙串保存账号和登录令牌；开启「记住密码」并成功登录后，才会把密码保存到本机钥匙串，默认隐藏显示。如遇图形验证码，可使用网页版。", 12, .regular, .secondaryLabel))
     }
 
@@ -426,14 +431,28 @@ final class CloudHome: UIView, UITextFieldDelegate {
         names.spacing = 2
         names.addArrangedSubview(textLabel("GLKVM 国内云", 12, .medium, .secondaryLabel))
         let account = textLabel(session.account, 16, .semibold, dark)
+        account.numberOfLines = 1
         account.lineBreakMode = .byTruncatingMiddle
+        account.adjustsFontSizeToFitWidth = true
+        account.minimumScaleFactor = 0.85
+        account.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         names.addArrangedSubview(account)
-        let logout = linkButton("退出登录", color: .systemRed) { [weak self] in self?.signOut() }
-        logout.accessibilityIdentifier = "cloudLogout"
-        logout.setContentHuggingPriority(.required, for: .horizontal)
+        let more = UIButton(type: .system)
+        more.setImage(UIImage(systemName: "ellipsis.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20)), for: .normal)
+        more.accessibilityLabel = "云账号与设备管理"
+        more.accessibilityIdentifier = "cloudAccountMenu"
+        more.tintColor = blue
+        more.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        more.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        more.showsMenuAsPrimaryAction = true
+        more.menu = UIMenu(children: [
+            UIAction(title: "设备邀请与绑定", image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in self?.openCloudAction(true) },
+            UIAction(title: "其他登录方式", image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in self?.openCloudAction(false) },
+            UIAction(title: "退出登录", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in self?.signOut() }
+        ])
         top.addArrangedSubview(icon)
         top.addArrangedSubview(names)
-        top.addArrangedSubview(logout)
+        top.addArrangedSubview(more)
         accountInner.addArrangedSubview(top)
         stack.addArrangedSubview(accountCard)
 
@@ -507,6 +526,8 @@ final class CloudHome: UIView, UITextFieldDelegate {
         let alpha: CGFloat = dimmed ? 0.6 : 1
         panel.backgroundColor = device.isOnline ? ThemePalette.accentPale : ThemePalette.field
         panel.alpha = alpha
+        panel.layer.cornerRadius = 12
+        panel.layer.cornerCurve = .continuous
         panel.isUserInteractionEnabled = false
         panel.translatesAutoresizingMaskIntoConstraints = false
         button.addSubview(panel)
@@ -534,11 +555,17 @@ final class CloudHome: UIView, UITextFieldDelegate {
         dot.widthAnchor.constraint(equalToConstant: 8).isActive = true
         dot.heightAnchor.constraint(equalToConstant: 8).isActive = true
         let name = textLabel(device.name.isEmpty ? "未命名设备" : device.name, 16, .semibold, dark)
+        name.numberOfLines = 1
+        name.adjustsFontSizeToFitWidth = true
+        name.minimumScaleFactor = 0.85
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         name.lineBreakMode = .byTruncatingTail
         let status = textLabel(opening ? "正在打开…" : statusText(device), 12, .medium,
                                device.isOnline ? teal : .secondaryLabel)
+        status.numberOfLines = 1
+        status.setContentCompressionResistancePriority(.required, for: .horizontal)
         status.setContentHuggingPriority(.required, for: .horizontal)
-        [dot, name, UIView(), status].forEach { top.addArrangedSubview($0) }
+        [name, dot, status].forEach { top.addArrangedSubview($0) }
         if opening {
             let spinner = UIActivityIndicatorView(style: .medium)
             spinner.color = blue
@@ -550,12 +577,17 @@ final class CloudHome: UIView, UITextFieldDelegate {
         let details = [device.model, device.version.isEmpty ? "" : "固件 \(device.version)"]
             .filter { !$0.isEmpty }.joined(separator: " · ")
         let model = textLabel(details.isEmpty ? "型号未知" : details, 12, .regular, .secondaryLabel)
+        for detail in [ip, model] {
+            detail.numberOfLines = 1
+            detail.lineBreakMode = .byTruncatingTail
+            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         [top, ip, model].forEach { right.addArrangedSubview($0) }
         NSLayoutConstraint.activate([
-            panel.topAnchor.constraint(equalTo: button.topAnchor),
-            panel.bottomAnchor.constraint(equalTo: button.bottomAnchor),
-            panel.leadingAnchor.constraint(equalTo: button.leadingAnchor),
-            panel.widthAnchor.constraint(equalToConstant: 76),
+            panel.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            panel.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 14),
+            panel.widthAnchor.constraint(equalToConstant: 48),
+            panel.heightAnchor.constraint(equalToConstant: 48),
             icon.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
             icon.centerYAnchor.constraint(equalTo: panel.centerYAnchor),
             right.leadingAnchor.constraint(equalTo: panel.trailingAnchor, constant: 14),

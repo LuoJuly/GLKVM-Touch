@@ -222,6 +222,9 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
     private let longPress = DesktopPressRecognizer(target: nil, action: nil)
+    var mouseFeedback: ((MouseAction) -> Void)? {
+        didSet { longPress.feedback = mouseFeedback }
+    }
     private var pinchActive = false
     private var threeFingerActive = false
     private var scrollActive = false
