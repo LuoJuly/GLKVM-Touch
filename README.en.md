@@ -6,7 +6,7 @@
 
 *UI design preview · Connection, quick bar, and More actions (design illustration, not screenshots)*
 
-GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device's remote desktop from an iPhone.
+GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device's remote desktop from an iPhone or iPad.
 
 ## Features
 
@@ -27,6 +27,6 @@ GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device
 
 ## Notes and license
 
-- This project is independent of GL.iNet and the WebRTC project; available features depend on device firmware support. Direct H.264 and WebRTC currently carry video only, with no audio.
+- This project is independent of GL.iNet and the WebRTC project; available features depend on device firmware support. Direct H.264 is video-only. Device & Media includes optional WebRTC audio, microphone, USB mouse settings, power controls and virtual media. Camera forwarding depends on firmware. Choose the vendor FEC mode in the full web console.
 - Licensed under the [Noncommercial Source-Sharing License 1.0](LICENSE); third-party components and WebRTC keep their own terms. See [App/Resources/WebRTC-LICENSE.txt](App/Resources/WebRTC-LICENSE.txt) for the WebRTC notice.
 - See [Technical details](docs/details.en.md) for full protocol constraints, build, and test notes; the UI preview image is a design illustration only.

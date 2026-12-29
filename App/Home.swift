@@ -61,16 +61,19 @@ final class Home: UIView {
         scroll.addSubview(stack)
         [scroll, tabs, stack].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
         let guide = scroll.contentLayoutGuide
+        let idealWidth = stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -28)
+        idealWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             tabs.leadingAnchor.constraint(equalTo:leadingAnchor),tabs.trailingAnchor.constraint(equalTo:trailingAnchor),
             tabs.bottomAnchor.constraint(equalTo:bottomAnchor),tabs.heightAnchor.constraint(equalToConstant:58),
             scroll.topAnchor.constraint(equalTo:topAnchor),scroll.bottomAnchor.constraint(equalTo:tabs.topAnchor),
             scroll.leadingAnchor.constraint(equalTo:leadingAnchor),scroll.trailingAnchor.constraint(equalTo:trailingAnchor),
             stack.topAnchor.constraint(equalTo:guide.topAnchor,constant:16),
-            stack.leadingAnchor.constraint(equalTo:guide.leadingAnchor,constant:14),
-            stack.trailingAnchor.constraint(equalTo:guide.trailingAnchor,constant:-14),
+            stack.centerXAnchor.constraint(equalTo:scroll.frameLayoutGuide.centerXAnchor),
+            guide.widthAnchor.constraint(equalTo:scroll.frameLayoutGuide.widthAnchor),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant:620),
             stack.bottomAnchor.constraint(equalTo:guide.bottomAnchor,constant:-30),
-            stack.widthAnchor.constraint(equalTo:scroll.frameLayoutGuide.widthAnchor,constant:-28)
+            idealWidth, stack.widthAnchor.constraint(lessThanOrEqualTo: scroll.frameLayoutGuide.widthAnchor, constant: -28)
         ])
         cloudHome.onPortal = { [weak self] in self?.portal() }
         cloudHome.onRelay = { [weak self] url in self?.relay(url) }
@@ -163,12 +166,23 @@ final class Home: UIView {
         stack.addArrangedSubview(title); stack.setCustomSpacing(24,after:title)
         if tab == 0 {
             stack.addArrangedSubview(cloudHome)
+            card("其他登录方式", "在系统浏览器中使用官方云支持的账号", "person.crop.circle.badge.checkmark") { [weak self] in self?.manageCloud(invitation: false) }
+            card("设备邀请与绑定", "在官方云确认后刷新设备列表", "person.2") { [weak self] in self?.manageCloud(invitation: true) }
             hint("GLKVM Touch   ·   非官方客户端")
         } else if tab == 1 {
             let icon = UIImageView(image:UIImage(systemName:"server.rack",withConfiguration:UIImage.SymbolConfiguration(pointSize:56)))
             icon.contentMode = .center; icon.tintColor = blue
             icon.heightAnchor.constraint(equalToConstant:112).isActive = true
             stack.addArrangedSubview(icon)
+            card("查找局域网设备", "Bonjour · 选择后核对地址", "wifi") { [weak self] in
+                guard let self, let root = self.window?.rootViewController else { return }
+                let browser = LocalBrowser(style: .insetGrouped)
+                browser.selected = { [weak self] url, name in
+                    self?.alias.text = name
+                    self?.host.text = url.absoluteString
+                }
+                root.present(UINavigationController(rootViewController: browser), animated: true)
+            }
             for (field, placeholder) in [(alias,"为设备命名，例如：办公室 KVM"),(host,"输入局域网 IP 或 .local 主机名")] {
                 field.borderStyle = .none
                 field.backgroundColor = ThemePalette.field
@@ -197,9 +211,27 @@ final class Home: UIView {
                     return
                 }
                 Diagnostics.shared.record(.localConnectionValid(true))
-                UserDefaults.standard.set(self.host.text,forKey:"localHost")
-                UserDefaults.standard.set(self.alias.text,forKey:"localAlias")
+                LocalSession.save(url, name: self.alias.text ?? "")
                 self.local(url)
+            }
+            for entry in LocalSession.list() {
+                guard let url = Cloud.localURL(entry.address) else { continue }
+                card(entry.name.isEmpty ? entry.address : entry.name, entry.address, "server.rack") { [weak self] in
+                    guard let self, let root = self.window?.rootViewController else { return }
+                    let alert = UIAlertController(title: "本地会话", message: entry.address, preferredStyle: .alert)
+                    alert.addTextField { $0.placeholder = "设备名称"; $0.text = entry.name }
+                    alert.addAction(UIAlertAction(title: "连接", style: .default) { [weak self] _ in self?.local(url) })
+                    alert.addAction(UIAlertAction(title: "保存名称", style: .default) { [weak self, weak alert] _ in
+                        LocalSession.save(url, name: alert?.textFields?.first?.text ?? "")
+                        self?.render(1)
+                    })
+                    alert.addAction(UIAlertAction(title: "移除本地记录", style: .destructive) { [weak self] _ in
+                        LocalSession.save(url, name: nil)
+                        self?.render(1)
+                    })
+                    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                    root.present(alert, animated: true)
+                }
             }
         } else {
             stack.addArrangedSubview(textLabel("外观", 18, .semibold, ThemePalette.accent))

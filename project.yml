@@ -5,10 +5,10 @@ options:
 settings:
   base:
     SWIFT_VERSION: '5.0'
-    TARGETED_DEVICE_FAMILY: '1'
+    TARGETED_DEVICE_FAMILY: '1,2'
     DEVELOPMENT_LANGUAGE: zh-Hans
-    MARKETING_VERSION: '0.4.4'
-    CURRENT_PROJECT_VERSION: '24'
+    MARKETING_VERSION: '0.5.0'
+    CURRENT_PROJECT_VERSION: '25'
     GENERATE_INFOPLIST_FILE: YES
 packages:
   WebRTC:
@@ -18,6 +18,18 @@ targets:
   GLKVMTouch:
     type: application
     platform: iOS
+    info:
+      path: build/Generated-Info.plist
+      properties:
+        UIBackgroundModes: [audio]
+        NSBonjourServices: ["_https._tcp", "_http._tcp", "_glkvm._tcp", "_pikvm._tcp"]
+        NSCameraUsageDescription: 仅当你主动开启摄像头转发时，向受控电脑发送相机画面。
+        NSMicrophoneUsageDescription: 仅当你主动开启远程麦克风时，向受控电脑发送声音。
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     sources:
       - path: App
         excludes: [Resources]
@@ -31,11 +43,11 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.luojuly.GLKVMTouch
-        TARGETED_DEVICE_FAMILY: '1'
+        TARGETED_DEVICE_FAMILY: '1,2'
         OTHER_LDFLAGS: "$(inherited) -ObjC"
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: GLKVM Touch
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连接你手动指定的局域网 KVM 设备。
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: 发现和连接你选择的局域网 KVM 设备。
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

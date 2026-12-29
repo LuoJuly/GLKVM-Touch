@@ -534,6 +534,7 @@ enum NativeHIDEvent: Equatable {
     case key(code: String, down: Bool)
     case button(button: String, down: Bool)
     case move(x: Int16, y: Int16)
+    case relative(dx: Int8, dy: Int8)
     case wheel(dx: Int8, dy: Int8)
 
     var binary: Data {
@@ -541,6 +542,8 @@ enum NativeHIDEvent: Equatable {
         case let .key(code, down): return HIDCodec.keyFrame(code, down: down)
         case let .button(button, down): return HIDCodec.buttonFrame(button, down: down)
         case let .move(x, y): return HIDCodec.moveFrame(x: x, y: y)
+        case let .relative(dx, dy):
+            return Data([0x04, 0x01, UInt8(bitPattern: dx), UInt8(bitPattern: dy)])
         case let .wheel(dx, dy): return HIDCodec.wheelFrame(dx: dx, dy: dy)
         }
     }
@@ -553,6 +556,9 @@ enum NativeHIDEvent: Equatable {
             return ["event_type": "mouse_button", "event": ["button": button, "state": down]]
         case let .move(x, y):
             return ["event_type": "mouse_move", "event": ["to": ["x": Int(x), "y": Int(y)]]]
+        case let .relative(dx, dy):
+            return ["event_type": "mouse_relative",
+                    "event": ["delta": [["x": Int(dx), "y": Int(dy)]], "squash": true]]
         case let .wheel(dx, dy):
             return ["event_type": "mouse_wheel",
                     "event": ["delta": [["x": Int(dx), "y": Int(dy)]], "squash": true]]
@@ -569,6 +575,31 @@ struct NativeHIDMapper {
     private(set) var heldKeys: [String] = []
     private(set) var heldButtons: [String] = []
     private var pendingPoint: CGPoint?
+    private(set) var relative = false
+    private var remainder = CGPoint.zero
+    mutating func setRelative(_ enabled: Bool) {
+        relative = enabled
+        pendingPoint = nil
+        sentAbsolute = nil
+        remainder = .zero
+    }
+
+    private mutating func deltas(_ x: CGFloat, _ y: CGFloat) -> [NativeHIDEvent] {
+        guard x.isFinite, y.isFinite else { return [] }
+        let dx = max(-2048, min(2048, x + remainder.x))
+        let dy = max(-2048, min(2048, y + remainder.y))
+        var a = Int(dx), b = Int(dy)
+        remainder = CGPoint(x: dx - CGFloat(a), y: dy - CGFloat(b))
+        var result = [NativeHIDEvent]()
+        while a != 0 || b != 0 {
+            let count = (max(abs(a), abs(b)) + 126) / 127
+            let u = a / count, v = b / count
+            result.append(.relative(dx: Int8(u), dy: Int8(v)))
+            a -= u
+            b -= v
+        }
+        return result
+    }
     private var sentAbsolute: (x: Int16, y: Int16)?
 
     static func wheelStep(forDOM value: CGFloat) -> Int8 {
@@ -592,16 +623,23 @@ struct NativeHIDMapper {
 
     mutating func handle(_ command: Command) -> [NativeHIDEvent] {
         switch command.op {
+        case "relative":
+            return relative ? deltas(command.x, command.y) : []
         case "point", "preview":
             guard command.x.isFinite, command.y.isFinite else { return [] }
             let point = CGPoint(x: min(1, max(0, command.x)), y: min(1, max(0, command.y)))
+            if relative {
+                defer { pendingPoint = point }
+                guard command.op == "point", let old = pendingPoint else { return [] }
+                return deltas((point.x - old.x) * 1280, (point.y - old.y) * 720)
+            }
             pendingPoint = point
             guard command.op == "point" else { return [] }
             return moveIfNeeded(to: point)
         case "down":
             guard let name = Self.buttonName(command.button) else { return [] }
             var events: [NativeHIDEvent] = []
-            if let point = pendingPoint { events.append(contentsOf: moveIfNeeded(to: point)) }
+            if !relative, let point = pendingPoint { events.append(contentsOf: moveIfNeeded(to: point)) }
             guard !heldButtons.contains(name) else { return events }
             heldButtons.append(name)
             events.append(.button(button: name, down: true))

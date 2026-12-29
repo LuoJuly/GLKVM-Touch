@@ -6,7 +6,7 @@
 
 *界面设计预览 · 连接、快捷栏与更多操作（设计示意图，并非应用截图）*
 
-GLKVM Touch 是一个非官方、面向 iOS 16+ 的触控客户端，用 iPhone 操作 GLKVM 设备的远程桌面。
+GLKVM Touch 是一个非官方、面向 iOS 16+ 的触控客户端，用 iPhone 或 iPad 操作 GLKVM 设备的远程桌面。
 
 ## 主要功能
 
@@ -27,6 +27,6 @@ GLKVM Touch 是一个非官方、面向 iOS 16+ 的触控客户端，用 iPhone 
 
 ## 说明与许可
 
-- 本项目与 GL.iNet、WebRTC 项目均无隶属关系；可用功能取决于设备固件支持。Direct H.264 与 WebRTC 目前只传输视频，不包含音频。
+- 本项目与 GL.iNet、WebRTC 项目均无隶属关系；可用功能取决于设备固件支持。Direct H.264 仅传视频。「更多操作 → 设备与媒体」提供 WebRTC 音频、麦克风、USB 鼠标、唤醒、电源与虚拟介质。摄像头转发需设备支持，官方 FEC 模式请在完整控制台中选择。
 - 本项目采用[非商用源码共享许可 1.0](LICENSE)；第三方组件与 WebRTC 遵守各自条款，WebRTC 声明见 [App/Resources/WebRTC-LICENSE.txt](App/Resources/WebRTC-LICENSE.txt)。
 - 更完整的技术细节、协议约束、构建与测试说明见[详细文档](docs/details.md)；界面预览图仅作设计示意。

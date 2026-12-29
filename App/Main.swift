@@ -32,6 +32,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         Diagnostics.shared.record(.sceneInactive)
         (window?.rootViewController as? Desktop)?.sceneInactive()
     }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        (window?.rootViewController as? Desktop)?.sceneBackground()
+    }
     func sceneDidBecomeActive(_ scene: UIScene) {
         Diagnostics.shared.record(.sceneActive)
         (window?.rootViewController as? Desktop)?.sceneActive()
@@ -507,7 +510,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let bounds = pointerBounds
         pointer.x = min(bounds.maxX, max(bounds.minX, pointer.x + delta.x / viewport.width))
         pointer.y = min(bounds.maxY, max(bounds.minY, pointer.y + delta.y / viewport.height))
-        syncPointerMove(force: true)
+        if site.deviceSession?.relativeHID == true {
+            site.send(Command(op: "relative", x: delta.x, y: delta.y))
+            site.send(Command(op: "preview", x: pointer.x, y: pointer.y))
+        } else {
+            syncPointerMove(force: true)
+        }
         updateNativeCursor()
     }
     private func trackpadButton(_ button: Int, down: Bool) {
@@ -927,6 +935,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     func sceneInactive() {
         suspend()
+    }
+    func sceneBackground() {
         console?.prepareBackgroundPause()
     }
     func sceneActive() {
@@ -1126,6 +1136,22 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             })
         }
         if site.isNativeTransport && site.isDesktopActive {
+            items.append(LiveMenuAction(id: "accessories", icon: "cable.connector", title: "设备与媒体", destructive: false) { [weak self] in
+                guard let self, self.presentedViewController == nil,
+                      let session = self.console?.deviceSession else { return }
+                self.closeKeyboardForModal()
+                self.suspend()
+                let tools = DeviceTools(session: session)
+                tools.openWeb = { [weak self, weak session] in
+                    guard let self, let session, self.console?.deviceSession === session else { return }
+                    self.endLockedDisplay(restoreMode: true)
+                    self.console?.switchToWebKit(fullPage: true)
+                }
+                let nav = UINavigationController(rootViewController: tools)
+                nav.modalPresentationStyle = .formSheet
+                nav.preferredContentSize = CGSize(width: 560, height: 720)
+                self.present(nav, animated: true)
+            })
             items.append(LiveMenuAction(id: "session", icon: "display", title: "会话设置", destructive: false) { [weak self] in
                 self?.showSessionSettings()
             })

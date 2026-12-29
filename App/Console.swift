@@ -126,7 +126,22 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     private var nativeTransport = false
     private var forceWebKit = false
     private var nativeState: NativeConsoleState = .idle
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        guard !closed, !practice, !isNativeTransport, let expectedOrigin, frame.isMainFrame,
+              webView === page, AdminPasswordFill.originString(webView.url) == expectedOrigin,
+              origin.protocol == "https", origin.host.lowercased() == webView.url?.host?.lowercased(),
+              (origin.port == 0 ? 443 : origin.port) == (webView.url?.port ?? 443)
+        else { decisionHandler(.deny); return }
+        decisionHandler(.prompt)
+    }
+
     private var nativeSession: NativeWebRTCSession?
+    var deviceSession: NativeWebRTCSession? {
+        guard isNativeTransport, isDesktopActive, !closed, nativeReady else { return nil }
+        return nativeSession
+    }
     private weak var nativeVideoView: UIView?
     private var nativeSourceSize: CGSize?
     private var nativeBounds: CGRect?
@@ -747,6 +762,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             backgroundResuming = false
             return
         }
+        if session.canPlayInBackground { return }
+        session.enteringBackground()
         let resumableSession = NativeStartupResumePolicy.sessionResumable(
             nativeReady: nativeReady, pending: backgroundResumePending,
             armed: session.isResumeArmed, authenticated: session.isAuthenticated)
@@ -891,6 +908,16 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         let session = NativeWebRTCSession(endpoint: endpoint,
                                           preference: NativeTransportPreference.load())
         nativeSession = session
+        session.onNotice = { [weak self] message in self?.failed(message) }
+        session.onRestart = { [weak self, weak session] in
+            guard let self, let session, self.nativeSession === session else { return }
+            self.nativeReady = false
+            self.nativeState = .connecting
+            self.loading = true
+            self.nativeStatus.apply(.connecting("重新建立媒体连接"))
+            self.nativeStatus.isHidden = false
+            self.stateChanged()
+        }
         session.onTransportChange = { [weak self, weak session] transport in
             guard let self, let session, self.nativeSession === session else { return }
             self.nativeActiveTransport = transport
@@ -1815,6 +1842,10 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         if isNativeTransport {
             guard let session = nativeSession else { return }
             var outgoing = command
+            if command.op == "relative", let layout = desktopPresentation {
+                let delta = CGPoint(x: command.x, y: command.y).applying(layout.options.rotation.transform.inverted())
+                outgoing = Command(op: "relative", x: delta.x, y: delta.y)
+            }
             if (command.op == "point" || command.op == "preview"), isDesktopActive,
                let layout = desktopPresentation {
                 guard let mapped = NativeGeometry.remotePoint(

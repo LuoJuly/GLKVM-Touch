@@ -183,15 +183,15 @@ final class JanusSignaling {
         sendMessage(["request": "features"])
     }
 
-    func sendWatch() {
+    func sendWatch(audio: Bool = false, mic: Bool = false, camera: Bool = false) {
         sendMessage([
             "request": "watch",
             "params": [
                 "orientation": 0,
-                "audio": false,
+                "audio": audio,
                 "video": true,
-                "mic": false,
-                "camera": false,
+                "mic": audio && mic,
+                "camera": camera,
                 "video_format": 0
             ]
         ])

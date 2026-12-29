@@ -846,6 +846,8 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
     private var localTrickleEnabled = false
     private var attachedTracks: [RTCVideoTrack] = []
 
+    let localMedia = LocalMedia()
+    var options = SessionMedia()
     init(iceServers: [NativeIceServer]) {
         super.init()
         renderer.onFirstFrame = { [weak self] size in
@@ -909,6 +911,11 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
                 guard let self, !self.closed else { return }
                 if error != nil {
                     completion(nil, .connectionFailed)
+                    return
+                }
+                guard let factory = self.factory,
+                      self.localMedia.attach(options: self.options, offer: sdp, factory: factory, peer: peerConnection) else {
+                    completion(nil, .invalidResponse)
                     return
                 }
                 self.remoteDescriptionSet = true
@@ -987,6 +994,7 @@ final class NativeWebRTCPeer: NSObject, RTCPeerConnectionDelegate, RTCDataChanne
     func close() {
         guard !closed else { return }
         closed = true
+        localMedia.stop()
         onLocalCandidate = nil
         onConnectionState = nil
         onIceState = nil
@@ -1086,6 +1094,65 @@ final class NativeWebRTCSession {
     private var signaling: JanusSignaling?
     private var fallback: NativeFallbackSocket?
     private var mapper = NativeHIDMapper()
+    private(set) var media = SessionMedia()
+    private(set) var fecStatus = "使用 WebRTC 时自动协商"
+    private(set) var mediaNotice: String?
+    private var retryCount = 0
+    private var retryWork: DispatchWorkItem?
+    private var stableWork: DispatchWorkItem?
+    private var pendingMedia = false
+    var onRestart: (() -> Void)?
+    var onNotice: ((String) -> Void)?
+    var relativeHID: Bool { mapper.relative }
+    var canPlayInBackground: Bool {
+        ready && media.sound && media.backgroundAudio && !media.captures && activeTransport == .webRTC
+    }
+
+    func setRelativeHID(_ enabled: Bool) {
+        guard !closed, mapper.relative != enabled else { return }
+        transmit(mapper.releaseHeld())
+        mapper.setRelative(enabled)
+    }
+
+    func changeMedia(_ options: SessionMedia) {
+        guard ready, !closed, !paused, media != options else { return }
+        let previous = media
+        media = options
+        mediaNotice = nil
+        guard previous.sound != options.sound || previous.camera != options.camera ||
+              previous.microphone != options.microphone else { return }
+        pendingMedia = options.needsRTC
+        restart(after: 0)
+    }
+
+    func stopCapture() {
+        media.stopCapture()
+        peer?.localMedia.stop()
+    }
+
+    private func restart(after delay: TimeInterval) {
+        guard pauseForBackground() else { return }
+        onRestart?()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.closed, self.paused else { return }
+            self.retryWork = nil
+            _ = self.resumeAfterBackground()
+        }
+        retryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelRetry() {
+        retryWork?.cancel()
+        retryWork = nil
+        stableWork?.cancel()
+        stableWork = nil
+    }
+
+    func enteringBackground() {
+        cancelRetry()
+        stopCapture()
+    }
     private var token: String?
     private var closed = false
     private var ready = false
@@ -1191,6 +1258,7 @@ final class NativeWebRTCSession {
         guard NativeStartupResumePolicy.canPause(closed: closed, authenticated: isAuthenticated) else {
             return false
         }
+        cancelRetry()
         if paused { return resumeArmed }
         mediaGeneration += 1
         let release = mapper.releaseHeld()
@@ -1231,7 +1299,7 @@ final class NativeWebRTCSession {
         firstFrameSize = nil
         autoFallbackUsed = false
         activeTransport = nil
-        let initial = NativeTransportPolicy.initial(preference: preference)
+        let initial: NativeActiveTransport = media.needsRTC ? .webRTC : NativeTransportPolicy.initial(preference: preference)
         startFallbackSocket(token: token)
         if initial == .directH264 {
             startDirect(token: token)
@@ -1317,6 +1385,7 @@ final class NativeWebRTCSession {
         guard !closed, !paused else { return false }
         let peer = NativeWebRTCPeer(iceServers: servers)
         self.peer = peer
+        peer.options = media
         onVideoViewChanged?(peer.videoView)
         peer.onLocalCandidate = { [weak self, weak peer] candidate in
             guard let self, let peer, self.peer === peer else { return }
@@ -1361,7 +1430,7 @@ final class NativeWebRTCSession {
                 return
             }
             signaling.sendFeatures()
-            signaling.sendWatch()
+            signaling.sendWatch(audio: self.media.sound, mic: self.media.microphone, camera: self.media.camera)
             self.armFirstFrameTimeout(seconds: 20)
         }
         return true
@@ -1418,6 +1487,7 @@ final class NativeWebRTCSession {
                     self.fail(.connectionFailed)
                     return
                 }
+                self.fecStatus = SessionMedia.fecDescription(answer)
                 self.signaling?.sendAnswer(sdp: answer)
                 self.peer?.releaseLocalCandidates()
             }
@@ -1454,9 +1524,24 @@ final class NativeWebRTCSession {
     private func maybeCompleteReady() {
         guard !closed, !paused, !ready, let size = firstFrameSize, hasInputTransport() else { return }
         ready = true
+        pendingMedia = false
+        let stable = DispatchWorkItem { [weak self] in self?.retryCount = 0 }
+        stableWork = stable
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: stable)
         resumeArmed = true
         cancelFirstFrameTimeout()
         onReady?(size)
+        if let message = mediaNotice ?? peer?.localMedia.error { onNotice?(message) }
+        if let client {
+            let revision = mediaGeneration
+            Task { [weak self] in
+                guard let result = try? await client.deviceInfo(.hid) else { return }
+                await MainActor.run {
+                    guard let self, self.ready, !self.closed, self.mediaGeneration == revision else { return }
+                    self.setRelativeHID(DeviceHID(result).relative)
+                }
+            }
+        }
         onInputTransport?(currentInputTransport())
         updateInputLossTimer()
     }
@@ -1606,6 +1691,21 @@ final class NativeWebRTCSession {
 
     private func fail(_ error: NativeSessionError) {
         guard !closed, !paused else { return }
+        if pendingMedia {
+            pendingMedia = false
+            media = SessionMedia()
+            mediaNotice = "设备未能建立所选音视频通道，已恢复默认视频"
+            restart(after: 0)
+            return
+        }
+        if (ready || retryCount > 0), retryCount < 3, isAuthenticated,
+           [.signalLost, .connectionFailed, .connectionTimeout, .directConnection,
+            .firstFrameTimeout, .signalingUnavailable].contains(error) {
+            retryCount += 1
+            stopCapture()
+            restart(after: TimeInterval(1 << (retryCount - 1)))
+            return
+        }
         let release = mapper.releaseHeld()
         transmit(release)
         closed = true
@@ -1624,6 +1724,7 @@ final class NativeWebRTCSession {
         mediaGeneration += 1
         paused = false
         resumeArmed = false
+        cancelRetry()
         firstFrameWork?.cancel()
         firstFrameWork = nil
         disconnectWork?.cancel()
