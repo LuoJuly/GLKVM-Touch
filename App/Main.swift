@@ -17,6 +17,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private let access = AppAccess()
     func applyTheme(_ theme: AppTheme) {
         ThemeManager.apply(theme, to: window)
     }
@@ -28,17 +29,19 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         ThemeManager.apply(ThemeManager.current, to: win)
         win.makeKeyAndVisible()
         window = win
+        access.attach(win)
     }
     func sceneWillResignActive(_ scene: UIScene) {
         Diagnostics.shared.record(.sceneInactive)
         (window?.rootViewController as? Desktop)?.sceneInactive()
     }
     func sceneDidEnterBackground(_ scene: UIScene) {
+        access.lockIfNeeded()
         (window?.rootViewController as? Desktop)?.sceneBackground()
     }
     func sceneDidBecomeActive(_ scene: UIScene) {
         Diagnostics.shared.record(.sceneActive)
-        (window?.rootViewController as? Desktop)?.sceneActive()
+        access.activate()
     }
 }
 
@@ -105,6 +108,37 @@ final class DesktopNotice: UILabel {
 }
 
 final class Desktop: UIViewController, UIGestureRecognizerDelegate {
+    private var profile = RemotePreferences()
+    private var wideLayout: Bool?
+    private var connectionMarked = false
+    private let monitor = SessionMonitor()
+    private let metrics = UILabel()
+    private let stopRecording = UIButton(type: .system)
+    private var foreground = true
+    var configureLock: () -> Void = {}
+
+    func openSavedDevice(_ url: URL) -> Bool {
+        guard foreground, console == nil, presentedViewController == nil else { return false }
+        return home.openSavedDevice(url)
+    }
+
+    private func saveButtons() {
+        guard let wideLayout, profile.key != nil else { return }
+        var saved = profile.layout(wide: wideLayout)
+        saved.lockY = pointerTools.positions.lock
+        saved.mouseY = pointerTools.positions.mouse
+        profile.save(saved, wide: wideLayout)
+    }
+
+    private func selectLayout() {
+        guard let console, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        let wide = view.bounds.width > view.bounds.height
+        guard wideLayout != wide else { return }
+        saveButtons()
+        wideLayout = wide
+        console.useLayout(profile, wide: wide)
+        if profile.key != nil { pointerTools.restorePositions(profile.layout(wide: wide)) }
+    }
     let trackpad = Trackpad()
     let lockedSurface = LockedTouchSurface()
     let cursor = NativeCursorView()
@@ -182,6 +216,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         home.clear = { [weak self] in self?.confirmClear() }
         home.prefs = { [weak self] in self?.settings() }
+        home.configureLock = { [weak self] in self?.configureLock() }
         home.help = { [weak self] in self?.showGestureHelp() }
         home.logs = { [weak self] in self?.showLogs() }
         home.onLogoutWeb = { [weak self] in self?.clearCloudWebData() }
@@ -220,6 +255,31 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         pointerTools.onLock = { [weak self] in self?.toggleLockedDisplay() }
         floating.onExpansionChanged = { [weak self] _ in self?.layoutFloating(animated: true) }
         [hardware, trackpad, cursor, exit, menu, message, pointerTools, floating, mouseFeedback, loader].forEach(view.addSubview)
+        metrics.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        metrics.textColor = .white
+        metrics.textAlignment = .center
+        metrics.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        metrics.layer.cornerRadius = 12
+        metrics.clipsToBounds = true
+        metrics.adjustsFontSizeToFitWidth = true
+        metrics.isHidden = true
+        view.addSubview(metrics)
+        monitor.onUpdate = { [weak self] value in
+            self?.metrics.text = value
+            self?.metrics.isHidden = value == nil
+        }
+        monitor.onNotice = { [weak self] text in self?.toast(text) }
+        stopRecording.setTitle("◼ 停止录屏", for: .normal)
+        stopRecording.setTitleColor(.white, for: .normal)
+        stopRecording.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        stopRecording.backgroundColor = .systemRed
+        stopRecording.layer.cornerRadius = 18
+        stopRecording.isHidden = true
+        stopRecording.addAction(UIAction { [weak self] _ in
+            guard let self, let video = self.console?.deviceSession?.remoteVideo, video.isRecording else { return }
+            video.toggleRecording(from: self)
+        }, for: .touchUpInside)
+        view.addSubview(stopRecording)
         hardware.send = { [weak self] c in
             guard let self else { return }
             self.externalInputEvents += 1
@@ -361,6 +421,10 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         menu.frame = CGRect(x:bounds.maxX-56,y:bounds.minY+4,width:44,height:44)
         loader.center = CGPoint(x: bounds.midX, y: bounds.midY)
         if let keys = embeddedKeys, !keys.usesSystemInput { keys.view.frame = keyboardFrame }
+        selectLayout()
+        stopRecording.frame = CGRect(x: bounds.midX - 48, y: bounds.minY + 6, width: 96, height: 36)
+        let hudWidth = max(0, min(210, bounds.width - 126))
+        metrics.frame = CGRect(x: bounds.midX - hudWidth / 2, y: bounds.minY + 56, width: hudWidth, height: 24)
         console?.container.frame = contentFrame
         lockedSurface.frame = contentFrame
         trackpad.frame = contentFrame
@@ -649,6 +713,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     func start(_ practice: Bool, local: URL? = nil, relay: URL? = nil,
                deviceIdentity: DeviceCredentialIdentity? = nil, desktopOverride: Bool = false) {
         stop()
+        profile = RemotePreferences(deviceIdentity)
         directTouch = true
         restoreDirectAfterMouse = false
         directTouchBeforeLock = false
@@ -661,6 +726,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let site = Console(practice: practice, local: local, relay: relay,
                            deviceIdentity: deviceIdentity, desktopOverride: desktopOverride)
         console = site
+        selectLayout()
         view.insertSubview(site.container, belowSubview: hardware)
         view.insertSubview(trackpad, aboveSubview: site.container)
         view.insertSubview(lockedSurface, aboveSubview: site.container)
@@ -995,15 +1061,24 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         console?.send(Command(op: "hide"))
     }
     func sceneInactive() {
+        foreground = false
         suspend()
+        hardware.resignFirstResponder()
+        hardware.routeRecognizers(to: nil)
     }
     func sceneBackground() {
+        foreground = false
+        saveButtons()
+        console?.saveLayout()
+        monitor.suspend()
         if embeddedKeys?.usesSystemInput == true { closeKeyboardPanel() }
         console?.prepareBackgroundPause()
     }
     func sceneActive() {
+        foreground = true
         refresh()
         _ = console?.resumeAfterBackgroundIfNeeded()
+        console?.deviceSession?.remoteVideo.showRecordingIfNeeded(from: self)
     }
     func refresh() {
         guard isViewLoaded else { return }
@@ -1043,18 +1118,24 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         console?.localGesturesFrozen = lockedDisplay
         hardware.isHidden = !capturing
-        let typing = embeddedKeys?.usesSystemInput == true || (presentedViewController as? Keys)?.usesSystemInput == true
-        if capturing && !typing && snapshotPreview == nil {
+        let typing = embeddedKeys?.blocksHardwareInput == true || (presentedViewController as? Keys)?.blocksHardwareInput == true
+        if foreground && capturing && !typing && snapshotPreview == nil {
             if !hardware.isFirstResponder { hardware.becomeFirstResponder() }
         } else {
             hardware.releaseAll(); hardware.resignFirstResponder()
         }
-        let speed = CGFloat(prefs.double(forKey: "trackpadSpeed"))
-        trackpad.sensitivity = speed.isFinite && speed > 0 ? min(2.2, max(0.35, speed)) : 1
-        let scrollSpeed = CGFloat(prefs.double(forKey: "trackpadScrollSpeed"))
-        trackpad.scrollSpeed = scrollSpeed.isFinite && scrollSpeed > 0 ? min(2.5, max(0.25, scrollSpeed)) : 1
-        trackpad.leftHanded = prefs.bool(forKey: "trackpadLeftHanded")
-        trackpad.loupeEnabled = prefs.bool(forKey: "trackpadLoupe")
+        let speed = CGFloat(profile.value("trackpadSpeed", fallback: 1))
+        trackpad.sensitivity = speed > 0 ? min(2.2, max(0.35, speed)) : 1
+        let scrollSpeed = CGFloat(profile.value("trackpadScrollSpeed", fallback: 1))
+        trackpad.scrollSpeed = scrollSpeed > 0 ? min(2.5, max(0.25, scrollSpeed)) : 1
+        trackpad.leftHanded = profile.configuration("trackpadLeftHanded")
+        trackpad.loupeEnabled = profile.configuration("trackpadLoupe")
+        trackpad.mouseOpacity = CGFloat(min(1, max(0.30, profile.value("mouseOpacity", fallback: 0.68))))
+        let protect = profile.configuration("touchProtection")
+        trackpad.touchProtection = protect
+        console?.overlay.touchProtection = protect
+        lockedSurface.touchProtection = protect
+        floating.configure(order: profile.toolbar, autoFold: profile.configuration("toolbarAutoFold"))
         hardware.scrollFactor = trackpad.scrollSpeed
         if directTouch || lockedDisplay || !liveDesktop {
             trackpad.setControllerVisible(false)
@@ -1067,6 +1148,24 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             lastPreview = nil
         }
         let ready = console?.ready == true && console?.loading == false
+        if let site = console, liveDesktop, ready {
+            if !connectionMarked {
+                connectionMarked = true
+                if let identity = site.deviceIdentity { home.didConnect(identity) }
+                floating.restartFoldTimer()
+            }
+            if foreground { monitor.bind(site) }
+            if let video = site.deviceSession?.remoteVideo {
+                video.onNotice = { [weak self] text in self?.toast(text) }
+                video.onChange = { [weak self] in self?.refresh() }
+                video.onPictureInPictureStoppedInBackground = { [weak site] in site?.prepareBackgroundPause() }
+            }
+        } else if connected {
+            monitor.suspend()
+        } else {
+            monitor.stop()
+        }
+        stopRecording.isHidden = console?.deviceSession?.remoteVideo.isRecording != true
         if ready {
             let native = !capturing || liveDesktop
             if nativeModeSent != native {
@@ -1084,7 +1183,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             lockedSurface.isUserInteractionEnabled = lockedVisible
         }
         if lockedVisible && lockedSurface.frame != contentFrame { lockedSurface.frame = contentFrame }
-        routeHardwareInput(liveDesktop: liveDesktop)
+        routeHardwareInput(liveDesktop: liveDesktop && foreground && !typing)
         console?.send(Command(op: interactive ? "show" : "hide"))
         if console?.ready == true, !trackpad.isHidden { syncPreview(force: false) }
         layoutTrackpad()
@@ -1105,6 +1204,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         console.back()
     }
     func stop() {
+        saveButtons()
+        console?.saveLayout()
+        monitor.stop()
+        wideLayout = nil
+        connectionMarked = false
+        profile = RemotePreferences()
         suspend()
         endLockedDisplay(restoreMode: false)
         lockedSurface.removeFromSuperview()
@@ -1181,7 +1286,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     private func menuActions(site: Console) -> [LiveMenuAction] {
         var items: [LiveMenuAction] = [
-            LiveMenuAction(id: "keyboard", icon: "keyboard", title: "远程键盘", destructive: false) { [weak self] in
+            LiveMenuAction(id: profile.toolbar.contains("keyboard") ? "keyboard" : "hiddenKeyboard", icon: "keyboard", title: "远程键盘", destructive: false) { [weak self] in
                 self?.keyboard()
             },
             LiveMenuAction(id: "tools", icon: "slider.horizontal.3", title: "触控设置", destructive: false) { [weak self] in
@@ -1203,7 +1308,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                      title: "手势帮助", destructive: false) { [weak self] in
             self?.showGestureHelp()
         })
-        if !site.isDesktopActive {
+        if !site.isDesktopActive || !profile.toolbar.contains("status") {
             items.append(LiveMenuAction(id: "status", icon: "wifi", title: "连接状态", destructive: false) { [weak self] in
                 self?.showStatus()
             })
@@ -1229,7 +1334,27 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             })
         }
         if site.isNativeTransport && site.isDesktopActive {
-            if site.deviceSession != nil, site.ready, !site.loading {
+            if !profile.toolbar.contains("session") {
+                items.append(LiveMenuAction(id: "hiddenSession", icon: "desktopcomputer", title: "会话设置", destructive: false) { [weak self] in
+                    self?.showSessionSettings()
+                })
+            }
+            if let video = site.deviceSession?.remoteVideo, site.ready, !site.loading {
+                if video.supportsPictureInPicture {
+                    let pipTitle = video.isPictureInPictureActive ? "退出画中画" : "画中画"
+                    items.append(LiveMenuAction(id: "pip", icon: "pip", title: pipTitle, destructive: false) { [weak video] in
+                        video?.togglePictureInPicture()
+                    })
+                }
+                let recording = video.isRecording
+                let recordTitle = recording ? "停止录屏" : (video.hasPendingRecording ? "保存录屏" : "录制桌面")
+                if !video.isFinishing {
+                    items.append(LiveMenuAction(id: "record", icon: recording ? "stop.circle.fill" : "record.circle",
+                                                title: recordTitle, destructive: false) { [weak self, weak video] in
+                        guard let self else { return }
+                        video?.toggleRecording(from: self)
+                    })
+                }
                 let title = ImageAnalyzer.isSupported ? "截图与取字" : "桌面截图"
                 items.append(LiveMenuAction(id: "snapshot", icon: "viewfinder", title: title, destructive: false) { [weak self] in
                     self?.showSnapshot()
@@ -1321,7 +1446,9 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         lockedSurface.cancelAll()
+        monitor.pauseAdaptation()
         let sheet = SessionSettingsController(services: services)
+        sheet.profile = profile
         sheet.isModalInPresentation = true
         if let presentation = sheet.sheetPresentationController {
             presentation.detents = [.medium(), .large()]
@@ -1468,6 +1595,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         let sheet = Preferences()
+        sheet.profile = profile
         if let site = console, site.ready, site.isDesktopActive, !site.loading {
             let reason: String?
             if lockedDisplay {
@@ -1536,6 +1664,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             guard let self, let site else { return false }
             return self.console === site
         }
+        controller.monitor = monitor
         present(controller, animated: true)
     }
     private func showAdminPassword() {
@@ -1573,6 +1702,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         trackpad.cancel(fold: true)
         hardware.releaseAll()
         let keys = Keys()
+        keys.localEditingChanged = { [weak self] in self?.refresh() }
         keys.send = { [weak site] codes in site?.send(Command(op:"keys", codes: codes)) }
         keys.closed = { count in Diagnostics.shared.record(.keyboardClosed(keys: count)) }
         keys.sheetPresentationController?.detents = [.medium(),.large()]
@@ -1587,6 +1717,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             guard embeddedKeys == nil else { return }
             Diagnostics.shared.record(.keyboardOpened)
             let keys = Keys(compact: true)
+            keys.localEditingChanged = { [weak self] in self?.refresh() }
             keys.send = { [weak site] codes in site?.send(Command(op:"keys", codes: codes)) }
             keys.closed = { count in Diagnostics.shared.record(.keyboardClosed(keys: count)) }
             keys.closeRequested = { [weak self] in self?.setKeyboardPanel(visible: false) }

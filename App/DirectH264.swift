@@ -182,6 +182,8 @@ enum DirectH264Parser {
 final class DirectVideoView: UIView {
     override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
+    // Both native renderers deliver decoded samples on the main queue.
+    var recordingFrame: ((CMSampleBuffer) -> Void)?
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
@@ -512,6 +514,7 @@ final class NativeDirectDecoder {
             }
             return
         }
+        videoView.recordingFrame?(frame.sample)
         let logEnqueued: Bool
         lock.lock()
         logEnqueued = !firstFrameEnqueuedLogged

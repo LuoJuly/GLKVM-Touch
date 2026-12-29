@@ -15,12 +15,14 @@ final class Home: UIView {
     private let stack = UIStackView()
     private let localDefaults: UserDefaults
     private let history = UIStackView()
+    private var checks: Task<Void, Never>?
+    private var statuses: [String: SavedDeviceStatus] = [:]
     private var showsAllDevices = false
     private let host = UITextField()
     private let alias = UITextField()
     private let localHint = textLabel("", 13, .regular, ThemePalette.secondaryText)
     private let themePicker = UISegmentedControl(items: ["跟随系统", "白天", "黑夜"])
-    let cloudHome = CloudHome()
+    let cloudHome: CloudHome
     private let blue = ThemePalette.accent
     private let paper = ThemePalette.background
     private let dark = ThemePalette.text
@@ -32,11 +34,13 @@ final class Home: UIView {
     var help: () -> Void = {}
     var logs: () -> Void = {}
     var clear: () -> Void = {}
+    var configureLock: () -> Void = {}
     var local: (URL) -> Void = { _ in }
     var onLogoutWeb: () -> Void = {}
 
     init(localDefaults: UserDefaults = .standard) {
         self.localDefaults = localDefaults
+        self.cloudHome = CloudHome(homeDefaults: localDefaults)
         super.init(frame:.zero)
         backgroundColor = paper
         tabs.distribution = .fillEqually
@@ -91,6 +95,8 @@ final class Home: UIView {
         cloudHome.onLogoutWeb = { [weak self] in self?.onLogoutWeb() }
         NotificationCenter.default.addObserver(self, selector:#selector(keyboard(_:)),
             name:UIResponder.keyboardWillChangeFrameNotification, object:nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(inactive(_:)),
+            name: UIApplication.willResignActiveNotification, object: nil)
         ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
         themePicker.addAction(UIAction { [weak self] _ in
             guard let self else { return }
@@ -102,7 +108,50 @@ final class Home: UIView {
         render(0)
     }
     required init?(coder:NSCoder) { fatalError() }
-    deinit { NotificationCenter.default.removeObserver(self) }
+    deinit {
+        checks?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override var isHidden: Bool {
+        didSet { if isHidden { stopChecking() } }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopChecking() }
+    }
+
+    /// Called after the first frame, never when an attempt merely starts.
+    func didConnect(_ identity: DeviceCredentialIdentity) {
+        if identity == cloudHome.openedIdentity {
+            cloudHome.recordConnection(identity)
+            return
+        }
+        guard LocalSession.list(in: localDefaults).contains(where: { entry in
+            guard let url = Cloud.localURL(entry.address) else { return false }
+            return DeviceCredentialIdentity.local(url: url)?.storageKey == identity.storageKey
+        }) else { return }
+        RemotePreferences(identity, defaults: localDefaults).recordConnection()
+        if currentTab == 1 { refreshHistory() }
+    }
+
+    @discardableResult
+    func openSavedDevice(_ url: URL) -> Bool {
+        guard let validated = Cloud.localURL(url.absoluteString), let name = savedName(for: validated),
+              !isHidden, window?.rootViewController?.presentedViewController == nil else { return false }
+        if currentTab != 1 { render(1) }
+        connectLocal(validated, name: name)
+        return true
+    }
+
+    @objc private func inactive(_ notification: Notification) { stopChecking() }
+    private func stopChecking() {
+        guard checks != nil || !statuses.isEmpty else { return }
+        checks?.cancel()
+        checks = nil
+        statuses.removeAll()
+        if currentTab == 1 { refreshHistory() }
+    }
     @objc private func themeChanged(_ notification: Notification) {
         backgroundColor = ThemePalette.background
         tabs.backgroundColor = ThemePalette.card
@@ -163,6 +212,7 @@ final class Home: UIView {
         stack.addArrangedSubview(item)
     }
     private func render(_ tab:Int) {
+        stopChecking()
         currentTab = tab
         endEditing(true)
         cloudHome.setActive(tab == 0)
@@ -188,6 +238,7 @@ final class Home: UIView {
             if themePicker.superview != nil { themePicker.removeFromSuperview() }
             stack.addArrangedSubview(themePicker)
             stack.setCustomSpacing(18, after: themePicker)
+            card("应用锁","管理打开应用时的身份验证","lock.shield") { [weak self] in self?.configureLock() }
             card("离线练习","体验触控板、拖放和滚动","cursorarrow.motionlines") { [weak self] in self?.practice() }
             card("触控板设置","灵敏度、左手模式、放大镜","hand.tap.fill") { [weak self] in self?.prefs() }
             card("手势帮助","常规操作与锁定显示的手势图解","hand.draw.fill") { [weak self] in self?.help() }
@@ -247,8 +298,8 @@ private extension Home {
         stack.addArrangedSubview(localHint)
         var style = UIButton.Configuration.filled()
         style.title = "保存并连接"
-        style.baseBackgroundColor = blue
-        style.baseForegroundColor = .white
+        style.baseBackgroundColor = ThemePalette.text
+        style.baseForegroundColor = ThemePalette.card
         style.cornerStyle = .large
         let connect = UIButton(configuration: style)
         connect.accessibilityIdentifier = "localConnect"
@@ -257,12 +308,33 @@ private extension Home {
         stack.addArrangedSubview(connect)
     }
 
+    func checkLocalDevices() {
+        guard currentTab == 1, !isHidden, checks == nil else { stopChecking(); return }
+        let records = LocalSession.list(in: localDefaults)
+        guard !records.isEmpty else { return }
+        statuses.removeAll()
+        checks = Task { [weak self] in
+            let results = await SavedDeviceProbe.check(records)
+            guard !Task.isCancelled, let self, self.currentTab == 1, !self.isHidden else { return }
+            self.checks = nil
+            self.statuses = results
+            self.refreshHistory()
+        }
+        refreshHistory()
+    }
+
     func refreshHistory() {
-        let entries = LocalSession.list(in: localDefaults)
+        let entries = LocalSession.displayed(in: localDefaults)
         history.arrangedSubviews.forEach { $0.removeFromSuperview() }
         history.isHidden = entries.isEmpty
         guard !entries.isEmpty else { return }
-        history.addArrangedSubview(textLabel("已保存设备", 16, .semibold, dark))
+        let check = UIButton(type: .system)
+        check.setTitle(checks == nil ? "检测连接" : "停止检测", for: .normal)
+        check.accessibilityIdentifier = "localReachability"
+        check.accessibilityHint = "仅请求已保存的本地 HTTPS 地址，不会自动登录"
+        check.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        check.addAction(UIAction { [weak self] _ in self?.checkLocalDevices() }, for: .touchUpInside)
+        history.addArrangedSubview(UIStackView(arrangedSubviews: [textLabel("已保存设备", 16, .semibold, dark), UIView(), check]))
         for entry in entries.prefix(showsAllDevices ? entries.count : 3) {
             guard let url = Cloud.localURL(entry.address) else { continue }
             history.addArrangedSubview(deviceRow(entry, url: url))
@@ -284,16 +356,19 @@ private extension Home {
     func deviceRow(_ entry: LocalSession, url: URL) -> UIView {
         let address = LocalSession.endpoint(url)
         let name = entry.name.isEmpty ? address : entry.name
+        let preferences = RemotePreferences(.local(url: url), defaults: localDefaults)
+        let pin = preferences.pinButton(name: name, identifier: "localPin") { [weak self] in self?.refreshHistory() }
+        let status = checks == nil ? (statuses[address]?.rawValue ?? "未检测") : "检测中…"
+        let detail = [status, preferences.lastConnectionText].compactMap { $0 }.joined(separator: " · ")
         var style = UIButton.Configuration.plain()
-        style.image = UIImage(systemName: "desktopcomputer")
-        style.imagePadding = 12
+        style.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 2, bottom: 11, trailing: 2)
         style.baseForegroundColor = blue
         style.title = name
-        style.subtitle = entry.name.isEmpty ? nil : address
+        style.subtitle = entry.name.isEmpty ? detail : address + "\n" + detail
         style.titleAlignment = .leading
         style.titlePadding = 3
         style.titleLineBreakMode = .byTruncatingMiddle
-        style.subtitleLineBreakMode = .byTruncatingMiddle
+        style.subtitleLineBreakMode = .byWordWrapping
         style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
             var result = input
             result.foregroundColor = ThemePalette.text
@@ -303,7 +378,7 @@ private extension Home {
         style.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
             var result = input
             result.foregroundColor = ThemePalette.secondaryText
-            result.font = .systemFont(ofSize: 13)
+            result.font = .systemFont(ofSize: 12)
             return result
         }
         let connect = UIButton(configuration: style)
@@ -327,7 +402,7 @@ private extension Home {
                 self?.editLocal(entry, url: url, remove: true)
             }
         ])
-        let row = UIStackView(arrangedSubviews: [connect, menu])
+        let row = UIStackView(arrangedSubviews: [pin, connect, menu])
         row.backgroundColor = ThemePalette.card
         row.layer.cornerRadius = 14
         row.layer.cornerCurve = .continuous
@@ -337,6 +412,7 @@ private extension Home {
 
     func editLocal(_ entry: LocalSession, url: URL, remove: Bool) {
         guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+        stopChecking()
         endEditing(true)
         let title = remove ? "移除本地记录？" : "重命名设备"
         let message = entry.address + (remove ? "\n仅移除此设备的本地记录，保留钥匙串中的密码。" : "")
@@ -375,6 +451,7 @@ private extension Home {
 
     func discoverLocal() {
         guard let root = window?.rootViewController, root.presentedViewController == nil else { return }
+        stopChecking()
         endEditing(true)
         let browser = LocalBrowser(style: .insetGrouped)
         browser.selected = { [weak self] url, name in
@@ -403,6 +480,7 @@ private extension Home {
     }
 
     func connectLocal(_ url: URL, name: String) {
+        stopChecking()
         endEditing(true)
         Diagnostics.shared.record(.localConnectionValid(true))
         LocalSession.save(url, name: name, in: localDefaults)

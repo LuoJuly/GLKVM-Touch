@@ -683,6 +683,7 @@ final class NativeWebRTCVideoRenderer: NSObject, RTCVideoRenderer {
         guard let item, !isClosedNow, item.generation == token else { return }
         let layer = videoView.displayLayer
         if enqueueHandler(item.sample, layer) {
+            videoView.recordingFrame?(item.sample)
             var logEnqueued = false
             var notifyFirst = false
             var notifySize = false
@@ -1115,6 +1116,7 @@ final class NativeWebRTCSession {
     private var signaling: JanusSignaling?
     private var fallback: NativeFallbackSocket?
     private var mapper = NativeHIDMapper()
+    let remoteVideo = RemoteVideoTools()
     private(set) var media = SessionMedia()
     private(set) var fecStatus = "使用 WebRTC 时自动协商"
     private(set) var mediaNotice: String?
@@ -1126,7 +1128,8 @@ final class NativeWebRTCSession {
     var onNotice: ((String) -> Void)?
     var relativeHID: Bool { mapper.relative }
     var canPlayInBackground: Bool {
-        ready && media.sound && media.backgroundAudio && !media.captures && activeTransport == .webRTC
+        ready && !media.captures && (remoteVideo.isPictureInPictureActive ||
+            (media.sound && media.backgroundAudio && activeTransport == .webRTC))
     }
 
     func setRelativeHID(_ enabled: Bool) {
@@ -1307,6 +1310,7 @@ final class NativeWebRTCSession {
         }
         cancelRetry()
         if paused { return resumeArmed }
+        remoteVideo.disconnect()
         mediaGeneration += 1
         let release = mapper.releaseHeld()
         transmit(release)
@@ -1582,6 +1586,7 @@ final class NativeWebRTCSession {
     private func maybeCompleteReady() {
         guard !closed, !paused, !ready, let size = firstFrameSize, hasInputTransport() else { return }
         ready = true
+        remoteVideo.bind(view: videoView as? DirectVideoView, media: media)
         pendingMedia = false
         let stable = DispatchWorkItem { [weak self] in self?.retryCount = 0 }
         stableWork = stable
@@ -1779,6 +1784,7 @@ final class NativeWebRTCSession {
     }
 
     private func cleanup() {
+        remoteVideo.close()
         mediaGeneration += 1
         paused = false
         resumeArmed = false

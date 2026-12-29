@@ -108,6 +108,34 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     var relayRefreshCancel: (() -> Void)?
     private var prefersFullWebPage = false
     private var nativeViewOptions = DesktopViewOptions()
+    private var profile = RemotePreferences()
+    private var wideLayout: Bool?
+    func useLayout(_ preferences: RemotePreferences, wide: Bool) {
+        guard wideLayout != wide else { return }
+        saveLayout()
+        profile = preferences
+        wideLayout = wide
+        guard profile.key != nil else { return }
+        restoreLayout()
+        if isDesktopActive { refreshPresentation(notify: false) }
+    }
+    private func restoreLayout() {
+        guard let wideLayout, profile.key != nil else { return }
+        let saved = profile.layout(wide: wideLayout)
+        nativeViewOptions = saved.viewOptions
+        zoom = DesktopPresentation.clampZoom(saved.zoom)
+        pan = CGPoint(x: saved.x, y: saved.y)
+    }
+    func saveLayout() {
+        guard let wideLayout, profile.key != nil, isDesktopActive, let layout = desktopPresentation else { return }
+        var saved = profile.layout(wide: wideLayout)
+        saved.mode = nativeViewOptions.mode.rawValue
+        saved.rotation = nativeViewOptions.rotation.rawValue
+        saved.zoom = layout.zoom
+        saved.x = layout.effectivePan.x
+        saved.y = layout.effectivePan.y
+        profile.save(saved, wide: wideLayout)
+    }
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
     private var desktopApplied = false
@@ -138,6 +166,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     }
 
     private var nativeSession: NativeWebRTCSession?
+    private(set) var inputTransport: NativeInputTransport = .unavailable
     var deviceSession: NativeWebRTCSession? {
         guard isNativeTransport, isDesktopActive, !closed, nativeReady else { return nil }
         return nativeSession
@@ -764,6 +793,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             backgroundResuming = false
             return
         }
+        session.remoteVideo.enteringBackground()
         if session.canPlayInBackground { return }
         session.enteringBackground()
         let resumableSession = NativeStartupResumePolicy.sessionResumable(
@@ -945,8 +975,10 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             guard let self, let session, self.nativeSession === session else { return }
             self.nativeDidFail(error)
         }
+        inputTransport = .unavailable
         session.onInputTransport = { [weak self, weak session] transport in
             guard let self, let session, self.nativeSession === session else { return }
+            self.inputTransport = transport
             Diagnostics.shared.record(.nativeSessionInput(transport))
         }
         _ = refreshPresentation(notify: false)
@@ -1433,6 +1465,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         if active && !wasApplied {
             zoom = 1
             pan = .zero
+            restoreLayout()
             if !isNativeTransport, let web = page { normalizePageViewportIfNeeded(web) }
         }
         let layout = active ? currentDesktopLayout() : nil

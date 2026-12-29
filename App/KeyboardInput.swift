@@ -10,6 +10,48 @@ enum KeyboardInput {
         (".", ">", "Period"), ("/", "?", "Slash")
     ]
     static let modifiers = ["Ctrl": "ControlLeft", "Shift": "ShiftLeft", "Alt": "AltLeft", "Win": "MetaLeft"]
+    static let modifierOrder = ["Ctrl", "Alt", "Shift", "Win"]
+    static let shortcutGroups: [(String, [String])] = [
+        ("字母", Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ").map { String($0) }),
+        ("数字", Array("0123456789").map { String($0) }),
+        ("功能键", (1...12).map { "F\($0)" }),
+        ("编辑与导航", ["Tab", "Esc", "空格", "退格", "回车", "Ins", "Del", "Home", "End", "PgUp", "PgDn",
+                       "←", "↑", "↓", "→", "Prt", "Pau", "Scr", "菜单", "Caps"]),
+        ("符号", symbols.map { $0.0 })
+    ]
+    // Compose physical keys only. Shift is an explicit modifier even for letter keys.
+    static func customChord(modifiers selected: Set<String>, key: String?) -> String? {
+        guard !selected.isEmpty, selected.isSubset(of: Set(modifierOrder)) else { return nil }
+        var labels = modifierOrder.filter { selected.contains($0) }
+        if let key {
+            guard shortcutGroups.contains(where: { $0.1.contains(key) }) else { return nil }
+            labels.append(key)
+        }
+        return labels.count >= 2 ? labels.joined(separator: "+") : nil
+    }
+
+    static func isCustomChord(_ value: String) -> Bool {
+        let parts = value.components(separatedBy: "+")
+        let key = parts.last.flatMap { modifiers[$0] == nil ? $0 : nil }
+        let selected = Set(parts.dropLast(key == nil ? 0 : 1))
+        return customChord(modifiers: selected, key: key) == value
+    }
+
+    static func phraseChords(_ text: String) -> [[String]]? {
+        guard (1...64).contains(text.utf8.count), text.utf8.allSatisfy({ (32...126).contains($0) }) else { return nil }
+        return committedText(text)
+    }
+
+    static let keypadRows = [
+        ["Num", "÷", "*", "−"], ["7", "8", "9", "+"], ["4", "5", "6", "退格"],
+        ["1", "2", "3", "Tab"], ["0", ".", "确认"]
+    ]
+    static func keypadCode(_ label: String) -> String? {
+        guard keypadRows.contains(where: { $0.contains(label) }) else { return nil }
+        if label == "." { return "NumpadDecimal" }
+        if label.first?.isNumber == true { return "Numpad" + label }
+        return chord(label).first
+    }
     private static let special = [
         "Esc":"Escape", "退格":"Backspace", "空格":"Space", "回车":"Enter", "Del":"Delete",
         "↑":"ArrowUp", "←":"ArrowLeft", "↓":"ArrowDown", "→":"ArrowRight",

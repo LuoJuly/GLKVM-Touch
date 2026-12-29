@@ -243,6 +243,15 @@ struct NativeEdidLoad {
         !(isCometQ && preset.resolution == "3840×2160")
     }
 
+    func recoveryPreset(previous: String?) -> NativeEdidPreset? {
+        guard let active = NativeEdidTools.normalize(current),
+              let previous, let value = NativeEdidTools.normalize(previous), value != active,
+              let resolution = NativeEdidTools.resolution(fromNormalized: value) else { return nil }
+        let saved = NativeEdidPreset(name: NativeEdidTools.presetName(value) ?? resolution,
+                                     edid: value, resolution: resolution)
+        return canApply(saved) ? saved : nil
+    }
+
     func advice(for preset: NativeEdidPreset) -> String? {
         if !canApply(preset) { return "Comet Q 最高支持 2K，无法应用 4K 预设。" }
         if preset.resolution == "3840×2160" {
@@ -683,9 +692,53 @@ struct NativeVideoSettingsServices {
     let loadEdid: @MainActor () async -> Result<NativeEdidLoad, NativeVideoSettingsError>
     let applyEdid: @MainActor (String) async -> Result<String, NativeVideoSettingsError>
     let openFullWeb: () -> Void
+
+    /// Called only after explicit confirmation. Recheck the device before replacing
+    /// its EDID in case another console changed it while the sheet was open.
+    @MainActor
+    func writeConfirmedEdid(_ preset: NativeEdidPreset, displayed: NativeEdidLoad,
+                            restoring: Bool, profile: RemotePreferences) async -> Result<String, NativeVideoSettingsError> {
+        guard !Task.isCancelled, NativeEdidTools.normalize(preset.edid) == preset.edid,
+              displayed.canApply(preset), NativeEdidTools.normalize(displayed.current) != preset.edid else {
+            return .failure(.validation("所选配置无效或与当前值相同，未写入设备。"))
+        }
+        let fresh: NativeEdidLoad
+        switch await loadEdid() {
+        case .success(let state): fresh = state
+        case .failure(let error): return .failure(error)
+        }
+        guard !Task.isCancelled else { return .failure(.stale) }
+        let previous = profile.previousEdid
+        let active = NativeEdidTools.normalize(fresh.current)
+        guard (active ?? fresh.current) == (NativeEdidTools.normalize(displayed.current) ?? displayed.current),
+              fresh.canApply(preset), !restoring || fresh.recoveryPreset(previous: previous) == preset else {
+            return .failure(.validation("显示配置或设备能力已变化，请重新读取后确认。"))
+        }
+        profile.rememberEDID(fresh.current, replacingWith: preset.edid)
+        let result = await applyEdid(preset.edid)
+        func keepPriorBackup() {
+            if let previous, let active, profile.previousEdid == active {
+                profile.rememberEDID(previous, replacingWith: active)
+            }
+        }
+        if case .success(let readback) = result, NativeEdidTools.normalize(readback) != preset.edid {
+            if NativeEdidTools.normalize(readback) == active { keepPriorBackup() }
+            return .failure(.notApplied)
+        }
+        // A rejected write leaves the original configuration in place. Don't
+        // replace a usable recovery entry with an identical copy of that value.
+        if case .failure(.rejected) = result {
+            keepPriorBackup()
+        } else if case .failure(.notApplied) = result, !Task.isCancelled, previous != nil,
+                  case .success(let after) = await loadEdid(), NativeEdidTools.normalize(after.current) == active {
+            keepPriorBackup()
+        }
+        return result
+    }
 }
 
 final class SessionSettingsController: UIViewController {
+    var profile = RemotePreferences()
     private let services: NativeVideoSettingsServices
     private var viewOptions: DesktopViewOptions
     private let viewHint = UILabel()
@@ -1450,6 +1503,22 @@ final class SessionSettingsController: UIViewController {
         apply.addAction(UIAction { [weak self] _ in self?.confirmEdidApply() }, for: .touchUpInside)
         applyEdidButton = apply
         edidStack.addArrangedSubview(apply)
+        let previous = profile.previousEdid
+        if let backup = load.recoveryPreset(previous: previous), let resolution = backup.resolution {
+            let restore = makeActionButton("恢复上次 EDID · " + resolution, id: "sessionRestoreEdid")
+            restore.configuration?.baseBackgroundColor = ThemePalette.field
+            restore.configuration?.baseForegroundColor = ThemePalette.text
+            restore.addAction(UIAction { [weak self] _ in self?.confirmEdidApply(restoring: backup) }, for: .touchUpInside)
+            edidStack.addArrangedSubview(restore)
+        } else {
+            let reason: String
+            if currentNormalized == nil { reason = "当前值为空或无法识别，无法恢复。" }
+            else if profile.key == nil { reason = "设备身份未确认，无法恢复。" }
+            else if previous == nil { reason = "暂无备份，更改前会保存当前有效值。" }
+            else if previous == currentNormalized { reason = "已是备份的配置。" }
+            else { reason = "备份的分辨率未知或机型不支持，无法恢复。" }
+            edidStack.addArrangedSubview(makeInfoRow("上次 EDID", reason))
+        }
         addEdidWebLink()
         updateEdidApplyState()
     }
@@ -1522,38 +1591,44 @@ final class SessionSettingsController: UIViewController {
         button.isEnabled = !busy && selectedEdid.map { load.canApply($0) && $0.edid != current } == true
     }
 
-    private func confirmEdidApply() {
-        guard !busy, let load = edidLoad, let preset = selectedEdid, load.canApply(preset),
+    private func confirmEdidApply(restoring backup: NativeEdidPreset? = nil) {
+        guard !busy, let load = edidLoad, let preset = backup ?? selectedEdid, load.canApply(preset),
               preset.edid != NativeEdidTools.normalize(load.current) else { return }
+        if let backup, backup != load.recoveryPreset(previous: profile.previousEdid) { return }
+        let restoring = backup != nil
+        let canBackUp = profile.key != nil && NativeEdidTools.resolution(fromNormalized: load.current) != nil
         let message = [preset.displayTitle, load.advice(for: preset),
+                       canBackUp ? "写入前会在本机保存这台设备的当前 EDID。" : "当前配置无法备份恢复。",
                        "不兼容的显示配置可能导致黑屏。切换后可能需要重新连接，并在电脑端选择分辨率。"]
             .compactMap { $0 }.joined(separator: "\n\n")
         let alert = UIAlertController(
-            title: "将 EDID 写入设备？",
+            title: restoring ? "恢复这台设备的上次 EDID？" : "将 EDID 写入设备？",
             message: message,
             preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "确认应用", style: .destructive) { [weak self] _ in
-            self?.applyEdid(preset)
+        alert.addAction(UIAlertAction(title: restoring ? "确认恢复" : "确认应用", style: .destructive) { [weak self] _ in
+            self?.applyEdid(preset, restoring: restoring)
         })
         present(alert, animated: true)
     }
 
-    private func applyEdid(_ preset: NativeEdidPreset) {
-        guard !busy, let load = edidLoad, load.canApply(preset), preset == selectedEdid,
+    private func applyEdid(_ preset: NativeEdidPreset, restoring: Bool) {
+        guard !busy, let load = edidLoad, load.canApply(preset),
+              preset == (restoring ? load.recoveryPreset(previous: profile.previousEdid) : selectedEdid),
               preset.edid != NativeEdidTools.normalize(load.current) else { return }
         busy = true
         edidMessage.text = "正在应用显示配置并等待设备回读确认…"
         operationTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.services.applyEdid(preset.edid)
+            let result = await self.services.writeConfirmedEdid(preset, displayed: load, restoring: restoring,
+                                                                profile: self.profile)
             guard !Task.isCancelled else { return }
             self.busy = false
             switch result {
             case .success(let current):
                 self.edidLoad?.current = current
                 self.renderEdid()
-                self.edidMessage.text = "设备已确认保存 EDID。" +
+                self.edidMessage.text = (restoring ? "已恢复上次 EDID，设备回读一致。" : "设备已确认保存 EDID。") +
                     (self.edidLoad?.advice(for: preset) ?? "若画面尺寸未变，请在电脑上选择分辨率。")
             case .failure(let error):
                 self.edidMessage.text = error.message

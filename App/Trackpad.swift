@@ -712,6 +712,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     var snapshotProvider: ((CGPoint, @escaping (UIImage?) -> Void) -> Void)?
     var pointerLocation: (() -> CGPoint)?
 
+    var mouseOpacity: CGFloat = 0.68 {
+        didSet { if oldValue != mouseOpacity { applySurfaceAppearance() } }
+    }
     var sensitivity: CGFloat = 1
     var scrollSpeed: CGFloat = 1
     var physicalCaptureActive = false
@@ -771,9 +774,12 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let pinch = UIPinchGestureRecognizer()
     private let threeFingerPan = UIPanGestureRecognizer()
     private let parallelScroll = DesktopParallelScrollRecognizer()
-    private let singleTap = UITapGestureRecognizer()
-    private let doubleTap = UITapGestureRecognizer()
-    private let twoFingerTap = UITapGestureRecognizer()
+    private let singleTap = DesktopTapRecognizer()
+    private let doubleTap = DesktopTapRecognizer()
+    private let twoFingerTap = DesktopTapRecognizer()
+    var touchProtection = true {
+        didSet { [singleTap, doubleTap, twoFingerTap].forEach { $0.protection = touchProtection } }
+    }
     private let longPress = DesktopPressRecognizer(target: nil, action: nil)
     private func updateTapRecognition() {
         // Send the click before the floating mouse can move or fold under the finger.
@@ -853,7 +859,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let traits = traitCollection
         let outline = TrackpadAppearance.outline.resolvedColor(with: traits).cgColor
         for surface in [capsule, pill] {
-            surface.backgroundColor = TrackpadAppearance.surfaceFill
+            surface.backgroundColor = UIColor.white.withAlphaComponent(mouseOpacity)
             surface.layer.borderColor = outline
         }
         expandButton.tintColor = TrackpadAppearance.accent
@@ -989,6 +995,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         layoutController()
     }
 
+    var previewOnly = false
     func layoutController() {
         guard bounds.width > 1, bounds.height > 1 else { return }
         guard controllerVisible else {
@@ -1069,6 +1076,10 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             }
         }
         controllerFrame = CGRect(origin: origin, size: controllerSize)
+        if previewOnly {
+            controllerFrame = CGRect(x: bounds.midX - controllerSize.width/2, y: bounds.midY - controllerSize.height/2,
+                                     width: controllerSize.width, height: controllerSize.height)
+        }
         controller.frame = controllerFrame
         dockButton.isHidden = onDock == nil
         dockButton.leftHanded = leftHanded
@@ -1196,6 +1207,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if touchProtection && TouchProtection.reject(touch, in: self) { return false }
         if physicalCaptureActive && touch.type == .indirectPointer { return false }
         return !isControllerTouch(touch.view)
     }

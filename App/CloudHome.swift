@@ -24,6 +24,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
     private var store: CloudSessionStore
     private var client: ChinaCloudClient
     private var credentialStore: CredentialStore
+    private let homeDefaults: UserDefaults
     private let stack = UIStackView()
     private let accountField = UITextField()
     private let passwordField = SecurePasswordField()
@@ -58,10 +59,11 @@ final class CloudHome: UIView, UITextFieldDelegate {
     var onLogoutWeb: () -> Void = {}
 
     init(store: CloudSessionStore = KeychainCloudSessionStore(), client: ChinaCloudClient = ChinaCloudClient(),
-         credentials: CredentialStore = KeychainCredentialStore()) {
+         credentials: CredentialStore = KeychainCredentialStore(), homeDefaults: UserDefaults = .standard) {
         self.store = store
         self.client = client
         self.credentialStore = credentials
+        self.homeDefaults = homeDefaults
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         configureFields()
@@ -415,6 +417,12 @@ final class CloudHome: UIView, UITextFieldDelegate {
         return nil
     }
 
+    func recordConnection(_ identity: DeviceCredentialIdentity) {
+        guard identity == openedIdentity, session != nil else { return }
+        RemotePreferences(identity, defaults: homeDefaults).recordConnection()
+        if active { render() }
+    }
+
     private func renderDevices(_ session: CloudSession) {
         let (accountCard, accountInner) = panel()
         let top = UIStackView()
@@ -485,8 +493,12 @@ final class CloudHome: UIView, UITextFieldDelegate {
                 stack.addArrangedSubview(emptyPanel())
             }
         } else {
-            for device in devices {
-                stack.addArrangedSubview(deviceCard(device, opening: openingMAC == device.mac,
+            let rows = devices.map { device in
+                (device, RemotePreferences(.cloud(account: session.account, deviceID: device.id), defaults: homeDefaults))
+            }
+            let ordered = rows.filter { $0.1.pinnedDevice } + rows.filter { !$0.1.pinnedDevice }
+            for (device, preferences) in ordered {
+                stack.addArrangedSubview(deviceCard(device, preferences: preferences, opening: openingMAC == device.mac,
                                                     locked: openingMAC != nil || busy == .list))
             }
         }
@@ -501,42 +513,29 @@ final class CloudHome: UIView, UITextFieldDelegate {
         }
     }
 
-    private func deviceCard(_ device: ChinaCloudDevice, opening: Bool, locked: Bool) -> UIView {
+    private func deviceCard(_ device: ChinaCloudDevice, preferences: RemotePreferences, opening: Bool, locked: Bool) -> UIView {
         let wrap = UIView()
-        wrap.layer.shadowColor = ThemePalette.scrim.cgColor
-        wrap.layer.shadowOpacity = 0.08
-        wrap.layer.shadowRadius = 8
-        wrap.layer.shadowOffset = CGSize(width: 0, height: 2)
+        wrap.backgroundColor = ThemePalette.card
+        wrap.layer.cornerRadius = 14
+        wrap.layer.cornerCurve = .continuous
+        let pin = preferences.pinButton(name: device.name, identifier: "cloudPin") { [weak self] in self?.render() }
+        pin.translatesAutoresizingMaskIntoConstraints = false
+        pin.isEnabled = !locked && !device.id.isEmpty
+        wrap.addSubview(pin)
         let button = UIButton(type: .custom)
-        button.backgroundColor = ThemePalette.card
-        button.layer.cornerRadius = 16
-        button.layer.cornerCurve = .continuous
-        button.clipsToBounds = true
         button.translatesAutoresizingMaskIntoConstraints = false
         wrap.addSubview(button)
         NSLayoutConstraint.activate([
+            pin.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            pin.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
             button.topAnchor.constraint(equalTo: wrap.topAnchor),
-            button.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            button.leadingAnchor.constraint(equalTo: pin.trailingAnchor),
             button.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
             button.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
             button.heightAnchor.constraint(greaterThanOrEqualToConstant: 92)
         ])
-        let panel = UIView()
         let dimmed = !device.isOnline || (locked && !opening)
         let alpha: CGFloat = dimmed ? 0.6 : 1
-        panel.backgroundColor = device.isOnline ? ThemePalette.accentPale : ThemePalette.field
-        panel.alpha = alpha
-        panel.layer.cornerRadius = 12
-        panel.layer.cornerCurve = .continuous
-        panel.isUserInteractionEnabled = false
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(panel)
-        let icon = UIImageView(image: UIImage(systemName: "desktopcomputer",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .medium)))
-        icon.tintColor = device.isOnline ? blue : .systemGray
-        icon.contentMode = .scaleAspectFit
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(icon)
         let right = UIStackView()
         right.axis = .vertical
         right.spacing = 4
@@ -583,14 +582,12 @@ final class CloudHome: UIView, UITextFieldDelegate {
             detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
         [top, ip, model].forEach { right.addArrangedSubview($0) }
+        let last = preferences.lastConnectionText
+        if let last {
+            right.addArrangedSubview(textLabel(last, 12, .regular, .secondaryLabel))
+        }
         NSLayoutConstraint.activate([
-            panel.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            panel.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 14),
-            panel.widthAnchor.constraint(equalToConstant: 48),
-            panel.heightAnchor.constraint(equalToConstant: 48),
-            icon.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: panel.centerYAnchor),
-            right.leadingAnchor.constraint(equalTo: panel.trailingAnchor, constant: 14),
+            right.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 2),
             right.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -14),
             right.centerYAnchor.constraint(equalTo: button.centerYAnchor),
             right.topAnchor.constraint(greaterThanOrEqualTo: button.topAnchor, constant: 12),
@@ -598,7 +595,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
         ])
         button.isEnabled = device.isOnline && !locked
         button.accessibilityIdentifier = "device_\(device.id)"
-        button.accessibilityLabel = "\(name.text ?? "")，\(statusText(device))，\(ipText)"
+        button.accessibilityLabel = [name.text, statusText(device), ipText, last].compactMap { $0 }.joined(separator: "，")
         button.accessibilityTraits = device.isOnline && !locked ? .button : [.button, .notEnabled]
         let target = device
         button.addAction(UIAction { [weak self] _ in self?.open(target) }, for: .touchUpInside)

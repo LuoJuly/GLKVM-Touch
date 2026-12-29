@@ -111,13 +111,16 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     var closed: (Int) -> Void = { _ in }
     var closeRequested: (() -> Void)?
     var systemModeChanged: ((Bool) -> Void)?
+    var localEditingChanged: (() -> Void)?
     var showNotice: ((String) -> Void)?
     private enum Tab: Int, CaseIterable {
-        case pc, shortcuts, system
-        var title: String { ["PC", "快捷键", "系统"][rawValue] }
+        case pc, shortcuts, system, numbers
+        var title: String { ["PC", "快捷键", "系统", "数字"][rawValue] }
     }
     private var activeTab = Tab.pc
     var usesSystemInput: Bool { activeTab == .system }
+    var blocksHardwareInput: Bool { usesSystemInput || localSheet != nil }
+    private weak var localSheet: UIViewController?
     static let barHeight: CGFloat = 44
     private let compact: Bool
     private let haptic = UIImpactFeedbackGenerator(style: .light)
@@ -129,6 +132,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     private let tabs = UIStackView()
     private let underline = UIView()
     private let close = UIButton(type: .system)
+    private let manage = UIButton(type: .system)
     private let pager = KeyPager()
     private var pages: [UIView] = []
     private var verticalStacks: [UIStackView] = []
@@ -140,6 +144,8 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     private var pills: [UIView] = []
     private let shortcuts = KeyPager()
     private var shortcutButtons: [KeyboardPressButton] = []
+    private var shelf = KeyboardShelf()
+    private var keypad = UIView()
     private let input = SystemKeyField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
 
     init(compact: Bool = false) {
@@ -169,15 +175,12 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         let numbers = stack(KeyboardInput.digits.map { digit, shifted in
             key(String(digit), hint: String(shifted))
         })
-        var normal = [modifierRow(), numbers]
-        for letters in ["qwertyuiop","asdfghjkl","zxcvbnm"] {
-            normal.append(row(letters.map { String($0) }))
-        }
-        normal.append(bottomRow())
-        pages = [stack(normal, axis: .vertical), functionPage()]
+        pages = [letterPage(numbers: numbers), functionPage()]
         for page in pages { pager.addSubview(page) }
         makeIndicators()
         makeShortcuts()
+        keypad = makeKeypad()
+        view.addSubview(keypad)
         view.addSubview(input)
         input.onKeys = { [weak self] codes in self?.emit(codes) }
         input.onUnsupported = { [weak self] in self?.unsupportedText() }
@@ -194,6 +197,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
             let button = UIButton(type: .custom)
             button.setTitle(item.title, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
             button.setTitleColor(ThemePalette.secondaryText, for: .normal)
             button.setTitleColor(ThemePalette.text, for: .selected)
             button.accessibilityIdentifier = "keyboardTab-\(item.rawValue)"
@@ -214,6 +218,12 @@ final class Keys: UIViewController, UIScrollViewDelegate {
             if self.compact { self.closeRequested?() } else { self.dismiss(animated: true) }
         }, for: .touchUpInside)
         bar.addSubview(close)
+        manage.setImage(UIImage(systemName: "slider.horizontal.3"), for: .normal)
+        manage.tintColor = ThemePalette.accentStrong
+        manage.accessibilityIdentifier = "keyboardManage"
+        manage.accessibilityLabel = "编辑快捷键与常用文本"
+        manage.addAction(UIAction { [weak self] _ in self?.manageShortcuts() }, for: .touchUpInside)
+        bar.addSubview(manage)
     }
 
     private func makeShortcuts() {
@@ -223,18 +233,95 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         shortcuts.canCancelContentTouches = true
         shortcuts.showsHorizontalScrollIndicator = false
         view.addSubview(shortcuts)
-        for (label, chord) in [
-            ("复制", "Ctrl+C"), ("粘贴", "Ctrl+V"), ("剪切", "Ctrl+X"),
-            ("全选", "Ctrl+A"), ("撤销", "Ctrl+Z"), ("保存", "Ctrl+S"),
-            ("关闭窗口", "Alt+F4"), ("关闭标签页", "Ctrl+W"), ("显示桌面", "Win+D"),
-            ("任务视图", "Win+Tab"), ("投影", "Win+P"), ("切换输入语言", "Alt+Shift"),
-            ("切换窗口", "Alt+Tab"), ("安全选项", "Ctrl+Alt+Del"), ("查找", "Ctrl+F"),
-            ("任务管理器", "Ctrl+Shift+Esc"), ("运行", "Win+R"), ("文件资源管理器", "Win+E")
-        ] {
-            let button = key(chord, shortcut: label)
+        renderShortcuts()
+    }
+
+    private func renderShortcuts() {
+        for button in shortcutButtons { button.removeFromSuperview() }
+        shortcutButtons.removeAll()
+        for (index, entry) in shelf.entries.enumerated() {
+            let label = entry.purpose ?? (entry.isPhrase ? "常用文本" : "自定义组合键")
+            let button = key(entry.title, shortcut: label, action: { [weak self] in self?.performShortcut(entry) })
+            if entry.isPhrase {
+                button.accessibilityIdentifier = "keyboardPhrase-\(index)"
+                button.configureBaseColor(ThemePalette.accentPale)
+            }
+            if index < shelf.favorites.count {
+                button.accessibilityLabel = "收藏，\(label)，\(entry.title)"
+                let star = UIImageView(image: UIImage(systemName: "star.fill"))
+                star.frame = CGRect(x: 4, y: 3, width: 9, height: 9)
+                star.tintColor = ThemePalette.accentStrong
+                button.addSubview(star)
+            }
             shortcutButtons.append(button)
             shortcuts.addSubview(button)
         }
+        shortcuts.contentOffset = .zero
+        view.setNeedsLayout()
+    }
+
+    private func manageShortcuts() {
+        guard activeTab == .shortcuts, !didNotifyClosed, localSheet == nil, presentedViewController == nil else { return }
+        let editor = KeyboardShelfEditor(shelf: shelf)
+        let nav = UINavigationController(rootViewController: editor)
+        nav.isModalInPresentation = true
+        editor.onClose = { [weak self, weak nav] saved in
+            guard let self, let nav, self.localSheet === nav else { return }
+            if let saved {
+                self.shelf = saved
+                self.renderShortcuts()
+            }
+            nav.dismiss(animated: true) { [weak self] in
+                self?.localSheet = nil
+                self?.localEditingChanged?()
+            }
+        }
+        localSheet = nav
+        localEditingChanged?()
+        present(nav, animated: true)
+    }
+
+    private func performShortcut(_ entry: KeyboardShelf.Entry) {
+        guard activeTab == .shortcuts, !didNotifyClosed, localSheet == nil, presentedViewController == nil,
+              !shortcuts.isDragging, !shortcuts.isDecelerating, shelf.entries.contains(entry) else { return }
+        switch entry {
+        case .chord(let label):
+            emit(KeyboardInput.chord(label))
+        case .phrase(let name, let text):
+            guard let chords = KeyboardInput.phraseChords(text) else { return }
+            let alert = UIAlertController(title: "键入「\(name)」？",
+                message: "\(text)\n\n请确认电脑已选中输入框，切到美式英文键盘并关闭大写锁定。不会自动按回车。",
+                preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "键入", style: .default) { [weak self] _ in
+                guard let self, self.activeTab == .shortcuts, !self.didNotifyClosed,
+                      self.view.window?.windowScene?.activationState == .foregroundActive else { return }
+                for chord in chords { self.emit(chord) }
+            })
+            present(alert, animated: true)
+        }
+    }
+
+    private func makeKeypad() -> UIView {
+        let rows = KeyboardInput.keypadRows.map { labels in
+            let buttons = labels.map { label in
+                let button = key(label, action: { [weak self] in
+                    guard let self, self.activeTab == .numbers, let code = KeyboardInput.keypadCode(label) else { return }
+                    self.emit([code])
+                })
+                button.accessibilityIdentifier = "keyboardNumpad-\(label)"
+                button.accessibilityLabel = label == "Num" ? "数字锁定" : "数字小键盘 \(label)"
+                return button
+            }
+            let row = stack(buttons)
+            if labels.first == "0" {
+                row.distribution = .fill
+                buttons[0].widthAnchor.constraint(equalTo: buttons[1].widthAnchor, multiplier: 2, constant: 4).isActive = true
+                buttons[2].widthAnchor.constraint(equalTo: buttons[1].widthAnchor).isActive = true
+            }
+            return row
+        }
+        return stack(rows, axis: .vertical)
     }
 
     private func layoutShortcuts(in frame: CGRect) {
@@ -308,15 +395,19 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         let header: CGFloat = safe.height < 245 && !usesSystemInput ? 32 : Self.barHeight
         bar.frame = CGRect(x: 0, y: safe.minY, width: view.bounds.width, height: header)
         close.frame = CGRect(x: safe.maxX - 44, y: 0, width: 44, height: header)
-        tabs.frame = CGRect(x: safe.minX, y: 0, width: max(0, safe.width - 44), height: header)
-        let width = tabs.bounds.width / 3
+        manage.frame = CGRect(x: safe.maxX - 88, y: 0, width: 44, height: header)
+        tabs.frame = CGRect(x: safe.minX, y: 0, width: max(0, safe.width - (manage.isHidden ? 44 : 88)), height: header)
+        let width = tabs.bounds.width / CGFloat(Tab.allCases.count)
         let center = tabs.frame.minX + (CGFloat(activeTab.rawValue) + 0.5) * width
-        underline.frame = CGRect(x: center - 32, y: header - 7, width: 64, height: 2)
+        let lineWidth = max(0, min(64, width - 8))
+        underline.frame = CGRect(x: center - lineWidth / 2, y: header - 7, width: lineWidth, height: 2)
         guard !usesSystemInput else { return }
         let y = bar.frame.maxY + 4
         let shortcutBottom = compact ? view.bounds.maxY - min(14, max(2, view.safeAreaInsets.bottom)) : safe.maxY - 2
         layoutShortcuts(in: CGRect(x: safe.minX + 6, y: y, width: max(0, safe.width - 12),
                                    height: max(0, shortcutBottom - y)))
+        let padWidth = max(0, min(440, safe.width - 12))
+        keypad.frame = CGRect(x: safe.midX - padWidth / 2, y: y, width: padWidth, height: max(0, shortcutBottom - y))
         // The PC page strip includes its own bottom spacing. The 4 pt marks end 3 pt above the edge.
         let bottom = compact ? view.bounds.maxY : safe.maxY - 2
         let indicatorHeight: CGFloat = compact ? 16 : (safe.height < 245 ? 14 : 22)
@@ -364,9 +455,22 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         pager.isHidden = activeTab != .pc
         indicators.isHidden = activeTab != .pc
         shortcuts.isHidden = activeTab != .shortcuts
+        manage.isHidden = activeTab != .shortcuts
+        keypad.isHidden = activeTab != .numbers
         input.isHidden = !usesSystemInput
         view.setNeedsLayout()
-        if activeTab == .shortcuts { shortcuts.flashScrollIndicators() }
+        if activeTab == .shortcuts {
+            // A locked keychain must never be overwritten with an empty editor.
+            if let saved = try? KeyboardShelfStore.read() {
+                manage.isEnabled = true
+                if saved != shelf { shelf = saved; renderShortcuts() }
+            } else {
+                manage.isEnabled = false
+                if shelf != KeyboardShelf() { shelf = KeyboardShelf(); renderShortcuts() }
+                showNotice?("无法读取钥匙串，暂时只显示内置快捷键")
+            }
+            shortcuts.flashScrollIndicators()
+        }
     }
 
     private func unsupportedText() {
@@ -382,6 +486,8 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     func notifyClosed() {
         guard !didNotifyClosed else { return }
         didNotifyClosed = true
+        localSheet?.dismiss(animated: false)
+        localSheet = nil
         cancelAlternates()
         input.endInput()
         closed(sent)
@@ -398,10 +504,9 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         send(codes)
     }
 
-    private func press(_ label: String, shortcut: Bool, shifted: Bool) {
-        let scroller = shortcut ? shortcuts : pager
-        guard !didNotifyClosed, activeTab == (shortcut ? .shortcuts : .pc),
-              !scroller.isDragging, !scroller.isDecelerating else { return }
+    private func press(_ label: String, shifted: Bool) {
+        guard !didNotifyClosed, activeTab == .pc,
+              !pager.isDragging, !pager.isDecelerating else { return }
         if let code = KeyboardInput.modifiers[label] {
             if let i = modifiers.firstIndex(of: code) { modifiers.remove(at: i) }
             else { modifiers.append(code) }
@@ -435,6 +540,27 @@ final class Keys: UIViewController, UIScrollViewDelegate {
 
     private func row(_ labels: [String], raised: Bool = false) -> UIStackView {
         stack(labels.map { key($0, raised: raised) })
+    }
+
+    private func letterPage(numbers: UIView) -> UIView {
+        let top = row("qwertyuiop".map { String($0) })
+        let page = stack([modifierRow(), numbers, top], axis: .vertical)
+        for letters in ["asdfghjkl", "zxcvbnm"] {
+            // Align actual button bounds, including hit regions, to the ten-key row.
+            let container = UIView()
+            let keys = row(letters.map { String($0) })
+            keys.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(keys)
+            page.addArrangedSubview(container)
+            NSLayoutConstraint.activate([
+                keys.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+                keys.topAnchor.constraint(equalTo: container.topAnchor),
+                keys.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                keys.arrangedSubviews[0].widthAnchor.constraint(equalTo: top.arrangedSubviews[0].widthAnchor)
+            ])
+        }
+        page.addArrangedSubview(bottomRow())
+        return page
     }
 
     private func modifierRow() -> UIStackView {
@@ -484,13 +610,13 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     }
 
     private func key(_ label: String, hint: String? = nil, raised: Bool = false,
-                     shortcut: String? = nil) -> KeyboardPressButton {
+                     shortcut: String? = nil, action: (() -> Void)? = nil) -> KeyboardPressButton {
         let b = KeyboardPressButton(frame: .zero)
         let icons = ["退格":"delete.left", "↑":"arrow.up", "↓":"arrow.down", "←":"arrow.left", "→":"arrow.right"]
-        if let name = icons[label] {
+        if shortcut == nil, let name = icons[label] {
             b.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)), for: .normal)
         } else {
-            b.setTitle(["÷": "/", "−": "-"][label] ?? label, for: .normal)
+            b.setTitle(shortcut == nil ? (["÷": "/", "−": "-"][label] ?? label) : label, for: .normal)
         }
         b.setTitleColor(ThemePalette.keyText, for: .normal)
         b.setTitleColor(.white, for: .highlighted)
@@ -505,11 +631,11 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         b.accessibilityLabel = label
         if let shortcut {
             b.accessibilityLabel = "\(shortcut)，\(label)"
-            b.titleLabel?.minimumScaleFactor = 0.75
+            b.titleLabel?.minimumScaleFactor = label.count > 15 ? 0.5 : 0.75
             b.titleLabel?.numberOfLines = 1
             b.layer.cornerRadius = 7
         }
-        if let code = KeyboardInput.modifiers[label] {
+        if action == nil, let code = KeyboardInput.modifiers[label] {
             modifierButtons.append((b, code))
         }
         if let hint {
@@ -538,7 +664,8 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         }, for: [.touchUpOutside, .touchCancel])
         b.addAction(UIAction { [weak self, weak b] _ in
             guard let shifted = b?.finishPress() else { return }
-            self?.press(label, shortcut: shortcut != nil, shifted: shifted)
+            if let action { action() }
+            else { self?.press(label, shifted: shifted) }
         }, for: .touchUpInside)
         return b
     }

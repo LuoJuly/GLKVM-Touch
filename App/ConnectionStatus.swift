@@ -509,6 +509,9 @@ private final class ConnectionStatusRowView: UIView {
 }
 
 final class ConnectionStatusController: UIViewController {
+    var monitor: SessionMonitor?
+    private let localMonitor = SessionMonitor()
+    private let trendsButton = UIButton(type: .system)
     private weak var site: Console?
     private let isCurrent: () -> Bool
     private let backdrop = UIControl()
@@ -522,16 +525,10 @@ final class ConnectionStatusController: UIViewController {
     private var timer: Timer?
     private var deviceTask: Task<Void, Never>?
     private var generation = 0
-    private var webRTCGeneration = 0
     private var deviceInfoInFlight = false
-    private var webRTCStatsInFlight = false
     private var lastDeviceInfoFetch: TimeInterval = 0
     private let deviceInfoInterval: TimeInterval = 5
     private var deviceInfo: ConnectionStatusDeviceInfo?
-    private var webRTCSample: WebRTCStatsSample?
-    private var activeTransport: NativeActiveTransport?
-    private var rates = ConnectionRates()
-    private var tracker = ConnectionRateTracker()
     private var closing = false
 
     init(site: Console, isCurrent: @escaping () -> Bool) {
@@ -599,6 +596,24 @@ final class ConnectionStatusController: UIViewController {
         closeButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
         closeButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
+
+        var trends = UIButton.Configuration.tinted()
+        trends.title = "趋势与诊断"
+        trends.image = UIImage(systemName: "chart.xyaxis.line")
+        trends.imagePadding = 7
+        trends.baseForegroundColor = ThemePalette.accentStrong
+        trends.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        trends.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            result.font = .systemFont(ofSize: 13, weight: .semibold)
+            return result
+        }
+        trendsButton.configuration = trends
+        trendsButton.accessibilityIdentifier = "connectionTrends"
+        trendsButton.addAction(UIAction { [weak self] _ in self?.showTrends() }, for: .touchUpInside)
+        let trendHeight = trendsButton.heightAnchor.constraint(equalToConstant: 40)
+        trendHeight.priority = .defaultHigh
+        trendHeight.isActive = true
 
         let spacer = UIView()
         let header = UIStackView(arrangedSubviews: [titleLabel, spacer, closeButton])
@@ -687,6 +702,7 @@ final class ConnectionStatusController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         closing = false
+        closeButton.isEnabled = true
         startUpdates()
     }
 
@@ -738,6 +754,17 @@ final class ConnectionStatusController: UIViewController {
         dismiss(animated: true)
     }
 
+    private func showTrends() {
+        guard !closing, isCurrent(), presentedViewController == nil, let site,
+              let monitor, monitor.isBound(to: site) else { return }
+        let page = SessionTrendsController(monitor: monitor)
+        let navigation = UINavigationController(rootViewController: page)
+        navigation.modalPresentationStyle = .formSheet
+        navigation.preferredContentSize = CGSize(width: 480, height: 760)
+        navigation.sheetPresentationController?.prefersGrabberVisible = true
+        present(navigation, animated: true)
+    }
+
     private func startUpdates() {
         guard timer == nil, !closing else { return }
         guard isCurrent(), site != nil else {
@@ -760,18 +787,13 @@ final class ConnectionStatusController: UIViewController {
         deviceTask?.cancel()
         deviceTask = nil
         deviceInfoInFlight = false
-        webRTCStatsInFlight = false
         generation &+= 1
-        webRTCGeneration &+= 1
-        tracker.reset()
+        localMonitor.stop()
     }
 
     private func clearLive() {
         deviceInfo = nil
-        webRTCSample = nil
-        activeTransport = nil
-        rates = ConnectionRates()
-        tracker.reset()
+        localMonitor.stop()
     }
 
     private func tick() {
@@ -788,37 +810,8 @@ final class ConnectionStatusController: UIViewController {
             updateUI()
             return
         }
-        let transport = session.activeNativeTransport
-        if transport != activeTransport {
-            activeTransport = transport
-            tracker.reset()
-            rates = ConnectionRates()
-            webRTCSample = nil
-            webRTCStatsInFlight = false
-            webRTCGeneration &+= 1
-        }
+        if monitor == nil { localMonitor.bind(site) }
         let now = ProcessInfo.processInfo.systemUptime
-        switch transport {
-        case .directH264:
-            if let metrics = session.directMetrics(at: now) {
-                let sample = ConnectionCounterSample(
-                    timestamp: now,
-                    bytes: Double(metrics.payloadBytes),
-                    frames: Double(metrics.decodedFrames),
-                    rttMilliseconds: metrics.rttMilliseconds,
-                    codec: "Direct H.264")
-                rates = tracker.update(sample)
-            } else {
-                tracker.reset()
-                rates = ConnectionRates()
-            }
-        case .webRTC:
-            requestWebRTCStats(session: session)
-        case .none:
-            tracker.reset()
-            rates = ConnectionRates()
-            webRTCSample = nil
-        }
         if now - lastDeviceInfoFetch >= deviceInfoInterval {
             refreshDeviceInfo(session: session)
         }
@@ -855,44 +848,6 @@ final class ConnectionStatusController: UIViewController {
         updateUI()
     }
 
-    private func requestWebRTCStats(session: NativeWebRTCSession) {
-        guard !webRTCStatsInFlight else { return }
-        webRTCStatsInFlight = true
-        let capturedGeneration = generation
-        let capturedWebRTCGeneration = webRTCGeneration
-        session.webRTCStatistics { [weak self] sample in
-            guard let self, capturedGeneration == self.generation,
-                  capturedWebRTCGeneration == self.webRTCGeneration else { return }
-            self.webRTCStatsInFlight = false
-            guard self.isCurrent(), let site = self.site, site.isNativeTransport,
-                  let current = site.deviceSession, current === session,
-                  current.activeNativeTransport == .webRTC else {
-                self.cancelWork()
-                self.clearLive()
-                self.updateUI()
-                return
-            }
-            guard let sample else {
-                self.tracker.reset()
-                self.webRTCSample = nil
-                self.rates = ConnectionRates()
-                self.updateUI()
-                return
-            }
-            self.webRTCSample = sample
-            let now = ProcessInfo.processInfo.systemUptime
-            self.rates = self.tracker.update(ConnectionCounterSample(
-                timestamp: now,
-                bytes: sample.bytesReceived,
-                frames: sample.framesDecoded,
-                packetsReceived: sample.packetsReceived,
-                packetsLost: sample.packetsLost,
-                rttMilliseconds: sample.roundTripTimeSeconds.map { $0 * 1000 },
-                codec: sample.codec))
-            self.updateUI()
-        }
-    }
-
     private func updateUI() {
         guard isViewLoaded else { return }
         let values = currentValues()
@@ -901,6 +856,8 @@ final class ConnectionStatusController: UIViewController {
             visibleRows = rows
             rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             rowViews.removeAll()
+            rowsStack.addArrangedSubview(trendsButton)
+            rowsStack.setCustomSpacing(5, after: trendsButton)
             for row in rows {
                 let item = ConnectionStatusRowView(row: row)
                 rowViews[row] = item
@@ -908,6 +865,7 @@ final class ConnectionStatusController: UIViewController {
                 if row == .audio { rowsStack.addArrangedSubview(makeDivider()) }
             }
         }
+        trendsButton.isHidden = !isCurrent() || site.map { monitor?.isBound(to: $0) == true } != true
         for (row, value) in values {
             rowViews[row]?.setValue(value)
         }
@@ -925,6 +883,8 @@ final class ConnectionStatusController: UIViewController {
                                                      sourceSize: site.sourceSize, route: site.webHIDRouteStatus)
         }
         let live = site.deviceSession
+        let source = monitor ?? localMonitor
+        let bound = source.isBound(to: site)
         let metrics = ConnectionStatusMetrics(
             hdmiOnline: deviceInfo?.hdmiOnline,
             mouseOnline: deviceInfo?.hid?.mouseOnline,
@@ -933,8 +893,250 @@ final class ConnectionStatusController: UIViewController {
             transport: live?.activeNativeTransport,
             edid: deviceInfo?.edid,
             sourceSize: site.sourceSize,
-            codec: webRTCSample?.codec,
-            rates: rates)
+            codec: bound ? source.codec : nil,
+            rates: bound ? source.rates : ConnectionRates())
         return ConnectionStatusDisplay.values(metrics)
+    }
+}
+
+/// A gap in the measurements is deliberately left blank instead of drawing a zero.
+private final class SessionTrendPlot: UIView {
+    private let color: UIColor
+    private var values: [Double?] = []
+
+    init(color: UIColor) {
+        self.color = color
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        heightAnchor.constraint(equalToConstant: 58).isActive = true
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setValues(_ samples: [Double?]) {
+        values = samples.map { value in
+            guard let value, value.isFinite, value >= 0 else { return nil }
+            return value
+        }
+        setNeedsDisplay()
+    }
+
+    override func draw(_ rect: CGRect) {
+        let plot = bounds.insetBy(dx: 4, dy: 5)
+        guard plot.width > 0, plot.height > 0 else { return }
+        let lines = UIBezierPath()
+        for y in [plot.minY, plot.midY, plot.maxY] {
+            lines.move(to: CGPoint(x: plot.minX, y: y))
+            lines.addLine(to: CGPoint(x: plot.maxX, y: y))
+        }
+        ThemePalette.border.setStroke()
+        lines.lineWidth = 0.75
+        lines.stroke()
+        guard let peak = values.compactMap({ $0 }).max() else { return }
+        let step = plot.width / CGFloat(max(1, values.count - 1))
+        let path = UIBezierPath()
+        path.lineWidth = 2
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        color.setStroke()
+        color.setFill()
+        var connected = false
+        for (index, value) in values.enumerated() {
+            guard let value else { connected = false; continue }
+            let point = CGPoint(x: plot.maxX - CGFloat(values.count - 1 - index) * step,
+                                y: plot.maxY - CGFloat(value / max(1, peak)) * plot.height)
+            if connected { path.addLine(to: point) } else { path.move(to: point) }
+            let last = index == values.count - 1
+            if last || (!connected && values[index + 1] == nil) {
+                let r: CGFloat = last ? 3 : 1.5
+                UIBezierPath(ovalIn: CGRect(x: point.x - r, y: point.y - r, width: 2 * r, height: 2 * r)).fill()
+            }
+            connected = true
+        }
+        path.stroke()
+    }
+}
+
+private final class SessionTrendsController: UIViewController {
+    private let monitor: SessionMonitor
+    private let binding: UUID
+    private let sampleTitle = UILabel()
+    private let rtt = UILabel()
+    private let bitrate = UILabel()
+    private let latencyPlot = SessionTrendPlot(color: ThemePalette.accentStrong)
+    private let bitratePlot = SessionTrendPlot(color: ThemePalette.success)
+    private let latencyRange = UILabel()
+    private let bitrateRange = UILabel()
+    private let network = UILabel()
+    private let loss = UILabel()
+    private let fps = UILabel()
+    private let input = UILabel()
+    private let hud = UISwitch()
+    private let automatic = UISwitch()
+    private let note = UILabel()
+
+    init(monitor: SessionMonitor) {
+        self.monitor = monitor
+        self.binding = monitor.binding
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "趋势与诊断"
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成", style: .done, target: self, action: #selector(close))
+        view.backgroundColor = ThemePalette.background
+        view.tintColor = ThemePalette.accentStrong
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 14),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -20),
+            stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+        for label in [sampleTitle, latencyRange, bitrateRange, note] {
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = ThemePalette.secondaryText
+            label.numberOfLines = 0
+        }
+        for toggle in [hud, automatic] { toggle.onTintColor = ThemePalette.accent }
+        hud.addAction(UIAction { [weak self] _ in
+            guard let self, self.active else { return }
+            self.monitor.setHUD(self.hud.isOn)
+        }, for: .valueChanged)
+        automatic.addAction(UIAction { [weak self] _ in
+            guard let self, self.active else { return }
+            if self.automatic.isOn {
+                self.automatic.setOn(false, animated: false)
+                self.monitor.requestAdaptation(from: self)
+            } else {
+                self.monitor.pauseAdaptation()
+            }
+        }, for: .valueChanged)
+        stack.addArrangedSubview(sampleTitle)
+        stack.addArrangedSubview(card([
+            row("网络往返延迟", rtt, color: ThemePalette.accentStrong), latencyPlot, latencyRange,
+            row("接收码率", bitrate, color: ThemePalette.success), bitratePlot, bitrateRange
+        ], spacing: 6))
+        stack.addArrangedSubview(card([
+            row("网络状况", network), row("丢包率", loss),
+            row("解码帧率", fps), row("输入通道", input)
+        ]))
+        stack.addArrangedSubview(card([row("显示性能小窗", hud), row("自动码率", automatic), note]))
+        monitor.onMetrics = { [weak self] in self?.refresh() }
+        refresh()
+    }
+
+    @objc private func close() { dismiss(animated: true) }
+
+    private var active: Bool { binding == monitor.binding && monitor.running }
+
+    private func card(_ rows: [UIView], spacing: CGFloat = 12) -> UIView {
+        let card = UIStackView(arrangedSubviews: rows)
+        card.axis = .vertical
+        card.spacing = spacing
+        card.backgroundColor = ThemePalette.card
+        card.layer.cornerRadius = 16
+        card.layer.cornerCurve = .continuous
+        card.isLayoutMarginsRelativeArrangement = true
+        card.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16)
+        return card
+    }
+
+    private func row(_ name: String, _ item: UIView, color: UIColor = ThemePalette.text) -> UIView {
+        let label = UILabel()
+        label.text = name
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .subheadline)
+        label.adjustsFontForContentSizeCategory = true
+        label.textColor = ThemePalette.text
+        if let value = item as? UILabel {
+            value.textAlignment = .right
+            value.textColor = color
+            value.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+                for: .monospacedDigitSystemFont(ofSize: 15, weight: .semibold))
+            value.adjustsFontForContentSizeCategory = true
+            value.numberOfLines = 0
+            value.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        } else {
+            item.accessibilityLabel = name
+            label.isAccessibilityElement = false
+        }
+        let row = UIStackView(arrangedSubviews: [label, item])
+        row.alignment = .center
+        row.spacing = 10
+        return row
+    }
+
+    private func refresh() {
+        hud.isEnabled = active
+        automatic.isEnabled = active && !monitor.checking
+        hud.isOn = active && monitor.hudEnabled
+        automatic.isOn = active && monitor.adapting
+        guard active else {
+            sampleTitle.text = "当前会话已暂停或结束"
+            for label in [rtt, bitrate, network, loss, fps, input] { label.text = "—" }
+            latencyPlot.setValues([])
+            bitratePlot.setValues([])
+            latencyRange.text = nil
+            bitrateRange.text = nil
+            note.text = nil
+            return
+        }
+        let samples = monitor.history.samples
+        let rates = monitor.rates
+        sampleTitle.text = "\(monitor.transport?.label ?? "原生视频") · 每秒采样，最近 \(samples.count) 次"
+        updatePlot(latencyPlot, label: latencyRange, values: samples.map(\.rttMilliseconds),
+                   format: ConnectionStatusFormatter.latency)
+        updatePlot(bitratePlot, label: bitrateRange, values: samples.map(\.bitrateKbps),
+                   format: ConnectionStatusFormatter.bitrate)
+        rtt.text = ConnectionStatusFormatter.latency(rates.rttMilliseconds)
+        bitrate.text = ConnectionStatusFormatter.bitrate(rates.bitrateKbps)
+        fps.text = ConnectionStatusFormatter.fps(rates.fps)
+        loss.text = monitor.transport == .directH264 ? "通道未提供" : ConnectionStatusFormatter.packetLoss(rates.packetLossPercent)
+        input.text = monitor.transport == .directH264 && monitor.input == .webSocket
+            ? "WebSocket" : monitor.input.label
+        switch SessionBitratePolicy.quality(rates) {
+        case .poor:
+            network.text = (rates.packetLossPercent ?? 0) >= 3 ? "丢包偏高" : "延迟偏高"
+            network.textColor = ThemePalette.danger
+        case .good:
+            network.text = "良好"
+            network.textColor = ThemePalette.success
+        case .neutral:
+            network.text = rates.rttMilliseconds == nil ? "等待测量" : "一般"
+            network.textColor = ThemePalette.text
+        }
+        note.text = monitor.note ?? "网络持续不佳时降低设备码率，恢复后逐步调回。开启前会请你确认，停止后保留最后一次设置。"
+    }
+
+    private func updatePlot(_ plot: SessionTrendPlot, label: UILabel, values: [Double?],
+                            format: (Double?) -> String) {
+        plot.setValues(values)
+        let measured = values.compactMap { $0 }
+        if let low = measured.min(), let peak = measured.max() {
+            label.text = "最低 \(format(low))     最高 \(format(peak))"
+        } else {
+            label.text = "等待采样"
+        }
     }
 }

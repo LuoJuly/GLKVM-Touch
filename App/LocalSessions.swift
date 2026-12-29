@@ -35,6 +35,17 @@ struct LocalSession: Codable, Equatable {
         return []
     }
 
+    static func displayed(in defaults: UserDefaults = .standard) -> [LocalSession] {
+        var pinned: [LocalSession] = [], other: [LocalSession] = []
+        for entry in list(in: defaults) {
+            guard let url = Cloud.localURL(entry.address) else { continue }
+            if RemotePreferences(.local(url: url), defaults: defaults).pinnedDevice {
+                pinned.append(entry)
+            } else { other.append(entry) }
+        }
+        return pinned + other
+    }
+
     static func save(_ url: URL, name: String?, in defaults: UserDefaults = .standard,
                      renameOnly: Bool = false) {
         guard let url = Cloud.localURL(url.absoluteString) else { return }
@@ -45,6 +56,8 @@ struct LocalSession: Codable, Equatable {
         if let index { entries.remove(at: index) }
         if let name {
             entries.insert(record(url, name: name), at: renameOnly ? (index ?? 0) : 0)
+        } else {
+            RemotePreferences(.local(url: url), defaults: defaults).forgetHomeEntry()
         }
         defaults.set(try? JSONEncoder().encode(entries), forKey: key)
         defaults.set(entries.first?.address, forKey: "localHost")

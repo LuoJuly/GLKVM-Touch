@@ -195,7 +195,7 @@ final class ClipboardComposer: UIViewController, UITextViewDelegate {
             deliver(item)
         case .file:
             let alert = UIAlertController(title: "上传并挂载只读光驱？",
-                message: "内容会保存为 KVM 存储上的 ISO 文件。弹出光驱不会删除文件，请在使用后从设备端清理。",
+                message: "内容将保存为 KVM 上的 ISO 文件。弹出后可在本次会话中点「剪贴板光驱」手动清理。",
                 preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "取消", style: .cancel))
             alert.addAction(UIAlertAction(title: "上传并挂载", style: .default) { [weak self] _ in

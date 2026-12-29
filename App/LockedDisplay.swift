@@ -134,8 +134,13 @@ final class LockedTouchSurface: UIView {
         resetAll()
     }
 
+    var touchProtection = true
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard !isHidden, isUserInteractionEnabled else { return }
+        if touchProtection && touches.contains(where: { TouchProtection.reject($0, in: self) }) {
+            cancelAll()
+            return
+        }
         for touch in touches {
             let id = ObjectIdentifier(touch)
             let point = touch.location(in: self)
@@ -193,7 +198,8 @@ final class LockedTouchSurface: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for touch in touches {
+        for touch in touches where activeTouches[ObjectIdentifier(touch)] != nil {
+            if touchProtection && TouchProtection.reject(touch, in: self) { cancelAll(); return }
             activePoints[ObjectIdentifier(touch)] = touch.location(in: self)
         }
         if multiMode == .none {

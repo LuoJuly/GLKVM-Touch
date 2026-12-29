@@ -8,6 +8,67 @@ final class HomeFeedbackTests: XCTestCase {
         view.subviews.flatMap { [$0] + descendants(of: $0) }
     }
 
+    func testLocalFavoritesAndLastConnectionRequireSavedIdentityAndReadyFrame() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = try XCTUnwrap(Cloud.localURL("work.local"))
+        let b = try XCTUnwrap(Cloud.localURL("work.local:8443"))
+        let other = try XCTUnwrap(Cloud.localURL("other.local"))
+        let id = try XCTUnwrap(DeviceCredentialIdentity.local(url: a))
+        let info = RemotePreferences(id, defaults: defaults)
+        let home = Home(localDefaults: defaults)
+        var opened: [URL] = []
+        home.local = { opened.append($0) }
+        LocalSession.save(a, name: "办公室", in: defaults)
+        LocalSession.save(b, name: "第二台", in: defaults)
+        XCTAssertFalse(home.openSavedDevice(other))
+        XCTAssertTrue(home.openSavedDevice(b))
+        let pins = descendants(of: home).compactMap { $0 as? UIButton }.filter { $0.accessibilityIdentifier == "localPin" }
+        try XCTUnwrap(pins.last).sendActions(for: .touchUpInside)
+        XCTAssertTrue(info.pinnedDevice)
+        XCTAssertEqual(LocalSession.displayed(in: defaults).map(\.name), ["办公室", "第二台"])
+        XCTAssertEqual(opened, [b])
+        XCTAssertTrue(home.openSavedDevice(a))
+        XCTAssertNil(info.lastConnection)
+        home.didConnect(id)
+        XCTAssertNotNil(info.lastConnection)
+        XCTAssertFalse(RemotePreferences(.local(url: b), defaults: defaults).pinnedDevice)
+        LocalSession.save(a, name: nil, in: defaults)
+        XCTAssertFalse(home.openSavedDevice(a))
+        XCTAssertFalse(info.pinnedDevice)
+        XCTAssertNil(info.lastConnection)
+        XCTAssertEqual(opened, [b, a])
+    }
+
+    func testHomePinsDoNotLeakBetweenCloudAccounts() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = RemotePreferences(.cloud(account: "a", deviceID: "MAC"), defaults: defaults)
+        let second = RemotePreferences(.cloud(account: "b", deviceID: "MAC"), defaults: defaults)
+        first.toggleDevicePin()
+        first.recordConnection()
+        XCTAssertTrue(first.pinnedDevice)
+        XCTAssertNotNil(first.lastConnectionText)
+        XCTAssertFalse(second.pinnedDevice)
+        XCTAssertNil(second.lastConnectionText)
+    }
+
+    func testReachabilityIsLocalCredentialFreeAndDoesNotAssertDeviceOffline() throws {
+        for input in ["https://example.com", "http://10.0.0.1", "https://user:pw@demo.local", "https://demo.local/login"] {
+            XCTAssertNil(SavedDeviceProbe.request(for: LocalSession(address: input, name: "")))
+        }
+        let request = try XCTUnwrap(SavedDeviceProbe.request(for: LocalSession(address: "https://kvm.local:8443", name: "")))
+        XCTAssertEqual(request.httpMethod, "HEAD")
+        XCTAssertFalse(request.httpShouldHandleCookies)
+        XCTAssertNil(request.httpBody)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(SavedDeviceStatus.classify(URLError(.timedOut)), .unreachable)
+        XCTAssertEqual(SavedDeviceStatus.classify(URLError(.serverCertificateUntrusted)), .untrusted)
+        XCTAssertEqual(SavedDeviceStatus.classify(URLError(.cancelled)), .unknown)
+    }
+
     func testSavedLocalDevicesConnectFromRowAndKeepManualDraft() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

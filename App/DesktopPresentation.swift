@@ -225,9 +225,12 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     private let pinch = UIPinchGestureRecognizer()
     private let threeFingerPan = UIPanGestureRecognizer()
     private let parallelScroll = DesktopParallelScrollRecognizer()
-    private let tap = UITapGestureRecognizer()
-    private let doubleTap = UITapGestureRecognizer()
-    private let twoFingerTap = UITapGestureRecognizer()
+    private let tap = DesktopTapRecognizer()
+    private let doubleTap = DesktopTapRecognizer()
+    private let twoFingerTap = DesktopTapRecognizer()
+    var touchProtection = true {
+        didSet { [tap, doubleTap, twoFingerTap].forEach { $0.protection = touchProtection } }
+    }
     private let longPress = DesktopPressRecognizer(target: nil, action: nil)
     var mouseFeedback: ((MouseAction) -> Void)? {
         didSet { longPress.feedback = mouseFeedback }
@@ -294,7 +297,8 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        !(physicalCaptureActive && touch.type == .indirectPointer)
+        if touchProtection && TouchProtection.reject(touch, in: self) { return false }
+        return !(physicalCaptureActive && touch.type == .indirectPointer)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

@@ -30,7 +30,7 @@ enum DeviceEndpoint: String {
     case wol = "/api/wol/list", wake = "/api/wol/wake"
     case finger = "/api/fingerbot/exist", press = "/api/fingerbot/click"
     case media = "/api/msd", select = "/api/msd/set_params", connect = "/api/msd/set_connected"
-    case upload = "/api/msd/write", download = "/api/msd/read"
+    case upload = "/api/msd/write", download = "/api/msd/read", remove = "/api/msd/remove"
 
     var method: String {
         switch self {
@@ -53,9 +53,31 @@ enum DeviceEndpoint: String {
     }
 
     static func matchesReadOnlyDrive(_ state: DeviceInfo, name: String, iso: Bool, connected: Bool) -> Bool {
+        matchesDrive(state, name: name, iso: iso, writable: false, connected: connected)
+    }
+
+    static func matchesDrive(_ state: DeviceInfo, name: String, iso: Bool, writable: Bool, connected: Bool) -> Bool {
         guard let drive = state["drive"] as? DeviceInfo else { return false }
-        return drive["connected"] as? Bool == connected && drive["rw"] as? Bool == false &&
+        return drive["connected"] as? Bool == connected && drive["rw"] as? Bool == writable &&
             drive["cdrom"] as? Bool == iso && (drive["image"] as? DeviceInfo)?["name"] as? String == name
+    }
+
+    static func images(_ state: DeviceInfo) -> DeviceInfo? {
+        (state["storage"] as? DeviceInfo)?["images"] as? DeviceInfo
+    }
+
+    static func canUseTemporary(_ state: DeviceInfo, name: String, size: Int) -> Bool {
+        guard canAttachDisc(state), state["online"] as? Bool == true, state["busy"] as? Bool == false,
+              let file = images(state)?[name] as? DeviceInfo else { return false }
+        return file["size"] as? Int == size && file["complete"] as? Bool == true
+    }
+
+    static func canRemoveTemporary(_ state: DeviceInfo, name: String, size: Int) -> Bool {
+        guard canUseTemporary(state, name: name, size: size),
+              let drive = state["drive"] as? DeviceInfo, let image = drive["image"] as? DeviceInfo,
+              image["name"] as? String == name, image["in_storage"] as? Bool == true,
+              image["removable"] as? Bool == true else { return false }
+        return true
     }
 
     static func validImage(_ name: String) -> Bool {
@@ -85,14 +107,29 @@ extension NativeKVMDClient {
     }
 
     // Stream to/from disk. Redirects are refused even for uploads and signed relay URLs.
-    func transferImage(_ name: String, upload: URL? = nil) async throws -> URL? {
+    func transferImage(_ name: String, upload: URL? = nil,
+                       progress: (@MainActor @Sendable (Int64, Int64) -> Void)? = nil) async throws -> URL? {
         guard DeviceEndpoint.validImage(name), let token else { throw NativeSessionError.invalidResponse }
         let api: DeviceEndpoint = upload == nil ? .download : .upload
         var query = [URLQueryItem(name: "image", value: name)]
         if upload != nil { query.append(URLQueryItem(name: "remove_incomplete", value: "1")) }
         guard let url = endpoint.httpURL(path: api.rawValue, query: query) else { throw NativeSessionError.invalidOrigin }
         let session = NativeHTTP.makeSession(timeout: 3600)
-        defer { session.invalidateAndCancel() }
+        // This session contains one transfer. Sample its counters without replacing the
+        // no-redirect delegate or interfering with URLSession's async cancellation.
+        let monitor = Task {
+            guard let progress else { return }
+            while !Task.isCancelled {
+                session.getAllTasks { tasks in
+                    guard let task = tasks.first else { return }
+                    let done = upload == nil ? task.countOfBytesReceived : task.countOfBytesSent
+                    let total = upload == nil ? task.countOfBytesExpectedToReceive : task.countOfBytesExpectedToSend
+                    Task { @MainActor in progress(done, total) }
+                }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        defer { monitor.cancel(); session.invalidateAndCancel() }
         var request = NativeHTTP.request(url: url, method: api.method, token: token,
             contentType: upload == nil ? nil : "application/octet-stream", accept: "*/*",
             timeout: 3600, routingCookie: routingCookie(for: url))
@@ -105,6 +142,7 @@ extension NativeKVMDClient {
             }
             request.setValue(String(length), forHTTPHeaderField: "Content-Length")
             let (data, response) = try await session.upload(for: request, fromFile: upload)
+            if (response as? HTTPURLResponse)?.statusCode == 507 { throw CocoaError(.fileWriteOutOfSpace) }
             let result = try DeviceEndpoint.result(data, (response as? HTTPURLResponse)?.statusCode ?? 0)
             if let written = (result["image"] as? DeviceInfo)?["written"] as? Int, written != length { throw NativeSessionError.invalidResponse }
             return nil
@@ -118,7 +156,12 @@ extension NativeKVMDClient {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         let target = directory.appendingPathComponent((name as NSString).lastPathComponent)
-        try FileManager.default.moveItem(at: temporary, to: target)
+        do {
+            try FileManager.default.moveItem(at: temporary, to: target)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            throw error
+        }
         return target
     }
 }

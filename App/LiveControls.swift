@@ -134,6 +134,14 @@ final class PointerTools: UIView {
         return controls.filter { !$0.isHidden }.map { $0.frame }
     }
 
+    var positions: (lock: CGFloat?, mouse: CGFloat?) { (lockPosition, mousePosition) }
+    func restorePositions(_ saved: RemotePreferences.Layout) {
+        resetActiveInteraction()
+        lockPosition = saved.lockY
+        mousePosition = saved.mouseY
+        layoutButtons()
+    }
+
     func resetPositions() {
         resetActiveInteraction()
         lockPosition = nil
@@ -330,14 +338,39 @@ final class LiveFloatingControl: UIView {
     var onStatus: (() -> Void)?
     var onSession: (() -> Void)?
     var sessionAvailable = false {
-        didSet {
-            guard oldValue != sessionAvailable else { return }
-            sessionButton.isHidden = !sessionAvailable || !isExpanded
-            sessionButton.isUserInteractionEnabled = !sessionButton.isHidden
-            sessionButton.alpha = sessionButton.isHidden ? 0 : 1
-            sessionButton.transform = .identity
-            setNeedsLayout()
+        didSet { if sessionAvailable != oldValue { syncVisibility() } }
+    }
+    private var order = RemotePreferences.defaultTools
+    private var autoFold = false
+    private var pendingFold: DispatchWorkItem?
+    func configure(order: [String], autoFold: Bool) {
+        guard order != self.order || autoFold != self.autoFold else { return }
+        self.order = RemotePreferences.validTools(order)
+        self.autoFold = autoFold
+        syncVisibility()
+        restartFoldTimer()
+    }
+    private func syncVisibility() {
+        let visible = actionButtons
+        for button in [keyboardButton, sessionButton, statusButton, moreButton] {
+            button.isHidden = !isExpanded || !visible.contains(button)
+            button.isUserInteractionEnabled = !button.isHidden
+            button.alpha = button.isHidden ? 0 : 1
+            button.transform = .identity
         }
+        setNeedsLayout()
+    }
+    func restartFoldTimer() {
+        pendingFold?.cancel()
+        pendingFold = nil
+        guard autoFold, isExpanded, !UIAccessibility.isVoiceOverRunning else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isHidden else { return }
+            if self.actionButtons.contains(where: { $0.isTracking }) { self.restartFoldTimer(); return }
+            self.setExpanded(false, animated: true)
+        }
+        pendingFold = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
     }
     var onKeyboard: (() -> Void)?
     var onMore: (() -> Void)?
@@ -349,9 +382,15 @@ final class LiveFloatingControl: UIView {
     private let statusButton = CircleIconButton()
     private let sessionButton = CircleIconButton()
     private var actionButtons: [CircleIconButton] {
-        var actions = [keyboardButton, statusButton]
-        if sessionAvailable { actions.append(sessionButton) }
-        return actions + [moreButton]
+        order.compactMap {
+            switch $0 {
+            case "keyboard": return keyboardButton
+            case "status": return statusButton
+            case "session": return sessionAvailable ? sessionButton : nil
+            case "more": return moreButton
+            default: return nil
+            }
+        }
     }
 
     // Keep the toggle at bottom right. Wrap to the left if the keyboard limits height.
@@ -394,6 +433,7 @@ final class LiveFloatingControl: UIView {
         addSubview(toggleButton)
         for button in actionButtons + [sessionButton] {
             addSubview(button)
+            button.addAction(UIAction { [weak self] _ in self?.restartFoldTimer() }, for: .touchDown)
             button.isHidden = true
             button.isUserInteractionEnabled = false
         }
@@ -403,6 +443,7 @@ final class LiveFloatingControl: UIView {
     func setExpanded(_ expanded: Bool, animated: Bool) {
         guard isExpanded != expanded else { return }
         isExpanded = expanded
+        restartFoldTimer()
         updateToggleAppearance()
         let motion = animated && !UIAccessibility.isReduceMotionEnabled
         actionButtons.forEach {
@@ -511,10 +552,10 @@ final class LiveMenuRow: UIButton {
         iconTile.layer.cornerRadius = 10
         iconTile.layer.cornerCurve = .continuous
         iconTile.translatesAutoresizingMaskIntoConstraints = false
-        iconTile.backgroundColor = action.destructive ? ThemePalette.dangerPale : ThemePalette.accentPale
+        iconTile.backgroundColor = action.destructive ? ThemePalette.dangerPale : ThemePalette.field
         iconView.image = UIImage(systemName: action.icon,
                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
-        iconView.tintColor = action.destructive ? ThemePalette.danger : ThemePalette.accent
+        iconView.tintColor = action.destructive ? ThemePalette.danger : ThemePalette.text
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -560,8 +601,8 @@ final class LiveMenuRow: UIButton {
     }
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        iconTile.backgroundColor = destructive ? ThemePalette.dangerPale : ThemePalette.accentPale
-        iconView.tintColor = destructive ? ThemePalette.danger : ThemePalette.accent
+        iconTile.backgroundColor = destructive ? ThemePalette.dangerPale : ThemePalette.field
+        iconView.tintColor = destructive ? ThemePalette.danger : ThemePalette.text
         label.textColor = destructive ? ThemePalette.danger : ThemePalette.text
         backgroundColor = ThemePalette.cardSecondary.withAlphaComponent(0.62)
     }
@@ -725,9 +766,39 @@ final class MoreMenuController: UIViewController {
         let panelItems = items.filter { $0.id != "keyboard" && $0.id != "lock" }
         let byID = Dictionary(uniqueKeysWithValues: panelItems.map { ($0.id, $0) })
         var used = Set<String>()
+        // Keep frequent actions within reach, even on short landscape screens.
+        for ids in [["snapshot", "transfer"], ["pip", "record"]] {
+            let pair = ids.compactMap { byID[$0] }
+            guard pair.count == 2, !traitCollection.preferredContentSizeCategory.isAccessibilityCategory else { continue }
+            let row = UIStackView()
+            row.spacing = 6
+            row.distribution = .fillEqually
+            for item in pair {
+                used.insert(item.id)
+                var style = UIButton.Configuration.filled()
+                style.cornerStyle = .medium
+                style.baseBackgroundColor = ThemePalette.field.withAlphaComponent(0.86)
+                style.baseForegroundColor = ThemePalette.text
+                style.title = item.id == "transfer" ? "粘贴与传输" : item.title
+                style.image = UIImage(systemName: item.icon)
+                style.imagePlacement = .top
+                style.imagePadding = 5
+                style.contentInsets = .init(top: 9, leading: 3, bottom: 9, trailing: 3)
+                style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+                    var result = attrs
+                    result.font = .systemFont(ofSize: 13, weight: .medium)
+                    return result
+                }
+                let button = UIButton(configuration: style, primaryAction: UIAction { [weak self] _ in self?.choose(item.run) })
+                button.accessibilityIdentifier = "liveMore-" + item.id
+                button.accessibilityLabel = item.title
+                row.addArrangedSubview(button)
+            }
+            rowsStack.addArrangedSubview(row)
+        }
         let groups: [(String, [String])] = [
-            ("触控与键鼠", ["hardware", "tools", "transfer", "lockedGuide"]),
-            ("画面与设备", ["snapshot", "reset", "accessories", "admin", "status"]),
+            ("触控与键鼠", ["hiddenKeyboard", "hardware", "tools", "transfer", "lockedGuide"]),
+            ("画面与设备", ["hiddenSession", "status", "snapshot", "pip", "record", "reset", "accessories", "admin"]),
             ("网页", ["full", "back", "reload"])
         ]
         func addRow(_ action: LiveMenuAction) {
@@ -737,7 +808,7 @@ final class MoreMenuController: UIViewController {
             rowsStack.addArrangedSubview(row)
         }
         for (title, ids) in groups {
-            let groupItems = ids.compactMap { byID[$0] }.filter { !$0.destructive }
+            let groupItems = ids.compactMap { byID[$0] }.filter { !$0.destructive && !used.contains($0.id) }
             guard !groupItems.isEmpty else { continue }
             rowsStack.addArrangedSubview(sectionHeader(title))
             for item in groupItems { addRow(item) }

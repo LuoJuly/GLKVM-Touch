@@ -16,6 +16,42 @@ final class KeyboardAlternateTests: XCTestCase {
         try XCTUnwrap(find(id, in: keys.view) as? UIButton, id)
     }
 
+    func testAllLettersShareQKeyGeometryAndCenteredHitRegionsAfterRotation() throws {
+        for compact in [true, false] {
+            let keys = Keys(compact: compact)
+            let prefix = compact ? "compactKey-" : "key-"
+            for size in [CGSize(width: 320, height: 220), CGSize(width: 844, height: 215),
+                         CGSize(width: 1024, height: 410), CGSize(width: 393, height: 290)] {
+                keys.view.frame = CGRect(origin: .zero, size: size)
+                keys.view.layoutIfNeeded()
+                let reference = try control(prefix + "q", in: keys).bounds
+                XCTAssertEqual(reference.width, (size.width - 12 - 9 * 4) / 10, accuracy: 1)
+                XCTAssertGreaterThan(reference.height, 0)
+                for row in ["qwertyuiop", "asdfghjkl", "zxcvbnm"] {
+                    var previous: CGRect?
+                    var frame = CGRect.null
+                    for character in row {
+                        let button = try control(prefix + String(character), in: keys)
+                        let rect = button.convert(button.bounds, to: keys.view)
+                        XCTAssertEqual(rect.width, reference.width, accuracy: 1)
+                        XCTAssertEqual(rect.height, reference.height, accuracy: 1)
+                        if let previous { XCTAssertEqual(rect.minX - previous.maxX, 4, accuracy: 1) }
+                        let point = CGPoint(x: rect.midX, y: rect.midY)
+                        XCTAssertTrue(keys.view.hitTest(point, with: nil) === button)
+                        previous = rect
+                        frame = frame.union(rect)
+                    }
+                    XCTAssertEqual(frame.midX, size.width / 2, accuracy: 1)
+                    if row.count < 10 {
+                        for x in [frame.minX - 6, frame.maxX + 6] {
+                            XCTAssertFalse(keys.view.hitTest(CGPoint(x: x, y: frame.midY), with: nil) is KeyboardPressButton)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func hold(_ button: UIButton, preview: String) async throws {
         let primary = button.currentTitle
         button.sendActions(for: .touchDown)
