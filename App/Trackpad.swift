@@ -99,6 +99,8 @@ private final class TrackpadDockButton: UIButton {
     static let hitSize: CGFloat = 44
     static let diskDiameter: CGFloat = 20
     static let markSize: CGFloat = 10
+    static let cornerGap = CGPoint(x: 12, y: 6)
+    static let diskInset: CGFloat = 18
     var expandTarget = CGRect.zero
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -117,7 +119,9 @@ private final class TrackpadDockButton: UIButton {
 
     var visualCenter: CGPoint {
         let radius = Self.diskDiameter / 2
-        return CGPoint(x: leftHanded ? bounds.width - radius : radius, y: radius)
+        // Keep the 44 pt target in the original gutter as the disk moves outward.
+        let inset = Self.diskInset
+        return CGPoint(x: leftHanded ? bounds.width - inset : inset, y: radius)
     }
 
     override init(frame: CGRect) {
@@ -962,17 +966,24 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let pointer = pointerLocation?() ?? bounds.center
         let margin: CGFloat = 8
         let side: CGFloat = leftHanded ? -1 : 1
-        let offsetX = capsuleSize.width / 2 + 2
-        let pointerGap: CGFloat = 3
+        let offsetX = capsuleSize.width / 2 + 13
+        let pointerGap: CGFloat = 17
+        let dockGap = TrackpadDockButton.cornerGap
+        let dockOverhang = onDock == nil ? 0 : dockGap.y + TrackpadDockButton.diskDiameter / 2
+        let dockSize = TrackpadDockButton.hitSize
+        let rightDockX = (controllerSize.width + capsuleSize.width) / 2 + dockGap.x - TrackpadDockButton.diskInset
+        let dockX = leftHanded ? controllerSize.width - rightDockX - dockSize : rightDockX
+        let dockFrame = CGRect(x: dockX, y: -dockOverhang, width: dockSize, height: dockSize)
         let cursorMargin: CGFloat = 2
         func trapsPointer(_ frame: CGRect) -> Bool {
             frame.insetBy(dx: -cursorMargin, dy: -cursorMargin).contains(pointer)
         }
         let maxOriginX = max(margin, bounds.width - margin - controllerSize.width)
-        let maxOriginY = max(margin, bounds.height - margin - controllerSize.height)
+        let minOriginY = margin + dockOverhang
+        let maxOriginY = max(minOriginY, bounds.height - margin - controllerSize.height)
         func clamped(_ origin: CGPoint) -> CGPoint {
             CGPoint(x: min(max(margin, origin.x), maxOriginX),
-                    y: min(max(margin, origin.y), maxOriginY))
+                    y: min(max(minOriginY, origin.y), maxOriginY))
         }
         let below = CGPoint(x: pointer.x + side * offsetX - controllerSize.width / 2,
                             y: pointer.y + pointerGap)
@@ -984,10 +995,12 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         var origin = preferred
         let avoid = avoidFrames.map { $0.insetBy(dx: -4, dy: -4) }
         func overlap(_ frame: CGRect) -> CGFloat {
-            avoid.reduce(0) { total, frameToAvoid in
+            let overhang = CGRect(x: frame.minX + dockX, y: frame.minY - dockOverhang,
+                                  width: dockSize, height: dockOverhang)
+            return avoid.reduce(0) { total, frameToAvoid in
                 let hit = frame.intersection(frameToAvoid)
-                guard !hit.isNull, !hit.isEmpty else { return total }
-                return total + hit.width * hit.height
+                let extra = overhang.intersection(frameToAvoid)
+                return total + hit.width * hit.height + extra.width * extra.height
             }
         }
         let preferredFrame = CGRect(origin: preferred, size: controllerSize)
@@ -996,7 +1009,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             for frame in avoidFrames where !frame.isNull && !frame.isEmpty {
                 candidates.append(CGPoint(x: preferred.x,
                                           y: frame.minY - 4 - controllerSize.height))
-                candidates.append(CGPoint(x: preferred.x, y: frame.maxY + 4))
+                candidates.append(CGPoint(x: preferred.x, y: frame.maxY + 4 + dockOverhang))
                 candidates.append(CGPoint(x: frame.minX - 4 - controllerSize.width, y: preferred.y))
                 candidates.append(CGPoint(x: frame.maxX + 4, y: preferred.y))
             }
@@ -1056,12 +1069,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         occupiedControlFrame = controllerFrame
         controller.overflowHitFrame = .zero
         if !dockButton.isHidden {
-            // Straddle the rounded corner opposite the pointer. The disk ends just above the chevron.
-            let centerX = leftHanded ? capsule.frame.minX + 6 : capsule.frame.maxX - 6
-            let side = TrackpadDockButton.hitSize
-            dockButton.bounds = CGRect(x: 0, y: 0, width: side, height: side)
-            let center = dockButton.visualCenter
-            dockButton.frame.origin = CGPoint(x: centerX - center.x, y: capsule.frame.minY + 4 - center.y)
+            dockButton.frame = dockFrame
             dockButton.expandTarget = dockButton.convert(expandButton.bounds, from: expandButton)
             dockButton.layoutIfNeeded()
             controller.overflowHitFrame = dockButton.frame
