@@ -84,3 +84,14 @@ Temporary drive access, EDID recovery, Picture in Picture, recording and App Loc
 - **iOS / iPadOS** requires Xcode and XcodeGen on macOS. Run `xcodegen generate`, then sign with your own Team, Bundle ID and provisioning profile. The [build workflow](.github/workflows/ipa.yml) produces an unsigned IPA and a SHA-256 checksum. When re-signing, sign the embedded `Frameworks/WebRTC.framework` as well.
 
 This project is independent of GL.iNet and the WebRTC project. It uses the [Noncommercial Source-Sharing License 1.0](LICENSE). Third-party terms apply separately. See the [WebRTC notices](App/Resources/WebRTC-LICENSE.txt).
+
+## ☕ Buy me a coffee
+
+I’m [LuoJuly](https://github.com/LuoJuly), the maintainer of GLKVM Touch. If the app helped you fix a computer remotely or made it easier to use from your phone, you can buy me a coffee to support development and device testing.
+
+| WeChat Pay · 七月(\*\*奇) | Alipay · 3D打印小世界 |
+| :---: | :---: |
+| [<img src="App/Resources/coffee_wechat.png" alt="LuoJuly’s WeChat Pay QR code" width="180">](App/Resources/coffee_wechat.png) | [<img src="App/Resources/coffee_alipay.png" alt="LuoJuly’s Alipay QR code" width="180">](App/Resources/coffee_alipay.png) |
+| [View full-size WeChat code](App/Resources/coffee_wechat.png) | [Open Alipay](https://qr.alipay.com/2m610324rhm8pk2xfrsbmee) |
+
+You can also view or save either code from Settings → Buy me a coffee (设置 → 请我喝杯咖啡) on the home screen. Check the recipient before paying. Contributions are optional and have no effect on downloads, features or updates. [Bug reports](https://github.com/LuoJuly/GLKVM-Touch/issues) and device test results are just as welcome.

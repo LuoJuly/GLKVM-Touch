@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -27,6 +28,8 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -181,7 +184,8 @@ public final class MainActivity extends Activity {
         header.addView(icon, dp(46), dp(46));
         TextView title = label("GLKVM Touch", 25, ink, true);
         title.setPadding(dp(12), 0, 0, 0);
-        header.addView(title);
+        header.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        header.addView(button("设置", ink, card, this::showSettings), dp(68), WRAP_CONTENT);
         add(body, header, 24);
 
         LinearLayout local = column();
@@ -230,6 +234,59 @@ public final class MainActivity extends Activity {
         note.setPadding(0, dp(26), 0, dp(24));
         add(body, note, 0);
         root.addView(home);
+    }
+
+    private void showSettings() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        scroll.addView(content, MATCH_PARENT, WRAP_CONTENT);
+        content.setPadding(dp(20), dp(12), dp(20), dp(12));
+        add(content, label("连接桌面后，可在「更多操作 → 触控设置」调整指针、滚动和防误触。", 14, sub, false), 0);
+        add(content, button("☕  请我喝杯咖啡", ink, paper, this::showCoffee), 18);
+        new AlertDialog.Builder(this).setTitle("设置").setView(scroll)
+                .setPositiveButton("完成", null).show();
+    }
+
+    private void showCoffee() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = column();
+        content.setPadding(dp(20), dp(12), dp(20), dp(8));
+        scroll.addView(content, MATCH_PARENT, WRAP_CONTENT);
+        add(content, label("感谢你支持 LuoJuly 维护 GLKVM Touch。赞赏完全自愿，不影响功能使用。", 14, sub, false), 0);
+        RadioGroup methods = new RadioGroup(this);
+        methods.setOrientation(LinearLayout.HORIZONTAL);
+        for (String name : new String[]{"微信", "支付宝"}) {
+            RadioButton choice = new RadioButton(this);
+            choice.setId(View.generateViewId());
+            choice.setText(name);
+            methods.addView(choice, new RadioGroup.LayoutParams(0, dp(48), 1f));
+        }
+        add(content, methods, 8);
+        ImageView code = new ImageView(this);
+        code.setAdjustViewBounds(true);
+        code.setMaxHeight(dp(240));
+        code.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        add(content, code, 4);
+        TextView recipient = label("", 16, ink, true);
+        recipient.setGravity(Gravity.CENTER);
+        add(content, recipient, 12);
+        add(content, label("付款前请核对收款方。也可以保存收款码，再用相应应用从相册识别。", 14, sub, false), 12);
+        int wechatId = methods.getChildAt(0).getId();
+        methods.setOnCheckedChangeListener((group, id) -> {
+            boolean wechat = id == wechatId;
+            code.setImageResource(wechat ? R.drawable.coffee_wechat : R.drawable.coffee_alipay);
+            code.setContentDescription(wechat ? "微信收款码" : "支付宝收款码");
+            recipient.setText(wechat ? "微信 · 七月(**奇)" : "支付宝 · 3D打印小世界");
+        });
+        methods.check(wechatId);
+        add(content, button("保存收款码", ink, paper, () -> {
+            boolean wechat = methods.getCheckedRadioButtonId() == wechatId;
+            int resource = wechat ? R.drawable.coffee_wechat : R.drawable.coffee_alipay;
+            savePng(BitmapFactory.decodeResource(getResources(), resource),
+                    wechat ? "LuoJuly-WeChat.png" : "LuoJuly-Alipay.png");
+        }), 12);
+        new AlertDialog.Builder(this).setTitle("请我喝杯咖啡").setView(scroll)
+                .setPositiveButton("完成", null).show();
     }
 
     private void restoreRecent() {
@@ -356,11 +413,15 @@ public final class MainActivity extends Activity {
     }
 
     void saveFrame(Bitmap frame) {
+        savePng(frame, "GLKVM-" + System.currentTimeMillis() + ".png");
+    }
+
+    private void savePng(Bitmap frame, String filename) {
         if (pendingFrame != null) return;
         Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("image/png")
-                .putExtra(Intent.EXTRA_TITLE, "GLKVM-" + System.currentTimeMillis() + ".png");
+                .putExtra(Intent.EXTRA_TITLE, filename);
         pendingFrame = frame;
         try {
             startActivityForResult(create, SAVE_FRAME);
@@ -388,7 +449,7 @@ public final class MainActivity extends Activity {
             } catch (IOException | RuntimeException failure) {
                 saved = false;
             }
-            String message = saved ? "截图已保存" : "截图保存失败，请检查保存位置和可用空间";
+            String message = saved ? "图片已保存" : "图片保存失败，请检查保存位置和可用空间";
             runOnUiThread(() -> Toast.makeText(getApplicationContext(), message, Toast.LENGTH_SHORT).show());
         }, "GLKVM-PNG").start();
     }

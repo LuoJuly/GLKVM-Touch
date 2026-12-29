@@ -19,6 +19,10 @@ def bundleDesktop = tasks.register('bundleDesktop', Sync) {
         into 'res/drawable-nodpi'
         rename { 'glkvm_touch.png' }
     }
+    from(new File(repository, 'App/Resources')) {
+        include 'coffee_wechat.png', 'coffee_alipay.png'
+        into 'res/drawable-nodpi'
+    }
     doLast {
         for (name in ['bridge.js', 'practice.html', 'console.js', 'console-back.js', 'console-frame.js']) {
             if (!new File(destinationDir, "assets/$name").isFile()) {

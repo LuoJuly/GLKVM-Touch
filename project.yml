@@ -25,7 +25,7 @@ targets:
         NSBonjourServices: ["_https._tcp", "_http._tcp", "_glkvm._tcp", "_pikvm._tcp"]
         NSCameraUsageDescription: 仅当你主动开启摄像头转发时，向受控电脑发送相机画面。
         NSMicrophoneUsageDescription: 仅当你主动开启远程麦克风时，向受控电脑发送声音。
-        NSPhotoLibraryAddUsageDescription: 仅在你选择保存时，将远程桌面的截图或录屏添加到相册。
+        NSPhotoLibraryAddUsageDescription: 仅在你选择保存时，将桌面截图、录屏或收款码添加到相册。
         NSFaceIDUsageDescription: 仅在你管理应用锁或解锁应用时，使用面容 ID 验证身份。
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait

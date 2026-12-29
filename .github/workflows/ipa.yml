@@ -48,7 +48,7 @@ jobs:
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/GLKVMTouch.app Payload/
           app=Payload/GLKVMTouch.app
-          for asset in Info.plist GLKVMTouch bridge.js practice.html Assets.car; do test -s "$app/$asset"; done
+          for asset in Info.plist GLKVMTouch bridge.js practice.html Assets.car coffee_wechat.png coffee_alipay.png; do test -s "$app/$asset"; done
           plutil -lint "$app/Info.plist"
           lipo "$app/GLKVMTouch" -verify_arch arm64
           test ! -e "$app/embedded.mobileprovision"

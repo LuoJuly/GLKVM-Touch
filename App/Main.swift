@@ -219,6 +219,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         home.configureLock = { [weak self] in self?.configureLock() }
         home.help = { [weak self] in self?.showGestureHelp() }
         home.logs = { [weak self] in self?.showLogs() }
+        home.coffee = { [weak self] in
+            let sheet = UINavigationController(rootViewController: CoffeeController())
+            sheet.sheetPresentationController?.prefersGrabberVisible = true
+            self?.present(sheet, animated: true)
+        }
         home.onLogoutWeb = { [weak self] in self?.clearCloudWebData() }
         for b in [exit, menu] {
             b.layer.cornerRadius = 22; b.layer.cornerCurve = .circular; b.clipsToBounds = true

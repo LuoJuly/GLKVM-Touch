@@ -86,3 +86,14 @@ EDID 预设包括 3840×2160（4K，30 Hz）和 3440×1440（50 Hz）。AOC 1080
 - **iOS / iPadOS** 在 macOS 上安装 Xcode 和 XcodeGen，运行 `xcodegen generate`，再用自己的 Team、Bundle ID 和描述文件签名。[构建工作流](.github/workflows/ipa.yml)生成未签名 IPA 和 SHA-256 校验文件。重签时也要签名内嵌的 `Frameworks/WebRTC.framework`。
 
 本项目与 GL.iNet、WebRTC 项目均无隶属关系，采用[非商用源码共享许可 1.0](LICENSE)。第三方组件遵循各自条款，详见 [WebRTC 声明](App/Resources/WebRTC-LICENSE.txt)。
+
+## ☕ 请我喝杯咖啡
+
+我是 [LuoJuly](https://github.com/LuoJuly)，GLKVM Touch 的维护者。如果它帮你远程处理过一次故障，或让你在手机上操作电脑更顺手，欢迎请我喝杯咖啡，支持后续开发和设备测试。
+
+| 微信 · 七月(\*\*奇) | 支付宝 · 3D打印小世界 |
+| :---: | :---: |
+| [<img src="App/Resources/coffee_wechat.png" alt="LuoJuly 微信收款码" width="180">](App/Resources/coffee_wechat.png) | [<img src="App/Resources/coffee_alipay.png" alt="LuoJuly 支付宝收款码" width="180">](App/Resources/coffee_alipay.png) |
+| [查看微信收款码大图](App/Resources/coffee_wechat.png) | [打开支付宝](https://qr.alipay.com/2m610324rhm8pk2xfrsbmee) |
+
+也可以在应用首页打开「设置 → 请我喝杯咖啡」查看或保存收款码。付款前请核对收款方。赞赏完全自愿，不影响下载、使用或更新。[反馈问题](https://github.com/LuoJuly/GLKVM-Touch/issues)和分享设备测试结果同样有帮助。
