@@ -479,6 +479,28 @@ final class ThumbMovePad: UIControl {
 }
 
 final class ThumbScrollPad: UIControl {
+    private static let wheelColor = UIColor(rgb: 0x33363C)
+    static let wheelImage: UIImage = {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 22))
+        return renderer.image { _ in
+            ThumbScrollPad.wheelColor.setStroke()
+            let body = CGRect(x: 1.5, y: 1, width: 13, height: 20)
+            let rim = UIBezierPath(roundedRect: body, cornerRadius: 6.5)
+            rim.lineWidth = 1.9
+            rim.stroke()
+            let grooves = UIBezierPath()
+            grooves.lineWidth = 1.6
+            grooves.lineCapStyle = .round
+            for offset: CGFloat in [-3.5, 0, 3.5] {
+                let halfWidth: CGFloat = offset == 0 ? 3 : 2.7
+                let y = body.midY + offset
+                grooves.move(to: CGPoint(x: body.midX - halfWidth, y: y))
+                grooves.addLine(to: CGPoint(x: body.midX + halfWidth, y: y))
+            }
+            grooves.stroke()
+        }.withRenderingMode(.alwaysOriginal)
+    }()
+
     var onBegin: ((CGFloat) -> Void)?
     var onMove: ((CGFloat) -> Void)?
     var onEnd: (() -> Void)?
@@ -492,8 +514,7 @@ final class ThumbScrollPad: UIControl {
         layer.cornerRadius = 15
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.7
-        icon.image = UIImage(systemName: "arrow.up.arrow.down",
-                             withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        icon.image = Self.wheelImage
         icon.contentMode = .center
         icon.isUserInteractionEnabled = false
         icon.backgroundColor = .clear
@@ -515,10 +536,9 @@ final class ThumbScrollPad: UIControl {
 
     private func applyAppearance() {
         let traits = traitCollection
-        let accent = TrackpadAppearance.accent
+        let accent = Self.wheelColor
         let outline = (isHighlighted ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
                                      : TrackpadAppearance.outline).resolvedColor(with: traits)
-        icon.tintColor = accent
         TrackpadAppearance.applyHalo(to: icon.layer, traits: traits, opacity: 0.7)
         backgroundColor = isHighlighted ? accent.withAlphaComponent(0.22) : TrackpadAppearance.controlFill
         layer.borderColor = outline.cgColor
@@ -663,6 +683,15 @@ final class TrackpadLoupeView: UIView {
 }
 
 final class Trackpad: UIView, UIGestureRecognizerDelegate {
+    enum ControlHaptic { case button, scroll }
+    var onControlHaptic: (ControlHaptic) -> Void = {
+        [click = UIImpactFeedbackGenerator(style: .light), wheel = UISelectionFeedbackGenerator()] event in
+        switch event {
+        case .button: click.impactOccurred()
+        case .scroll: wheel.selectionChanged()
+        }
+    }
+
     var onRelativeMove: ((CGPoint) -> Void)?
     var onButton: ((Int, Bool) -> Void)?
     var onClick: ((Int) -> Void)?
@@ -773,6 +802,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private var scrollStartY: CGFloat = 0
     private var scrollAccumulator: CGFloat = 0
     private var scrollLastTime: TimeInterval = 0
+    private var nextScrollHaptic: TimeInterval = 0
     private var scrollStartedAt: TimeInterval = 0
     private var scrollLastSign: CGFloat = 0
     private var loupeGeneration = 0
@@ -881,7 +911,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private func configureControl(_ control: TrackpadControlButton, title: String,
                                   id: String, label: String, button: Int) {
         control.configure(title: title, identifier: id, label: label)
-        control.onDown = { [weak self] _ in self?.pressButton(button) }
+        control.onDown = { [weak self] _ in
+            guard let self, !self.heldButtons.contains(button) else { return }
+            self.pressButton(button)
+            self.onControlHaptic(.button)
+        }
         control.onMove = { [weak self] delta, _, timestamp in
             self?.handleButtonDrag(delta: delta, timestamp: timestamp)
         }
@@ -1490,6 +1524,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         scrollTicks = 0
         scrollStartedAt = ProcessInfo.processInfo.systemUptime
         scrollLastTime = scrollStartedAt
+        nextScrollHaptic = 0
         scrollLastSign = 0
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now(), repeating: 1.0 / 30.0)
@@ -1520,6 +1555,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             scrollAccumulator -= CGFloat(steps)
             scrollTicks += abs(steps)
             onScrollStep?(steps)
+            // Limit tactile pulses independently of the remote wheel rate.
+            if isScrollActive, now >= nextScrollHaptic {
+                nextScrollHaptic = now + 0.09
+                onControlHaptic(.scroll)
+            }
         }
     }
 

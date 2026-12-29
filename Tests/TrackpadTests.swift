@@ -95,6 +95,10 @@ final class TrackpadTests: XCTestCase {
         let left = try XCTUnwrap(find(TrackpadControlButton.self, id: "trackpadLeft", in: trackpad))
         let right = try XCTUnwrap(find(TrackpadControlButton.self, id: "trackpadRight", in: trackpad))
         let scroll = try XCTUnwrap(find(ThumbScrollPad.self, id: "trackpadScrollPad", in: trackpad))
+        let wheel = try XCTUnwrap(scroll.subviews.compactMap { ($0 as? UIImageView)?.image }.first)
+        XCTAssertEqual(wheel.size, CGSize(width: 16, height: 22))
+        XCTAssertEqual(wheel.renderingMode, .alwaysOriginal)
+        XCTAssertEqual(scroll.bounds.size, CGSize(width: 60, height: 44))
         for control in [left, right, scroll] {
             XCTAssertGreaterThanOrEqual(control.bounds.width, 44)
             XCTAssertGreaterThanOrEqual(control.bounds.height, 44)
@@ -294,6 +298,42 @@ final class TrackpadTests: XCTestCase {
         trackpad.endScroll()
         XCTAssertFalse(trackpad.isScrollActive)
         XCTAssertGreaterThan(scrollSummary?.ticks ?? 0, 0)
+    }
+
+    func testButtonFeedbackOnlyOnDownAndWheelFeedbackFollowsSteps() throws {
+        let trackpad = makeTrackpad()
+        trackpad.toggleExpanded()
+        var pulses = [Trackpad.ControlHaptic]()
+        trackpad.onControlHaptic = { pulses.append($0) }
+        for id in ["trackpadLeft", "trackpadRight"] {
+            let key = try XCTUnwrap(find(TrackpadControlButton.self, id: id, in: trackpad))
+            key.onDown?(.zero)
+            key.onDown?(.zero)
+            key.onMove?(.zero, .zero, ProcessInfo.processInfo.systemUptime)
+            key.onUp?()
+        }
+        XCTAssertEqual(pulses, [.button, .button])
+        pulses.removeAll()
+        var commands = 0
+        trackpad.onScrollStep = { _ in commands += 1 }
+        trackpad.beginScroll(at: 0)
+        let base = ProcessInfo.processInfo.systemUptime
+        trackpad.moveScroll(to: 5)
+        trackpad.tickScroll(now: base + 0.1)
+        XCTAssertTrue(pulses.isEmpty)
+        trackpad.moveScroll(to: 250)
+        trackpad.tickScroll(now: base + 0.15)
+        trackpad.tickScroll(now: base + 0.19)
+        XCTAssertEqual(commands, 2)
+        XCTAssertEqual(pulses, [.scroll])
+        trackpad.moveScroll(to: -250)
+        trackpad.tickScroll(now: base + 0.26)
+        trackpad.moveScroll(to: 0)
+        trackpad.tickScroll(now: base + 0.4)
+        trackpad.endScroll()
+        trackpad.tickScroll(now: base + 0.6)
+        XCTAssertEqual(commands, 3)
+        XCTAssertEqual(pulses, [.scroll, .scroll])
     }
 
     func testCancelReleasesHeldButtonsStopsScrollAndTimers() async throws {

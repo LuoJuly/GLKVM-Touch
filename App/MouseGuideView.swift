@@ -48,14 +48,15 @@ final class MouseGuideView: UIView {
             instructions.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -18),
             instructions.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -20)
         ])
-        for (symbol, title, body) in [
-            ("hand.tap", "单指轻点 · 左击", "点侧边鼠标图标打开紧凑控制器，点箭头展开 L/R 和滚轮，点 × 收回。拖动九点区移动指针，轻点左击，连点两次双击。"),
-            ("rectangle.dashed", "短按后移动 · 拖拽", "在九点区稍停再拖，可框选或移动窗口。中途停住仍保持左键，松手释放。"),
-            ("hand.point.up.left", "长按停留 · 右击", "在触摸区域或九点区原地长按后松开。展开的 L 键始终是左键，按住可持续操作。"),
-            ("arrow.up.arrow.down", "连续滚动", "按住滚轮上下拖，保持位置即可连续滚动。拉远加速，回拉减速，松手停止。")
-        ] {
-            let icon = UIImageView(image: UIImage(systemName: symbol))
-            icon.tintColor = ThemePalette.accent
+        let hints: [(UIImage?, String, String)] = [
+            (UIImage(systemName: "hand.tap"), "单指轻点 · 左击", "点侧边鼠标图标打开紧凑控制器，点箭头展开 L/R 和滚轮，点 × 收回。拖动九点区移动指针，轻点左击，连点两次双击。"),
+            (UIImage(systemName: "rectangle.dashed"), "短按后移动 · 拖拽", "在九点区稍停再拖，可框选或移动窗口。中途停住仍保持左键，松手释放。"),
+            (UIImage(systemName: "hand.point.up.left"), "长按停留 · 右击", "在触摸区域或九点区原地长按后松开。展开的 L 键始终是左键，按住可持续操作。"),
+            (ThumbScrollPad.wheelImage.withRenderingMode(.alwaysTemplate), "连续滚动", "按住滚轮上下拖，保持位置即可连续滚动。拉远加速，回拉减速，松手停止。支持触觉反馈的设备会在滚动时分段轻震。")
+        ]
+        for (image, title, body) in hints {
+            let icon = UIImageView(image: image)
+            icon.tintColor = image?.isSymbolImage == true ? ThemePalette.accent : ThemePalette.text
             icon.contentMode = .scaleAspectFit
             icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
             icon.heightAnchor.constraint(equalToConstant: 20).isActive = true
