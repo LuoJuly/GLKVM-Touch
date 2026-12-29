@@ -476,10 +476,6 @@ enum NativeWebRTCFrameConverter {
             }
         }
         let i420 = buffer.toI420()
-        return makeNV12(from: i420)
-    }
-
-    static func makeNV12(from i420: RTCI420Buffer) -> CVPixelBuffer? {
         let width = Int(i420.width)
         let height = Int(i420.height)
         return makeNV12(width: width, height: height,
