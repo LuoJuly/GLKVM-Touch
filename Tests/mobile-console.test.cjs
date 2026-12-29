@@ -144,6 +144,12 @@ test('Android WebView controls on the intercepted practice page', {
     }, name);
     return {
       page, center, touch, back: () => page.evaluate(backScript),
+      wheel: (...events) => page.evaluate(events=>{
+        const surface=controls.querySelector('.touch');
+        for(const [deltaX,deltaY,deltaMode=0] of events) {
+          surface.dispatchEvent(new WheelEvent('wheel',{clientX:115,clientY:120,deltaX,deltaY,deltaMode,cancelable:true}));
+        }
+      },events),
       tap: async name => page.touchscreen.tap(...await center(name)),
       log: () => page.evaluate(() => window.commands.splice(0)),
       result: () => page.evaluate(() => document.body.dataset.result)
@@ -694,6 +700,62 @@ test('Android WebView controls on the intercepted practice page', {
     assert.deepEqual(await log(),[]);
     await touch('End');
     assert.deepEqual(await log(),[{op:'up'}]);
+  });
+
+  await t.test('precision scrolling accumulates independent axes before sending complete HID notches',async t=>{
+    const {page,wheel,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await wheel([6,-12],[6,-12],[6,-12]);
+    assert.deepEqual(await log(),[]);
+    await wheel([6,-12],[24,-2],[240,120],[-120,0],[0,3,1],[0,-1,2],[0,12000],[0,1]);
+    const expected=[[0,-1],[1,0],[2,1],[-1,0],[0,1],[0,-8],[0,8]];
+    assert.deepEqual((await log()).filter(c=>c.op==='wheel').map(c=>[c.x/120,c.y/120]),expected);
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='mouse_wheel')
+      .map(m=>m.event.delta.map(d=>[d.x,d.y])[0])),expected);
+  });
+
+  await t.test('precision wheel carry does not survive pauses, a menu, blur, direction or route changes',async t=>{
+    const {page,tap,wheel,log}=await setup(t,390,790,true);
+    await wheel([0,30]);
+    await page.waitForTimeout(410);
+    await wheel([0,30]);
+    await tap('更多操作');await tap('关闭');
+    await wheel([0,30]);
+    await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    await wheel([0,30],[0,-30],[0,30]);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await wheel([0,30]);
+    assert.deepEqual(await log(),[]);
+    await wheel([0,18]);
+    assert.deepEqual((await log()).at(-1),{op:'wheel',x:0,y:120});
+  });
+
+  await t.test('scroll speed is shared by the virtual wheel, two fingers and external scrolling',async t=>{
+    const {page,tap,touch,center,wheel,log}=await setup(t,320,568);
+    const settings=async()=>{await tap('更多操作');await tap('触控设置');};
+    await settings();
+    const values=()=>page.evaluate(()=>[...controls.querySelectorAll('.setting input')].map(el=>
+      [el.getAttribute('aria-label'),el.getAttribute('aria-valuetext')]));
+    assert.deepEqual(await values(),[['鼠标不透明度','74%'],['指针速度','1.00×'],['滚动速度','1.00×']]);
+    await page.evaluate(()=>controls.querySelector('[aria-label="滚动速度"]').focus());
+    await page.keyboard.press('End');
+    assert.equal((await values())[2][1],'2.00×');
+    await tap('关闭');
+    await wheel([0,120]);
+    assert.deepEqual((await log()).at(-1),{op:'wheel',x:0,y:240});
+    await touch('Start',[62,160],[162,160]);await touch('Move',[62,190],[162,190]);await touch('End');
+    assert.deepEqual(await log(),[{op:'wheel',x:0,y:-480}]);
+    await tap('虚拟鼠标');await tap('展开鼠标');
+    const [x,y]=await center('滚轮');
+    await touch('Start',[x,y]);await touch('Move',[x,y+30]);await touch('End');
+    assert.deepEqual(await log(),[{op:'wheel',x:0,y:480}]);
+    await tap('关闭鼠标');await settings();
+    assert.equal((await values())[2][1],'2.00×');
+    assert.ok(await page.evaluate(()=>[...controls.querySelectorAll('.setting')].every(el=>el.clientWidth>=el.scrollWidth)));
+    await page.evaluate(()=>controls.querySelector('[aria-label="滚动速度"]').focus());
+    await page.keyboard.press('Home');await tap('关闭');
+    await wheel([0,120],[0,120]);
+    assert.deepEqual((await log()).filter(c=>c.op==='wheel'),[{op:'wheel',x:0,y:120}]);
   });
 
   await t.test('the desktop remains interactive above the PC keyboard', async t => {

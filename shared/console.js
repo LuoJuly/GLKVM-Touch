@@ -51,8 +51,9 @@ function installConsole(approvedURL, practice, installBridge) {
     header {display:flex;align-items:center;justify-content:space-between;font-size:17px;font-weight:650}
     header button {width:40px;background:none}
     .panel>button,.setting {margin-top:6px;justify-content:flex-start;padding:0 12px;width:100%;gap:12px;min-height:46px}
-    .setting {padding:12px 4px 0;display:flex;align-items:center}
-    input {width:50%;accent-color:#ddd;flex:1}
+    .setting {padding:0 6px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+    .setting span {font-size:12px;text-align:right;min-width:42px;font-variant-numeric:tabular-nums;color:#c9ccd5}
+    input {min-width:0;width:50%;height:40px;margin:0;accent-color:#ddd;flex:1}
     .info {display:flex;justify-content:space-between;min-height:36px;align-items:center;
        gap:12px;color:#c9ccd5;padding:3px 6px;white-space:nowrap}
     .info span {font-variant-numeric:tabular-nums;white-space:normal;overflow-wrap:anywhere;text-align:right}
@@ -308,7 +309,11 @@ function installConsole(approvedURL, practice, installBridge) {
   function mousePoint(e) {
     point(e.clientX/innerWidth,e.clientY/innerHeight);
   }
-  let ignored=false, dragging=false, dragButtonDown=false, scrolling=false, scroll=0;
+  let ignored=false, dragging=false, dragButtonDown=false, scrolling=false, scroll=0, scrollGain=1;
+  let mouseWheelX=0, mouseWheelY=0, lastWheelTime=0;
+  function resetWheel() {
+    mouseWheelX=mouseWheelY=lastWheelTime=0;
+  }
   function palm(e) {
     if(!protect || e.pointerType!=='touch') return false;
     const edge=e.currentTarget===touch ?
@@ -329,11 +334,18 @@ function installConsole(approvedURL, practice, installBridge) {
     dragging=scrolling=ignored=false;
     fingers.clear();
     scroll=0;
+    resetWheel();
   }
+  // Bound a single report to eight notches. Drop excess instead of replaying
+  // it after the user stops scrolling.
+  const ticks=value=>clamp(Math.trunc(value),-8,8) || 0;
   function wheel(dy) {
-    scroll+=dy;
-    const ticks = Math.trunc(scroll/14);
-    if(ticks) {send('wheel',{x:0,y:120*ticks}); scroll-=ticks*14;}
+    scroll+=dy*scrollGain;
+    const steps=ticks(scroll/14);
+    if(steps) {
+      send('wheel',{x:0,y:120*steps});
+      scroll%=14;
+    }
   }
   touch.onpointerdown = e => {
     e.preventDefault();
@@ -428,11 +440,31 @@ function installConsole(approvedURL, practice, installBridge) {
     else if(fingers.has(e.pointerId)) cancelGesture();
   };
   touch.oncontextmenu=e=>e.preventDefault();
+  // Precision trackpads arrive as small pixel deltas. Preserve a normal
+  // mouse notch (48–120 px), coalesced notches and independent X/Y motion.
+  function wheelUnits(delta,mode) {
+    if(mode===2) return delta*8;
+    if(mode===1) return delta/3;
+    const size=Math.abs(delta);
+    return Math.sign(delta)*(size<48 ? size/48 : Math.max(1,size/120));
+  }
   touch.onwheel=e=>{
     e.preventDefault();
     if(!acceptsMouse() || (!e.deltaX && !e.deltaY)) return;
+    const mode=e.deltaMode;
+    if(!Number.isFinite(e.deltaX) || !Number.isFinite(e.deltaY)) return;
+    if(e.timeStamp-lastWheelTime>350) resetWheel();
+    lastWheelTime=e.timeStamp;
+    if(mouseWheelX*e.deltaX<0) mouseWheelX=0;
+    if(mouseWheelY*e.deltaY<0) mouseWheelY=0;
+    mouseWheelX+=wheelUnits(e.deltaX,mode)*scrollGain;
+    mouseWheelY+=wheelUnits(e.deltaY,mode)*scrollGain;
+    const dx=ticks(mouseWheelX), dy=ticks(mouseWheelY);
+    if(!dx && !dy) return;
+    mouseWheelX%=1;
+    mouseWheelY%=1;
     mousePoint(e);
-    send('wheel',{x:Math.sign(e.deltaX)*120,y:Math.sign(e.deltaY)*120});
+    send('wheel',{x:dx*120,y:dy*120});
   };
   const head=make('div',pad);
   const grip=button(head,'移动指针',null);
@@ -555,7 +587,7 @@ function installConsole(approvedURL, practice, installBridge) {
   const modifiers=new Set();
   let cancelHold=()=>{};
   // A second contact could move focus to a different field while a key repeats.
-  addEventListener('pointerdown',()=>cancelHold(),true);
+  addEventListener('pointerdown',()=>{cancelHold();resetWheel();},true);
   addEventListener('resize',()=>cancelHold());
   function closeKeyboard() {
     keyboard.hidden=true;
@@ -773,6 +805,23 @@ function installConsole(approvedURL, practice, installBridge) {
     };
     refreshStatus();
   }
+  function slider(label,min,max,step,value,format,change) {
+    const row=make('label',panel,'setting',label);
+    const input=make('input',row);
+    const output=make('span',row);
+    input.type='range';
+    input.min=min;
+    input.max=max;
+    input.step=step;
+    input.value=value;
+    input.setAttribute('aria-label',label);
+    const display=()=>{
+      output.textContent=format(input.valueAsNumber);
+      input.setAttribute('aria-valuetext',output.textContent);
+    };
+    display();
+    input.oninput=()=>{display();change(input.valueAsNumber);};
+  }
   function openPanel(title) {
     stopExternal();
     cancelGesture();
@@ -810,16 +859,13 @@ function installConsole(approvedURL, practice, installBridge) {
         else make('p',panel,null,'请先解锁并关闭虚拟鼠标，再切换触控方式。');
         toggle('settings','防误触',protect,()=>{protect=!protect;});
         toggle('down','工具栏 6 秒后收起',autoFold,()=>{autoFold=!autoFold;scheduleFold();});
-        const opacity=make('input',make('label',panel,'setting','鼠标不透明度'));
-        opacity.type='range';opacity.min='.3';opacity.max='1';opacity.step='.01';
-        opacity.value=pad.dataset.opacity || '.74';
-        opacity.oninput=()=>{
-          pad.dataset.opacity=opacity.value;
-          pad.style.setProperty('--white','rgba(255,255,255,'+opacity.value+')');
-        };
-        const speed=make('input',make('label',panel,'setting','指针速度'));
-        speed.type='range'; speed.min='.35';speed.max='2.2';speed.step='.05';speed.value=String(gain);
-        speed.oninput=()=>{gain=Number(speed.value);};
+        slider('鼠标不透明度',.3,1,.01,pad.dataset.opacity || .74,n=>Math.round(n*100)+'%',n=>{
+          pad.dataset.opacity=n;
+          pad.style.setProperty('--white','rgba(255,255,255,'+n+')');
+        });
+        const factor=n=>n.toFixed(2)+'×';
+        slider('指针速度',.35,2.2,.05,gain,factor,n=>{gain=n;});
+        slider('滚动速度',.5,2,.25,scrollGain,factor,n=>{scrollGain=n;});
       } else {
         make('p',panel,null,'轻点桌面直接点击，长按或双指轻点右击。双指上下滑动滚屏。');
         make('p',panel,null,'在触控板模式下滑动移动指针，轻点在指针处点击。虚拟鼠标可用九点区移动，展开后长按 L 拖动。');
@@ -966,6 +1012,7 @@ function installConsole(approvedURL, practice, installBridge) {
       // Never split a held chord between the webpage and the HID socket.
       if((channel==='connected')!==(message.hidStatus==='connected')) {
         cancelHold();
+        resetWheel();
         if(heldUsages.size) stopExternal();
       }
       channel=message.hidStatus;
