@@ -85,7 +85,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     let loader = UIActivityIndicatorView(style: .medium)
     private(set) var console: Console?
-    private var directTouch = false
+    private var directTouch = true
     private(set) var lockedDisplay = false
     private var directTouchBeforeLock = false
     private var directLongPressActive = false
@@ -507,7 +507,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
     }
     private func updateNativeCursor() {
-        guard trimView == nil, let site = console, site.ready, !site.loading,
+        guard trimView == nil, !directTouch, !lockedDisplay, !trackpad.isHidden,
+              let site = console, site.ready, !site.loading,
               site.isDesktopActive else {
             cursor.isHidden = true
             return
@@ -605,6 +606,9 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     func start(_ practice: Bool, local: URL? = nil, relay: URL? = nil,
                deviceIdentity: DeviceCredentialIdentity? = nil, desktopOverride: Bool = false) {
         stop()
+        directTouch = true
+        restoreDirectAfterMouse = false
+        directTouchBeforeLock = false
         pointer = CGPoint(x: 0.5, y: 0.5)
         initialPointerPending = true
         clearManualTrim()
@@ -1067,7 +1071,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         restoreDirectAfterMouse = false
         closeKeyboardPanel()
         initialPointerPending = false
-        directTouch = false
+        directTouch = true
         clearManualTrim()
         mouseFeedback.clear()
         console?.close(); console = nil
@@ -1326,7 +1330,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         guard let site = console else { return }
         initialPointerPending = false
         clearManualTrim()
-        directTouch = false
         let bounds = pointerBounds
         pointer = CGPoint(x: bounds.midX, y: bounds.midY)
         clampPointer()

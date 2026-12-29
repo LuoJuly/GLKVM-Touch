@@ -288,6 +288,7 @@ final class TouchTests: XCTestCase {
         })()
         """)
         root.view.layoutIfNeeded()
+        root.toggleDirectTouch()
         let baseShown = await waitUntil { !root.cursor.isHidden && !root.trackpad.isHidden }
         XCTAssertTrue(baseShown)
         let container = site.container.frame
@@ -472,6 +473,7 @@ final class TouchTests: XCTestCase {
         let directLayout = try XCTUnwrap(site.desktopPresentation)
         root.toggleDirectTouch()
         XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
         let directPoint = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: directLayout,
                                                         requireOverlayHit: true))
         let beforeDirect = await stableEventCount(web)
@@ -483,10 +485,10 @@ final class TouchTests: XCTestCase {
         assertSingleClick(directFresh, at: directLayout.inverseHost(directPoint))
         XCTAssertEqual(root.pointer.x, directPoint.x / site.container.bounds.width, accuracy: 0.002)
         XCTAssertEqual(root.pointer.y, directPoint.y / site.container.bounds.height, accuracy: 0.002)
-        XCTAssertEqual(root.cursor.tipPosition.x, rootDirect.x, accuracy: 1)
-        XCTAssertEqual(root.cursor.tipPosition.y, rootDirect.y, accuracy: 1)
+        XCTAssertTrue(root.cursor.isHidden)
         root.toggleDirectTouch()
         XCTAssertFalse(root.trackpad.isHidden)
+        XCTAssertFalse(root.cursor.isHidden)
 
         let defaults = UserDefaults.standard
         let savedLoupe = defaults.object(forKey: "trackpadLoupe")
@@ -519,6 +521,7 @@ final class TouchTests: XCTestCase {
         let site = try XCTUnwrap(root.console)
         let web = try await loaded(site)
         root.view.layoutIfNeeded()
+        root.toggleDirectTouch()
         let baseShown = await waitUntil { !root.cursor.isHidden && !root.trackpad.isHidden }
         XCTAssertTrue(baseShown)
         let baseInk = root.cursor.inkSize
@@ -601,6 +604,7 @@ final class TouchTests: XCTestCase {
         let site = try XCTUnwrap(root.console)
         let web = try await loaded(site)
         root.view.layoutIfNeeded()
+        root.toggleDirectTouch()
         let baseShown = await waitUntil { !root.cursor.isHidden && !root.trackpad.isHidden }
         XCTAssertTrue(baseShown)
         let fixture = try await web.evaluateJavaScript("""
@@ -934,8 +938,8 @@ final class TouchTests: XCTestCase {
             root.stop()
             root.view.layoutIfNeeded()
         }
-        root.toggleDirectTouch()
         XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
         XCTAssertTrue(root.menu.isHidden)
         XCTAssertTrue(root.exit.isHidden)
         let containerSize = site.container.bounds.size
@@ -950,10 +954,7 @@ final class TouchTests: XCTestCase {
         assertSingleClick(fresh, at: layout.inverseHost(point))
         XCTAssertEqual(root.pointer.x, point.x / containerSize.width, accuracy: 0.002)
         XCTAssertEqual(root.pointer.y, point.y / containerSize.height, accuracy: 0.002)
-        XCTAssertFalse(root.cursor.isHidden)
-        XCTAssertEqual(root.cursor.tipPosition.x, rootPoint.x, accuracy: 1)
-        XCTAssertEqual(root.cursor.tipPosition.y, rootPoint.y, accuracy: 1)
-        XCTAssertEqual(root.cursor.inkSize, CGSize(width: 12, height: 20))
+        XCTAssertTrue(root.cursor.isHidden)
         XCTAssertNil(root.presentedViewController)
 
         let repeatedHit = try XCTUnwrap(root.view.hitTest(rootPoint, with: nil) as? DesktopTouchOverlay)
@@ -996,9 +997,8 @@ final class TouchTests: XCTestCase {
             return current.zoom == 1 && abs(current.effectivePan.x) < 0.01 && abs(current.effectivePan.y) < 0.01
         }
         XCTAssertTrue(reset)
-        XCTAssertFalse(root.trackpad.isHidden)
-        root.toggleDirectTouch()
         XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
         let visible = site.visibleBounds
         let trim = CGRect(x: visible.minX + visible.width * 0.25,
                           y: visible.minY + visible.height * 0.25,
@@ -1064,8 +1064,8 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(site.overlay.gestureRecognizers?.contains {
             $0 is IndirectPointerGestureRecognizer
         } ?? false)
-        if !root.trackpad.isHidden { root.toggleDirectTouch() }
         XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
 
         let blackPoint = CGPoint(x: containerSize.width / 2, y: 2)
         let blackRootPoint = site.container.convert(blackPoint, to: root.view)
@@ -1110,8 +1110,8 @@ final class TouchTests: XCTestCase {
             root.stop()
             root.view.layoutIfNeeded()
         }
-        root.toggleDirectTouch()
         XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
         site.applyDesktopView(zoom: 3, pan: CGPoint(x: 160, y: 0))
         let zoomed = await waitUntil(3) {
             guard let layout = site.desktopPresentation else { return false }
@@ -1147,9 +1147,8 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(root.hardware.frame, site.container.frame)
         XCTAssertEqual(root.trackpad.frame, site.container.frame)
         XCTAssertEqual(site.container.frame.maxY, keysFrame.minY, accuracy: 1)
-        if !root.cursor.isHidden {
-            XCTAssertLessThanOrEqual(root.cursor.frame.maxY, keysFrame.minY + 1)
-        }
+        XCTAssertTrue(root.cursor.isHidden)
+        XCTAssertTrue(root.trackpad.isHidden)
         let currentLayout = try XCTUnwrap(site.desktopPresentation)
         let desktopPoint = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: currentLayout,
             requireOverlayHit: true))
@@ -1369,6 +1368,9 @@ final class TouchTests: XCTestCase {
             root.stop()
             root.view.layoutIfNeeded()
         }
+        root.toggleDirectTouch()
+        let trackpadShown = await waitUntil(3) { !root.trackpad.isHidden && !root.cursor.isHidden }
+        XCTAssertTrue(trackpadShown)
         let visible = await waitUntil(3) { !root.floating.isHidden }
         XCTAssertTrue(visible)
         XCTAssertTrue(root.floating.isExpanded)
@@ -1402,8 +1404,12 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.trackpad.controllerVisible)
         lockButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(lockButton.accessibilityValue, "已锁定")
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
         lockButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(lockButton.accessibilityValue, "已解锁")
+        XCTAssertFalse(root.trackpad.isHidden)
+        XCTAssertFalse(root.cursor.isHidden)
         let togglePoint = toggle.convert(CGPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: root.view)
         let toggleHit = try XCTUnwrap(root.view.hitTest(togglePoint, with: nil))
         XCTAssertTrue(toggleHit.isDescendant(of: root.floating))
@@ -1594,6 +1600,9 @@ final class TouchTests: XCTestCase {
         let site = try XCTUnwrap(root.console)
         let web = try await loaded(site)
         root.view.layoutIfNeeded()
+        root.toggleDirectTouch()
+        let usable = await waitUntil { !root.cursor.isHidden && !root.trackpad.isHidden }
+        XCTAssertTrue(usable)
         let visible = site.visibleBounds
         XCTAssertGreaterThan(visible.width, 0)
         let shown = await waitUntil { !root.cursor.isHidden }
@@ -1681,6 +1690,11 @@ final class TouchTests: XCTestCase {
             root.stop()
             root.view.layoutIfNeeded()
         }
+        root.toggleDirectTouch()
+        let interactiveTrackpad = await waitUntil {
+            !root.trackpad.isHidden && !root.cursor.isHidden && root.trackpad.portraitMargin
+        }
+        XCTAssertTrue(interactiveTrackpad)
         XCTAssertTrue(root.trackpad.portraitMargin)
         XCTAssertTrue(root.trackpad.isHintVisible)
         XCTAssertFalse(root.trackpad.isHidden)
@@ -1727,6 +1741,9 @@ final class TouchTests: XCTestCase {
     func testTrackpadControllerMirrorsLeftHandedClampsEdgesAndSummarizesGestures() async throws {
         let (root, _, _, _) = try await startLivePracticeDesktop(fullBleed: true)
         defer { root.stop(); root.view.layoutIfNeeded() }
+        root.toggleDirectTouch()
+        let trackpadShown = await waitUntil { !root.trackpad.isHidden && !root.cursor.isHidden }
+        XCTAssertTrue(trackpadShown)
         root.centerPointer()
         root.refresh()
         let container = try XCTUnwrap(root.console?.container).bounds.size
@@ -1813,7 +1830,7 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.trackpad.isInteracting)
     }
 
-    func testHomePracticeStartsLiveTrackpad() async throws {
+    func testHomePracticeStartsDirectTouchAndSwitchesToTrackpad() async throws {
         let root = try desktop()
         root.stop()
         root.view.layoutIfNeeded()
@@ -1827,8 +1844,107 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(site.practice)
         _ = try await loaded(site)
         root.view.layoutIfNeeded()
-        let shown = await waitUntil { site.isDesktopActive && !root.trackpad.isHidden && !root.cursor.isHidden }
-        XCTAssertTrue(shown)
+        let direct = await waitUntil {
+            site.isDesktopActive && root.trackpad.isHidden && root.cursor.isHidden
+        }
+        XCTAssertTrue(direct)
+        root.toggleDirectTouch()
+        let trackpad = await waitUntil { !root.trackpad.isHidden && !root.cursor.isHidden }
+        XCTAssertTrue(trackpad)
+    }
+
+    func testDirectTouchCursorVirtualMouseLockAndSessionReset() async throws {
+        let (root, _, _, _) = try await startLivePracticeDesktop(fullBleed: false)
+        defer {
+            if let presented = root.presentedViewController { presented.dismiss(animated: false) }
+            root.stop()
+            root.view.layoutIfNeeded()
+        }
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
+        XCTAssertFalse(root.trackpad.controllerVisible)
+
+        root.toggleDirectTouch()
+        let trackpadShown = await waitUntil(3) { !root.trackpad.isHidden && !root.cursor.isHidden }
+        XCTAssertTrue(trackpadShown)
+        root.toggleDirectTouch()
+        let directRestored = await waitUntil(3) { root.trackpad.isHidden && root.cursor.isHidden }
+        XCTAssertTrue(directRestored)
+
+        root.view.layoutIfNeeded()
+        let mouseButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse",
+                                                 in: root.pointerTools))
+        mouseButton.sendActions(for: .touchUpInside)
+        let mouseOpened = await waitUntil(3) {
+            root.trackpad.controllerVisible && !root.trackpad.isHidden && !root.cursor.isHidden
+        }
+        XCTAssertTrue(mouseOpened)
+        XCTAssertFalse(root.trackpad.expanded)
+        let dockButton = try XCTUnwrap(findView(UIButton.self, id: "trackpadDock", in: root.trackpad))
+        dockButton.sendActions(for: .touchUpInside)
+        let mouseDocked = await waitUntil(3) {
+            !root.trackpad.controllerVisible && root.trackpad.isHidden && root.cursor.isHidden
+        }
+        XCTAssertTrue(mouseDocked)
+
+        root.toggleDirectTouch()
+        let trackpadAgain = await waitUntil(3) { !root.trackpad.isHidden && !root.cursor.isHidden }
+        XCTAssertTrue(trackpadAgain)
+        mouseButton.sendActions(for: .touchUpInside)
+        let mouseOpenedFromTrackpad = await waitUntil(3) {
+            root.trackpad.controllerVisible && !root.cursor.isHidden
+        }
+        XCTAssertTrue(mouseOpenedFromTrackpad)
+        dockButton.sendActions(for: .touchUpInside)
+        let trackpadPreserved = await waitUntil(3) {
+            !root.trackpad.controllerVisible && !root.trackpad.isHidden && !root.cursor.isHidden
+        }
+        XCTAssertTrue(trackpadPreserved)
+
+        let lockButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingLock",
+                                                in: root.pointerTools))
+        lockButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(root.lockedDisplay)
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
+        lockButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(root.lockedDisplay)
+        let trackpadAfterUnlock = await waitUntil(3) {
+            !root.trackpad.isHidden && !root.cursor.isHidden
+        }
+        XCTAssertTrue(trackpadAfterUnlock)
+
+        root.toggleDirectTouch()
+        let directAfterUnlock = await waitUntil(3) {
+            root.trackpad.isHidden && root.cursor.isHidden
+        }
+        XCTAssertTrue(directAfterUnlock)
+        lockButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(root.lockedDisplay)
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
+        lockButton.sendActions(for: .touchUpInside)
+        XCTAssertFalse(root.lockedDisplay)
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
+
+        root.toggleDirectTouch()
+        let trackpadBeforeStop = await waitUntil(3) {
+            !root.trackpad.isHidden && !root.cursor.isHidden
+        }
+        XCTAssertTrue(trackpadBeforeStop)
+        root.stop()
+        root.view.layoutIfNeeded()
+        XCTAssertTrue(root.trackpad.isHidden)
+        XCTAssertTrue(root.cursor.isHidden)
+        root.start(true, desktopOverride: true)
+        let nextSite = try XCTUnwrap(root.console)
+        _ = try await loaded(nextSite)
+        root.view.layoutIfNeeded()
+        let newSessionDirect = await waitUntil(5) {
+            nextSite.isDesktopActive && root.trackpad.isHidden && root.cursor.isHidden
+        }
+        XCTAssertTrue(newSessionDirect)
     }
 
     func testPractice() async throws {
