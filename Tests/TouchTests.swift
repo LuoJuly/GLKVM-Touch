@@ -322,10 +322,10 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(root.trackpad.capsuleFrame.contains(root.trackpad.expandButtonFrame))
         let pointerLocal = CGPoint(x: root.pointer.x * container.width,
                                    y: root.pointer.y * container.height)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midX, pointerLocal.x + 62, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midY, pointerLocal.y + 41, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.minX - pointerLocal.x, 4, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.minY - pointerLocal.y, 5, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, pointerLocal.x + 60, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, pointerLocal.y + 39, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.minX - pointerLocal.x, 2, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.minY - pointerLocal.y, 3, accuracy: 1)
         let pointerInController = root.trackpad.convert(root.cursor.tipPosition, from: root.view)
         XCTAssertFalse(root.trackpad.controllerFrame.contains(pointerInController))
 
@@ -1766,21 +1766,18 @@ final class TouchTests: XCTestCase {
             XCTFail("missing trackpadDock button", file: file, line: line)
             return
         }
-        XCTAssertEqual(dock.bounds.size, CGSize(width: 38, height: 44), file: file, line: line)
+        XCTAssertEqual(dock.bounds.size, CGSize(width: 44, height: 44), file: file, line: line)
         XCTAssertEqual(dock.backgroundColor, UIColor.clear, file: file, line: line)
         XCTAssertNotNil(dock.accessibilityLabel, file: file, line: line)
         XCTAssertTrue(dock.accessibilityTraits.contains(.button), file: file, line: line)
         let dockFrame = trackpad.convert(dock.bounds, from: dock)
-        XCTAssertTrue(trackpad.controllerFrame.contains(dockFrame), file: file, line: line)
+        XCTAssertTrue(trackpad.occupiedControlFrame.contains(dockFrame), file: file, line: line)
         XCTAssertTrue(dockFrame.intersection(trackpad.movementPadFrame).isEmpty, file: file, line: line)
-        XCTAssertTrue(dockFrame.intersection(trackpad.expandButtonFrame).isEmpty, file: file, line: line)
-        XCTAssertTrue(dockFrame.intersection(trackpad.capsuleFrame).isEmpty, file: file, line: line)
-        XCTAssertEqual(dockFrame.minY, trackpad.controllerFrame.minY, accuracy: 0.5, file: file, line: line)
-        if leftHanded {
-            XCTAssertEqual(dockFrame.minX, trackpad.controllerFrame.minX, accuracy: 0.5, file: file, line: line)
-        } else {
-            XCTAssertEqual(dockFrame.maxX, trackpad.controllerFrame.maxX, accuracy: 0.5, file: file, line: line)
-        }
+        let overlap = dockFrame.intersection(trackpad.expandButtonFrame)
+        XCTAssertFalse(overlap.isEmpty, file: file, line: line)
+        let chevronPoint = CGPoint(x: overlap.midX, y: overlap.midY)
+        XCTAssertEqual(trackpad.hitTest(chevronPoint, with: nil)?.accessibilityIdentifier,
+                       "trackpadControllerExpand", file: file, line: line)
         guard let visuals = dockVisualRects(trackpad, dock) else {
             XCTFail("missing dock shape layers", file: file, line: line)
             return
@@ -1794,16 +1791,12 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(markCenter.x, diskCenter.x, accuracy: 0.01, file: file, line: line)
         XCTAssertEqual(markCenter.y, diskCenter.y, accuracy: 0.01, file: file, line: line)
         XCTAssertTrue(dockFrame.insetBy(dx: -0.01, dy: -0.01).contains(diskFrame), file: file, line: line)
-        XCTAssertTrue(diskFrame.intersection(trackpad.capsuleFrame).isEmpty, file: file, line: line)
-        if leftHanded {
-            XCTAssertEqual(diskCenter.x, trackpad.capsuleFrame.minX - 10, accuracy: 0.5, file: file, line: line)
-            XCTAssertEqual(diskFrame.maxX, trackpad.capsuleFrame.minX, accuracy: 0.5, file: file, line: line)
-        } else {
-            XCTAssertEqual(diskCenter.x, trackpad.capsuleFrame.maxX + 10, accuracy: 0.5, file: file, line: line)
-            XCTAssertEqual(diskFrame.minX, trackpad.capsuleFrame.maxX, accuracy: 0.5, file: file, line: line)
-        }
-        XCTAssertEqual(diskCenter.y, trackpad.capsuleFrame.minY + 10, accuracy: 0.5, file: file, line: line)
-        XCTAssertEqual(diskFrame.minY, trackpad.capsuleFrame.minY, accuracy: 0.5, file: file, line: line)
+        let expectedX = leftHanded ? trackpad.capsuleFrame.minX + 6 : trackpad.capsuleFrame.maxX - 6
+        XCTAssertEqual(diskCenter.x, expectedX, accuracy: 0.5, file: file, line: line)
+        XCTAssertEqual(diskCenter.y, trackpad.capsuleFrame.minY + 4, accuracy: 0.5, file: file, line: line)
+        XCTAssertTrue(trackpad.hitTest(diskCenter, with: nil) === dock, file: file, line: line)
+        let upperEdge = CGPoint(x: diskCenter.x, y: diskFrame.minY + 1)
+        XCTAssertTrue(trackpad.hitTest(upperEdge, with: nil) === dock, file: file, line: line)
         XCTAssertTrue(diskFrame.intersection(trackpad.expandButtonFrame).isEmpty, file: file, line: line)
         XCTAssertTrue(diskFrame.intersection(trackpad.movementPadFrame).isEmpty, file: file, line: line)
     }
@@ -1823,8 +1816,8 @@ final class TouchTests: XCTestCase {
             let dock = try XCTUnwrap(findView(UIButton.self, id: "trackpadDock", in: trackpad))
             let before = try XCTUnwrap(dockVisualRects(trackpad, dock))
             XCTAssertEqual(trackpad.capsuleFrame.midX,
-                           pointer.x + (leftHanded ? -62 : 62), accuracy: 0.5)
-            XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 41, accuracy: 0.5)
+                           pointer.x + (leftHanded ? -60 : 60), accuracy: 0.5)
+            XCTAssertEqual(trackpad.capsuleFrame.midY, pointer.y + 39, accuracy: 0.5)
             let capsuleBeforeExpand = trackpad.capsuleFrame
             trackpad.toggleExpanded()
             assertDockClearOfSurfaces(trackpad, leftHanded: leftHanded)
@@ -1943,12 +1936,12 @@ final class TouchTests: XCTestCase {
                              y: root.pointer.y * container.height)
         root.trackpad.setControllerVisible(true)
         root.trackpad.cancel(fold: true)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x + 62, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 41, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x + 60, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 39, accuracy: 1)
         root.trackpad.leftHanded = true
         root.refresh()
-        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x - 62, accuracy: 1)
-        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 41, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x - 60, accuracy: 1)
+        XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 39, accuracy: 1)
         XCTAssertTrue(root.trackpad.controllerFrame.contains(root.trackpad.movementPadFrame))
         XCTAssertGreaterThan(root.trackpad.movementPadFrame.midX, root.trackpad.capsuleFrame.midX)
         XCTAssertLessThan(root.trackpad.expandButtonFrame.midX, root.trackpad.capsuleFrame.midX)

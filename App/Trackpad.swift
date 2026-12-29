@@ -96,11 +96,14 @@ private enum TrackpadAppearance {
 }
 
 private final class TrackpadDockButton: UIButton {
-    static let hitHeight: CGFloat = 44
+    static let hitSize: CGFloat = 44
     static let diskDiameter: CGFloat = 20
     static let markSize: CGFloat = 10
-    static let visualEdgeOffset: CGFloat = 10
-    static let visualTopOffset: CGFloat = 10
+    var expandTarget = CGRect.zero
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) && !expandTarget.contains(point)
+    }
 
     private let diskLayer = CAShapeLayer()
     private let markLayer = CAShapeLayer()
@@ -113,8 +116,8 @@ private final class TrackpadDockButton: UIButton {
     }
 
     var visualCenter: CGPoint {
-        CGPoint(x: leftHanded ? bounds.width - Self.visualEdgeOffset : Self.visualEdgeOffset,
-                y: Self.visualTopOffset)
+        let radius = Self.diskDiameter / 2
+        return CGPoint(x: leftHanded ? bounds.width - radius : radius, y: radius)
     }
 
     override init(frame: CGRect) {
@@ -559,6 +562,12 @@ final class ThumbScrollPad: UIControl {
 }
 
 private final class TrackpadSurfaceView: UIView {
+    var overflowHitFrame = CGRect.zero
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || overflowHitFrame.contains(point)
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
@@ -953,8 +962,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let pointer = pointerLocation?() ?? bounds.center
         let margin: CGFloat = 8
         let side: CGFloat = leftHanded ? -1 : 1
-        let offsetX: CGFloat = 62
-        let pointerGap: CGFloat = 5
+        let offsetX = capsuleSize.width / 2 + 2
+        let pointerGap: CGFloat = 3
         let cursorMargin: CGFloat = 2
         func trapsPointer(_ frame: CGRect) -> Bool {
             frame.insetBy(dx: -cursorMargin, dy: -cursorMargin).contains(pointer)
@@ -1010,10 +1019,6 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         dockButton.isHidden = onDock == nil
         dockButton.leftHanded = leftHanded
         let capsuleX = (controllerSize.width - capsuleSize.width) / 2
-        // Use only the existing side gutter so the close target never widens the mouse.
-        dockButton.frame = CGRect(x: leftHanded ? 0 : controllerSize.width - capsuleX, y: 0,
-                                  width: capsuleX, height: TrackpadDockButton.hitHeight)
-        dockButton.layoutIfNeeded()
         capsule.frame = CGRect(x: capsuleX, y: 0, width: capsuleSize.width, height: capsuleSize.height)
         if expanded {
             pill.frame = CGRect(x: (controllerSize.width - pillSize.width) / 2,
@@ -1049,6 +1054,19 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         rightControlFrame = convert(rightButton.bounds, from: rightButton)
         scrollControlFrame = convert(scrollPad.bounds, from: scrollPad)
         occupiedControlFrame = controllerFrame
+        controller.overflowHitFrame = .zero
+        if !dockButton.isHidden {
+            // Straddle the rounded corner opposite the pointer. The disk ends just above the chevron.
+            let centerX = leftHanded ? capsule.frame.minX + 6 : capsule.frame.maxX - 6
+            let side = TrackpadDockButton.hitSize
+            dockButton.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+            let center = dockButton.visualCenter
+            dockButton.frame.origin = CGPoint(x: centerX - center.x, y: capsule.frame.minY + 4 - center.y)
+            dockButton.expandTarget = dockButton.convert(expandButton.bounds, from: expandButton)
+            dockButton.layoutIfNeeded()
+            controller.overflowHitFrame = dockButton.frame
+            occupiedControlFrame = controllerFrame.union(convert(dockButton.bounds, from: dockButton))
+        }
         layoutLoupeIfNeeded()
     }
 
