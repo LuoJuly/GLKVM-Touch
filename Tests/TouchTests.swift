@@ -1127,7 +1127,19 @@ final class TouchTests: XCTestCase {
                 abs(layout.effectivePan.y) < 0.5
         }
         XCTAssertTrue(zoomed)
+        let taps = (site.overlay.gestureRecognizers ?? []).compactMap { $0 as? UITapGestureRecognizer }
+        let single = try XCTUnwrap(taps.first { $0.numberOfTapsRequired == 1 && $0.numberOfTouchesRequired == 1 })
+        let double = try XCTUnwrap(taps.first { $0.numberOfTapsRequired == 2 })
+        let right = try XCTUnwrap(taps.first { $0.numberOfTouchesRequired == 2 })
+        XCTAssertTrue(site.overlay.gestureRecognizer(single, shouldRequireFailureOf: double))
+        let oldLayout = try XCTUnwrap(site.desktopPresentation)
+        let oldPoint = try XCTUnwrap(overlayTapPoint(root: root, site: site, layout: oldLayout))
+        site.overlay.simulateScrollBegan(at: oldPoint)
         root.keyboard()
+        XCTAssertFalse(double.isEnabled)
+        XCTAssertTrue(single.isEnabled && right.isEnabled)
+        XCTAssertFalse(site.overlay.gestureRecognizer(single, shouldRequireFailureOf: double))
+        XCTAssertTrue(root.trackpad.keyboardPresented)
         let opened = await waitUntil(12) {
             guard let keys = root.keyboardPanel, keys.isViewLoaded, keys.view.window != nil,
                   let layout = site.desktopPresentation else { return false }
@@ -1178,10 +1190,23 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(keyHit === site.overlay)
         captureHierarchy("LiveCompactKeyboard", view: root.view)
         let containerSize = site.container.bounds.size
+        _ = try await web.evaluateJavaScript("""
+        window.addEventListener('keydown', e => window.__inputEvents.push({type:'keydown', code:e.code}),
+                                {capture:true, once:true});
+        true
+        """)
         let before = await stableEventCount(web)
         site.overlay.onSingleTap?(desktopPoint)
+        keyButton.sendActions(for: .touchUpInside)
+        let typed = await waitUntil(3) {
+            let events = try await self.inputEvents(web)
+            return events.dropFirst(before).contains { ($0["code"] as? String) == "KeyQ" }
+        }
+        XCTAssertTrue(typed)
         let fresh = await waitSingleClick(web, since: before)
         assertSingleClick(fresh, at: currentLayout.inverseHost(desktopPoint))
+        XCTAssertEqual(fresh.compactMap { $0["type"] as? String }.filter { $0 != "mousemove" },
+                       ["mousedown", "mouseup", "keydown"])
         XCTAssertEqual(root.pointer.x, desktopPoint.x / containerSize.width, accuracy: 0.002)
         XCTAssertEqual(root.pointer.y, desktopPoint.y / containerSize.height, accuracy: 0.002)
         XCTAssertTrue(root.keyboardPanel === keys)
@@ -1193,6 +1218,8 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(root.pointer.x, pointerBeforeKey.x, accuracy: 0.0001)
         XCTAssertEqual(root.pointer.y, pointerBeforeKey.y, accuracy: 0.0001)
         let close = try XCTUnwrap(findView(UIButton.self, id: "compactKeyboardClose", in: root.view))
+        let beforeDrag = await stableClickCount(web)
+        site.overlay.simulateLongPressBegan(at: desktopPoint)
         close.sendActions(for: .touchUpInside)
         let closed = await waitUntil(12) {
             guard root.keyboardPanel == nil, let layout = site.desktopPresentation else { return false }
@@ -1207,9 +1234,39 @@ final class TouchTests: XCTestCase {
                 abs(layout.effectivePan.y) < 0.5
         }
         XCTAssertTrue(closed)
+        XCTAssertTrue(double.isEnabled)
+        XCTAssertTrue(site.overlay.gestureRecognizer(single, shouldRequireFailureOf: double))
+        XCTAssertFalse(root.trackpad.keyboardPresented)
+        let afterDrag = await stableClickCount(web)
+        XCTAssertEqual(afterDrag - beforeDrag, 2, "Closing the keyboard must release a held drag exactly once")
         XCTAssertEqual(root.trackpad.frame, site.container.frame)
         XCTAssertEqual(root.hardware.frame, site.container.frame)
         XCTAssertNil(root.presentedViewController)
+    }
+
+    func testLockedKeyboardAllowsDesktopTapsBetweenFloatingButtons() async throws {
+        let (root, site, _, _) = try await startLivePracticeDesktop(fullBleed: true)
+        defer { root.stop() }
+        root.keyboard()
+        root.toggleLockedDisplay()
+        root.view.layoutIfNeeded()
+        let rail = root.floating
+        let surface = root.lockedSurface
+        let allowed = try XCTUnwrap(surface.isPointAllowed)
+        let buttons = rail.subviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+        for button in buttons {
+            XCTAssertFalse(allowed(surface.convert(button.center, from: rail)))
+        }
+        let layout = try XCTUnwrap(site.desktopPresentation)
+        let gaps = stride(from: CGFloat(1), to: rail.bounds.height, by: 1).map {
+            CGPoint(x: rail.bounds.maxX - 22, y: $0)
+        }
+        let gap = try XCTUnwrap(gaps.first { point in
+            rail.hitTest(point, with: nil) == nil &&
+                layout.contains(site.container.convert(point, from: rail)) &&
+                root.view.hitTest(root.view.convert(point, from: rail), with: nil) === surface
+        })
+        XCTAssertTrue(allowed(surface.convert(gap, from: rail)))
     }
 
     func testFloatingActionsWrapWhenKeyboardReducesHeight() throws {

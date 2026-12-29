@@ -1,6 +1,16 @@
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
+// Discard pending taps and active gestures tied to a previous desktop layout.
+// Leave disabled recognizers and external mouse capture alone.
+@MainActor
+func cancelDesktopGestures(_ gestures: [UIGestureRecognizer]) {
+    for gesture in gestures where gesture.isEnabled {
+        gesture.isEnabled = false
+        gesture.isEnabled = true
+    }
+}
+
 enum DesktopPressRules {
     static let dragDelay: TimeInterval = 0.16
     static let rightClickDelay: TimeInterval = 0.38
@@ -165,6 +175,7 @@ final class DesktopParallelScrollRecognizer: UIGestureRecognizer {
     var onBegan: ((CGPoint) -> Void)?
     var onChanged: ((CGPoint) -> Void)?
     var onEnded: (() -> Void)?
+    private var scrolling = false
     var canBegin: (() -> Bool)?
     private var tracked: [ObjectIdentifier: UITouch] = [:]
     private var baseCentroid = CGPoint.zero
@@ -202,6 +213,10 @@ final class DesktopParallelScrollRecognizer: UIGestureRecognizer {
         baseSpan = 0
         baseCentroid = .zero
         lastCentroid = .zero
+        if scrolling {
+            scrolling = false
+            onEnded?()
+        }
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -211,7 +226,6 @@ final class DesktopParallelScrollRecognizer: UIGestureRecognizer {
         }
         if wasActive {
             state = .cancelled
-            onEnded?()
             resetTracked()
             return
         }
@@ -245,6 +259,7 @@ final class DesktopParallelScrollRecognizer: UIGestureRecognizer {
             state = .began
             guard state == .began || state == .changed else { return }
             lastCentroid = center
+            scrolling = true
             onBegan?(center)
             return
         }
@@ -261,7 +276,6 @@ final class DesktopParallelScrollRecognizer: UIGestureRecognizer {
         if state == .began || state == .changed {
             guard tracked.count < 2 else { return }
             state = .ended
-            onEnded?()
             resetTracked()
         } else if state == .possible {
             if tracked.isEmpty { state = .failed }
@@ -272,7 +286,6 @@ final class DesktopParallelScrollRecognizer: UIGestureRecognizer {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         if state == .began || state == .changed {
             state = .cancelled
-            onEnded?()
         } else if state == .possible {
             state = .failed
         }

@@ -774,6 +774,15 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
     private let longPress = DesktopPressRecognizer(target: nil, action: nil)
+    private var keepDesktopTaps = false
+    var keyboardPresented = false {
+        didSet {
+            guard oldValue != keyboardPresented else { return }
+            // The keyboard can remove the room for the hint without changing how taps work.
+            keepDesktopTaps = keyboardPresented && portraitMargin
+            doubleTap.isEnabled = !keyboardPresented
+        }
+    }
     var mouseFeedback: ((MouseAction) -> Void)? {
         didSet { longPress.feedback = mouseFeedback }
     }
@@ -955,7 +964,6 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         doubleTap.numberOfTouchesRequired = 1
         doubleTap.delegate = self
         addGestureRecognizer(doubleTap)
-        singleTap.require(toFail: doubleTap)
         doubleTap.require(toFail: twoFingerTap)
         twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
@@ -1196,6 +1204,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === singleTap && otherGestureRecognizer === doubleTap && !keyboardPresented
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
         false
     }
@@ -1316,7 +1329,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             relativeGestureSteps += 1
         case .ended, .cancelled, .failed:
             let translation = gesture.translation(in: self)
-            if translation != .zero {
+            if gesture.state == .ended, translation != .zero {
                 handleRelative(delta: translation, timestamp: ProcessInfo.processInfo.systemUptime)
                 gesture.setTranslation(.zero, in: self)
                 relativeGestureSteps += 1
@@ -1346,7 +1359,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     func handleTap(double: Bool, at point: CGPoint? = nil) {
         guard !longPressHeld, !isScrollActive else { return }
-        if let point, portraitMargin, visibleDesktopFrame.contains(point),
+        if let point, portraitMargin || keepDesktopTaps, visibleDesktopFrame.contains(point),
            (!controllerVisible || !controllerFrame.contains(point)) {
             onDirectTap?(point, double ? 2 : 1)
         } else {
@@ -1690,6 +1703,12 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             updateExpandButton()
             cancelIdleFold()
         }
+    }
+
+    func cancelForKeyboardChange() {
+        cancelDesktopGestures([singleTap, doubleTap, twoFingerTap, longPress,
+                               relativePan, pinch, threeFingerPan, parallelScroll])
+        cancel(fold: !keyboardPresented)
     }
 
     func cancel(fold: Bool = true) {

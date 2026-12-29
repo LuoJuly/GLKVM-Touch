@@ -236,6 +236,19 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     private var threeFingerActive = false
     private var scrollActive = false
 
+    // While typing, send each tap on release so a key cannot overtake the focus click.
+    // Two quick taps still deliver two clicks, with their original locations and timing.
+    var keyboardPresented = false {
+        didSet { doubleTap.isEnabled = !keyboardPresented }
+    }
+
+    func cancelTouches() {
+        cancelDesktopGestures([tap, doubleTap, twoFingerTap, longPress, pinch, threeFingerPan, parallelScroll])
+        pinchActive = false
+        threeFingerActive = false
+        scrollActive = false
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -250,7 +263,6 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
         doubleTap.numberOfTapsRequired = 2
         doubleTap.numberOfTouchesRequired = 1
         addGestureRecognizer(doubleTap)
-        tap.require(toFail: doubleTap)
         longPress.addTarget(self, action: #selector(handleLongPress(_:)))
         addGestureRecognizer(longPress)
         tap.require(toFail: longPress)
@@ -295,6 +307,11 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         !(physicalCaptureActive && touch.type == .indirectPointer)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === tap && otherGestureRecognizer === doubleTap && !keyboardPresented
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

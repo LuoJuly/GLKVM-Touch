@@ -1500,18 +1500,19 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         if isNativeTransport, let view = nativeSession?.videoView { view.isHidden = true }
         if !overlay.isHidden { overlay.isHidden = true }
         if overlay.isUserInteractionEnabled { overlay.isUserInteractionEnabled = false }
+        clearDesktopGestureState()
+    }
+    func cancelDesktopInteraction() {
+        overlay.cancelTouches()
+        clearDesktopGestureState()
+    }
+    private func clearDesktopGestureState() {
         pinchActive = false
         panActive = false
         ignorePan = false
         pinchAnchor = nil
-        if directLongPressActive {
-            directLongPressActive = false
-            onDirectLongPressEnded?()
-        }
-        if directScrollActive {
-            directScrollActive = false
-            onDirectScrollEnded?()
-        }
+        overlayLongPressEnded()
+        overlayScrollEnded()
     }
     private func applyActive(_ layout: DesktopPresentation, size: CGSize, updateWebViews: Bool) {
         let rect = CGRect(origin: .zero, size: size)
