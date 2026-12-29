@@ -16,11 +16,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    func applyTheme(_ theme: AppTheme) {
+        ThemeManager.apply(theme, to: window)
+    }
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         Diagnostics.shared.record(.launch)
         let win = UIWindow(windowScene: scene)
         win.rootViewController = Desktop()
+        ThemeManager.apply(ThemeManager.current, to: win)
         win.makeKeyAndVisible()
         window = win
     }
@@ -34,7 +38,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 }
 
-func textLabel(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight = .regular, _ color: UIColor = .white) -> UILabel {
+func textLabel(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight = .regular, _ color: UIColor = ThemePalette.text) -> UILabel {
     let v = UILabel()
     v.font = .systemFont(ofSize: size, weight: weight)
     v.textColor = color
@@ -97,11 +101,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     lazy var exit = action("rectangle.portrait.and.arrow.right", "退出控制台") { [weak self] in self?.stop() }
     lazy var menu = action("line.3.horizontal", "菜单") { [weak self] in self?.showMenu() }
     override var prefersStatusBarHidden: Bool { console != nil }
-    override var preferredStatusBarStyle: UIStatusBarStyle { .darkContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .default }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = ink
+        view.backgroundColor = ThemePalette.background
         prefs.register(defaults: ["trackpadSpeed": 1.0,"trackpadScrollSpeed": 1.0,
                                   "trackpadLeftHanded": false,"trackpadLoupe": true])
         view.addSubview(home)
@@ -123,10 +127,13 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             b.layer.cornerRadius = 22; b.layer.cornerCurve = .circular; b.clipsToBounds = true
             b.backgroundColor = UIColor(white:0.14,alpha:0.86)
         }
-        exit.configuration?.baseForegroundColor = .systemPink
-        message.backgroundColor = ink.withAlphaComponent(0.95)
+        exit.configuration?.baseForegroundColor = ThemePalette.danger
+        message.backgroundColor = ThemePalette.card.withAlphaComponent(0.96)
+        message.textColor = ThemePalette.text
         message.textAlignment = .center
         message.layer.cornerRadius = 14
+        message.layer.borderWidth = 0.7
+        message.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
         message.clipsToBounds = true
         message.isHidden = true
         message.isUserInteractionEnabled = false
@@ -145,6 +152,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             guard let self else { return }
             self.floating.setExpanded(false, animated: true)
             self.showMenu()
+        }
+        floating.onLock = { [weak self] in
+            guard let self else { return }
+            self.floating.setExpanded(false, animated: true)
+            self.toggleLockedDisplay()
         }
         floating.onExpansionChanged = { [weak self] _ in self?.layoutFloating(animated: true) }
         [hardware, trackpad, cursor, exit, menu, floating, message, loader].forEach(view.addSubview)
@@ -209,6 +221,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         blank.delegate = self
         view.addGestureRecognizer(blank)
         blankMenuGesture = blank
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged(_:)),
+                                               name: .appThemeChanged, object: nil)
         lockedSurface.isHidden = true
         lockedSurface.isUserInteractionEnabled = false
         lockedSurface.isPointAllowed = { [weak self] point in self?.lockedPointAllowed(point) ?? false }
@@ -225,6 +239,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         lockedSurface.onZoomEnded = { [weak self] in self?.lockedZoomEnded() }
         lockedSurface.onThreeSwipe = { [weak self] swipe in self?.lockedThreeSwipe(swipe) }
         lockedSurface.onFourSwipe = { [weak self] swipe in self?.lockedFourSwipe(swipe) }
+        refresh()
+    }
+    @objc private func themeChanged(_ notification: Notification) {
+        message.backgroundColor = ThemePalette.card.withAlphaComponent(0.96)
+        message.textColor = ThemePalette.text
+        message.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
         refresh()
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -938,11 +958,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         applyInitialPointerIfNeeded()
         clampPointer()
         let connected = console != nil
-        view.backgroundColor = connected ? .black : UIColor(white:0.977,alpha:1)
+        view.backgroundColor = connected ? .black : ThemePalette.background
         setNeedsStatusBarAppearanceUpdate()
         home.isHidden = connected
-        exit.isHidden = !connected || liveDesktop
-        menu.isHidden = !connected || liveDesktop
+        let nativeStatusActive = console?.isNativeStatusPresenting == true
+        exit.isHidden = !connected || liveDesktop || nativeStatusActive
+        menu.isHidden = !connected || liveDesktop || nativeStatusActive
         if console?.ready != true || console?.loading == true { capturing = false }
         if lockedDisplay && (!liveDesktop || capturing || console?.ready != true ||
                              console?.loading == true || trimView != nil) {
@@ -968,7 +989,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             trackpad.cancel(fold: true)
             lastPreview = nil
         }
-        floating.setDirectTouch(directTouch)
+        floating.setDirectTouch(directTouch, locked: lockedDisplay)
         let ready = console?.ready == true && console?.loading == false
         if ready {
             let native = !capturing
@@ -1062,11 +1083,18 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             LiveMenuAction(id: "keyboard", icon: "keyboard", title: "远程键盘", destructive: false) { [weak self] in
                 self?.keyboard()
             },
-            LiveMenuAction(id: "tools", icon: "slider.horizontal.3", title: "工具", destructive: false) { [weak self] in
+            LiveMenuAction(id: "tools", icon: "slider.horizontal.3", title: "触控设置", destructive: false) { [weak self] in
                 self?.settings()
             }
         ]
-        let trackpadTitle = directTouch ? "恢复触控板模式" : "切换到直接触摸"
+        let trackpadTitle: String
+        if lockedDisplay {
+            trackpadTitle = "触控方式：绝对（直接触摸，已锁定）"
+        } else if directTouch {
+            trackpadTitle = "触控方式：绝对（直接触摸）"
+        } else {
+            trackpadTitle = "触控方式：相对（触控板）"
+        }
         items.append(LiveMenuAction(id: "trackpad", icon: "hand.tap.fill", title: trackpadTitle,
                                      destructive: false) { [weak self] in
             self?.toggleDirectTouch()
@@ -1095,6 +1123,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         if site.canFillAdminPassword, !site.isNativeTransport {
             items.append(LiveMenuAction(id: "admin", icon: "key", title: "设备管理员密码", destructive: false) { [weak self] in
                 self?.showAdminPassword()
+            })
+        }
+        if site.isNativeTransport && site.isDesktopActive {
+            items.append(LiveMenuAction(id: "session", icon: "display", title: "会话设置", destructive: false) { [weak self] in
+                self?.showSessionSettings()
             })
         }
         if site.isNativeTransport {
@@ -1170,6 +1203,34 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         present(guide, animated: true)
     }
     func showLockedGuide() { showGestureHelp() }
+    private func showSessionSettings() {
+        guard let site = console, site.isNativeTransport, site.isDesktopActive else {
+            toast("请在原生桌面连接稳定后再打开会话设置")
+            return
+        }
+        guard presentedViewController == nil else { return }
+        guard let services = site.sessionSettingsServices(openFullWeb: { [weak self, weak site] in
+            guard let self, let site, self.console === site else { return }
+            self.endLockedDisplay(restoreMode: true)
+            site.switchToWebKit(fullPage: true)
+        }) else {
+            toast("当前原生会话不可用，请稍后重试")
+            return
+        }
+        closeKeyboardForModal()
+        hardware.releaseAll()
+        trackpad.cancel(fold: true)
+        lockedSurface.cancelAll()
+        let sheet = SessionSettingsController(services: services)
+        sheet.isModalInPresentation = true
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+            presentation.prefersScrollingExpandsWhenScrolledToEdge = true
+            presentation.preferredCornerRadius = 22
+        }
+        present(sheet, animated: true)
+    }
     private func showMenu() {
         guard let site = console, presentedViewController == nil else { return }
         if site.isDesktopActive {

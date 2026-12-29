@@ -460,9 +460,9 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(menuShown)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
-        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-keyboard", in: menu.view))
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-keyboard", in: menu.view))
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-full", in: menu.view))
-        XCTAssertNotNil(findView(UIButton.self, id: "liveMore-lock", in: menu.view))
+        XCTAssertNil(findView(UIButton.self, id: "liveMore-lock", in: menu.view))
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-lockedGuide", in: menu.view))
         root.dismiss(animated: false)
         _ = await waitUntil(2) { root.presentedViewController == nil }
@@ -1182,9 +1182,11 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.floating.isExpanded)
         let toggle = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingToggle", in: root.floating))
         let keyboardButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingKeyboard", in: root.floating))
+        let lockButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingLock", in: root.floating))
         let mouseButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: root.floating))
         let moreButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMore", in: root.floating))
-        XCTAssertEqual(mouseButton.accessibilityLabel, "切换到直接触摸")
+        XCTAssertNotNil(lockButton)
+        XCTAssertEqual(mouseButton.accessibilityLabel, "切换到绝对（直接触摸）")
         let togglePoint = toggle.convert(CGPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: root.view)
         let toggleHit = try XCTUnwrap(root.view.hitTest(togglePoint, with: nil))
         XCTAssertTrue(toggleHit.isDescendant(of: root.floating))
@@ -1260,9 +1262,20 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(root.floating.isExpanded)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         if let window = root.view.window { captureHierarchy("LiveMoreMenu", view: window) }
-        for id in ["keyboard", "tools", "trackpad", "lock", "lockedGuide", "status", "reset", "full", "logs", "exit"] {
+        for id in ["tools", "trackpad", "lockedGuide", "status", "reset", "full", "logs", "exit"] {
             XCTAssertNotNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view), "missing \(id)")
         }
+        for id in ["keyboard", "lock"] {
+            XCTAssertNil(findView(UIButton.self, id: "liveMore-\(id)", in: menu.view),
+                         "duplicate rail row should be absent: \(id)")
+        }
+        let menuTitle = try XCTUnwrap(findView(UILabel.self, id: "liveMoreTitle", in: menu.view))
+        XCTAssertEqual(menuTitle.text, "更多操作")
+        let toolsRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-tools", in: menu.view))
+        XCTAssertEqual(toolsRow.accessibilityLabel, "触控设置")
+        let modeRow = try XCTUnwrap(findView(UIButton.self, id: "liveMore-trackpad", in: menu.view))
+        let modeLabel = modeRow.accessibilityLabel ?? ""
+        XCTAssertTrue(modeLabel.contains("相对") || modeLabel.contains("绝对"), modeLabel)
         let close = try XCTUnwrap(findView(UIButton.self, id: "liveMoreClose", in: menu.view))
         close.sendActions(for: .touchUpInside)
         let dismissed = await waitUntil(3) { root.presentedViewController == nil }

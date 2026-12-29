@@ -171,7 +171,59 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         if isNativeTransport { return nativeState == .ready }
         return page.map { surfaces[ObjectIdentifier($0)] != nil } ?? false
     }
+    var isNativeStatusPresenting: Bool {
+        isNativeTransport && !nativeStatus.isHidden && nativeStatus.hasAvailableActions
+    }
     var canFillAdminPassword: Bool { !practice && deviceIdentity != nil && expectedOrigin != nil }
+    func sessionSettingsServices(openFullWeb: @escaping () -> Void) -> NativeVideoSettingsServices? {
+        guard !closed, isNativeTransport, isDesktopActive, let session = nativeSession,
+              session.settingsClient() != nil else { return nil }
+        let source: String? = nativeSourceSize.map {
+            "\(Int($0.width.rounded()))×\(Int($0.height.rounded()))"
+        }
+        return NativeVideoSettingsServices(
+            transportLabel: transportLabel,
+            sourceResolution: source,
+            loadStreamer: { [weak self, weak session] in
+                guard let self, let session, let client = self.settingsClient(for: session) else {
+                    return .failure(.stale)
+                }
+                let result = await client.loadStreamerSettings()
+                guard self.settingsClient(for: session) != nil else { return .failure(.stale) }
+                return result
+            },
+            applyStreamer: { [weak self, weak session] query, draft in
+                guard let self, let session, let client = self.settingsClient(for: session) else {
+                    return .failure(.stale)
+                }
+                let result = await client.applyStreamerSettings(query: query, draft: draft)
+                guard self.settingsClient(for: session) != nil else { return .failure(.stale) }
+                return result
+            },
+            loadEdid: { [weak self, weak session] in
+                guard let self, let session, let client = self.settingsClient(for: session) else {
+                    return .failure(.stale)
+                }
+                let result = await client.loadEdidSettings()
+                guard self.settingsClient(for: session) != nil else { return .failure(.stale) }
+                return result
+            },
+            applyEdid: { [weak self, weak session] normalized in
+                guard let self, let session, let client = self.settingsClient(for: session) else {
+                    return .failure(.stale)
+                }
+                let result = await client.applyEdidPreset(normalized: normalized)
+                guard self.settingsClient(for: session) != nil else { return .failure(.stale) }
+                return result
+            },
+            openFullWeb: openFullWeb
+        )
+    }
+    private func settingsClient(for session: NativeWebRTCSession) -> NativeKVMDClient? {
+        guard !closed, isNativeTransport, nativeSession === session,
+              let client = session.settingsClient() else { return nil }
+        return client
+    }
     var canUseNative: Bool {
         guard !practice, !desktopOverride, deviceIdentity != nil, expectedOrigin != nil else { return false }
         return NativeEndpoint.make(local: local, relay: relay) != nil
@@ -668,16 +720,18 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             backgroundResuming = false
             return
         }
-        let previouslyReady = nativeReady || backgroundResumePending || session.isResumeArmed
+        let resumableSession = NativeStartupResumePolicy.sessionResumable(
+            nativeReady: nativeReady, pending: backgroundResumePending,
+            armed: session.isResumeArmed, authenticated: session.isAuthenticated)
         if session.isBackgroundPaused {
             backgroundResuming = false
-            backgroundResumePending = previouslyReady && session.isResumeArmed
+            backgroundResumePending = resumableSession && session.isResumeArmed
             return
         }
-        guard previouslyReady || nativeState.isConnecting else { return }
+        guard resumableSession || nativeState.isConnecting else { return }
         let resumable = session.pauseForBackground()
         backgroundResuming = false
-        if session.isBackgroundPaused, previouslyReady, resumable {
+        if session.isBackgroundPaused, resumableSession, resumable {
             backgroundResumePending = true
             nativeState = .connecting
             nativeReady = false
@@ -701,7 +755,13 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     @discardableResult
     func resumeAfterBackgroundIfNeeded() -> Bool {
         guard !closed, isNativeTransport, backgroundResumePending, !backgroundResuming,
-              let session = nativeSession, session.isBackgroundPaused else { return false }
+              let session = nativeSession, session.isBackgroundPaused,
+              NativeStartupResumePolicy.canResume(closed: closed, nativeTransport: isNativeTransport,
+                                                   pending: backgroundResumePending,
+                                                   resuming: backgroundResuming,
+                                                   paused: session.isBackgroundPaused,
+                                                   armed: session.isResumeArmed,
+                                                   authenticated: session.isAuthenticated) else { return false }
         backgroundResuming = true
         nativeState = .connecting
         nativeReady = false
@@ -842,22 +902,25 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
                     return
                 }
                 if let error {
-                    if let session, self.nativeSession === session {
-                        self.nativeSession = nil
-                        self.nativeState = .waitingLogin
-                        self.loading = true
-                        self.nativeStatus.apply(.waitingLogin)
+                    guard let session, self.nativeSession === session, !self.closed,
+                          self.isNativeTransport else {
+                        completion(NativeSessionError.cancelled.userMessage)
+                        return
                     }
+                    self.nativeSession = nil
+                    self.nativeState = .waitingLogin
+                    self.loading = true
+                    self.nativeStatus.apply(.waitingLogin)
                     Diagnostics.shared.record(.nativeSessionFailure(error.diagnostic))
                     completion(error.userMessage)
                     return
                 }
-                guard let session, self.nativeSession === session else {
-                    completion("原生连接已中断，请重试或切换网页版。")
+                guard let session, self.nativeSession === session, !self.closed,
+                      self.isNativeTransport else {
+                    completion(NativeSessionError.cancelled.userMessage)
                     return
                 }
-                if self.nativeState != .ready {
-                    self.nativeState = .connecting
+                if self.nativeState == .connecting {
                     self.installNativeVideoView(session.videoView)
                     self.nativeStatus.apply(.connecting(self.nativeActiveTransport?.consoleLabel ?? "原生视频"))
                 }
@@ -871,7 +934,8 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
             if previous.superview === stage { previous.removeFromSuperview() }
         }
         nativeVideoView = view
-        guard let view, isNativeTransport else { return }
+        let paused = nativeSession?.isBackgroundPaused == true
+        guard let view, isNativeTransport, !paused else { return }
         if view.superview !== stage { stage.addSubview(view) }
         if nativeState == .ready, isDesktopActive, let layout = desktopPresentation {
             view.frame = layout.rawRect

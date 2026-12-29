@@ -1,0 +1,32 @@
+# GLKVM Touch
+
+**English** · [简体中文](README.md)
+
+![UI design preview: connection, quick bar, and More actions](docs/preview.png)
+
+*UI design preview · Connection, quick bar, and More actions (design illustration, not screenshots)*
+
+GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device's remote desktop from an iPhone.
+
+## Features
+
+- **Cloud and local access**: sign in to a China cloud account and pick a device, connect directly over HTTPS on the same network (IP / `.local`), or use fully offline practice mode.
+- **Three viewing options**: native video is the default for local and device-relay connections; the admin password sheet offers Automatic / Direct H.264 / WebRTC / WebKit. Automatic tries H.264 first and falls back to WebRTC exactly once; WebKit full webpage remains an explicit fallback.
+- **Desktop controls**: a transparent relative trackpad and direct touch share tap, double-tap, right-click, drag, scroll, pinch, and pan gestures; the pointer-coupled capsule controller adds L/R, scrolling, and left-handed mode.
+- **Optional locked display**: freezes local zoom/pan and switches to absolute touch with Windows gestures (Win+Tab, Win+D, Win+Ctrl+arrows, Ctrl+wheel zoom); toggle it from the floating rail or menu.
+- **Session settings**: while a native desktop is active, More actions → Session Settings adjusts supported stream parameters and EDID display presets; only changed fields are submitted, with confirmation and readback verification.
+- **Appearance and help**: System / Light / Dark appearance is available at the top of the Home Settings tab and in session; includes gesture help cards, on-screen keyboard, long-press loupe, and sanitized diagnostics.
+- **Keyboard and status**: on-screen keys provide press highlighting and haptics; Connection Status shows the active transport, first frame, and input route, while logs exclude passwords, tokens, and URLs.
+
+## Quick start
+
+1. On Home choose Cloud to sign in and pick a device, or Local to enter the device's HTTPS address.
+2. Open the device and enter the device admin password (user `admin`); optionally enable Remember Password to store it in the local Keychain, or choose WebKit to open the webpage directly.
+3. In live desktop, use the trackpad or floating rail for direct touch, keyboard, locked display, and More actions; external hardware input can be enabled from the menu.
+4. Building from source requires macOS, Xcode (iOS 16+ SDK), and XcodeGen: run `xcodegen generate`, then sign with your own Team, Bundle ID, and provisioning profile. The repository's unsigned [build workflow](.github/workflows/ipa.yml) produces the unsigned IPA and checksum; when re-signing, also sign the embedded `Frameworks/WebRTC.framework`.
+
+## Notes and license
+
+- This project is independent of GL.iNet and the WebRTC project; available features depend on device firmware support. Direct H.264 and WebRTC currently carry video only, with no audio.
+- Licensed under the [Noncommercial Source-Sharing License 1.0](LICENSE); third-party components and WebRTC keep their own terms. See [App/Resources/WebRTC-LICENSE.txt](App/Resources/WebRTC-LICENSE.txt) for the WebRTC notice.
+- See [Technical details](docs/details.en.md) for full protocol constraints, build, and test notes; the UI preview image is a design illustration only.

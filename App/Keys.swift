@@ -16,6 +16,11 @@ final class KeyboardPressButton: UIButton {
         baseColor = color
         applyPressStyle()
     }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        setTitleColor(ThemePalette.keyText, for: .normal)
+        applyPressStyle()
+    }
 
     private var isPressedDown: Bool { manualPressed }
 
@@ -23,6 +28,9 @@ final class KeyboardPressButton: UIButton {
         backgroundColor = isPressedDown
             ? UIColor(red: 0.16, green: 0.48, blue: 1.0, alpha: 1)
             : baseColor
+        layer.borderWidth = 0.7
+        layer.borderColor = (isPressedDown ? ThemePalette.accent : ThemePalette.border)
+            .resolvedColor(with: traitCollection).cgColor
         if isPressedDown, !UIAccessibility.isReduceMotionEnabled {
             transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         } else {
@@ -86,7 +94,7 @@ final class Keys: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         haptic.prepare()
-        view.backgroundColor = compact ? UIColor(white:0.075,alpha:1) : UIColor(white:0.115,alpha:1)
+        view.backgroundColor = compact ? ThemePalette.background : ThemePalette.card
         let root = UIStackView()
         root.axis = .vertical; root.spacing = compact ? 4 : 8
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -102,9 +110,9 @@ final class Keys: UIViewController {
         pagePicker.addAction(UIAction { [weak self] _ in self?.render() }, for:.valueChanged)
         pagePicker.accessibilityIdentifier = compact ? "compactKeyboardPage" : "keyboardPage"
         if compact {
-            pagePicker.selectedSegmentTintColor = UIColor(white:0.27,alpha:1)
-            pagePicker.backgroundColor = UIColor(white:0.14,alpha:1)
-            pagePicker.setTitleTextAttributes([.foregroundColor: UIColor.white.withAlphaComponent(0.62),
+            pagePicker.selectedSegmentTintColor = ThemePalette.accent
+            pagePicker.backgroundColor = ThemePalette.field
+            pagePicker.setTitleTextAttributes([.foregroundColor: ThemePalette.text,
                                                .font: UIFont.systemFont(ofSize:12,weight:.medium)], for:.normal)
             pagePicker.setTitleTextAttributes([.foregroundColor: UIColor.white,
                                                .font: UIFont.systemFont(ofSize:12,weight:.semibold)], for:.selected)
@@ -113,6 +121,7 @@ final class Keys: UIViewController {
             guard let self else { return }
             if self.compact { self.closeRequested?() } else { self.dismiss(animated:true) }
         }
+        close.configuration?.baseForegroundColor = ThemePalette.text
         close.accessibilityIdentifier = compact ? "compactKeyboardClose" : "keyboardClose"
         close.widthAnchor.constraint(equalToConstant: compact ? 34 : 44).isActive = true
         let top = UIStackView(arrangedSubviews:[pagePicker,close])
@@ -180,14 +189,13 @@ final class Keys: UIViewController {
             for key in labels {
                 let b = KeyboardPressButton(frame:.zero)
                 b.setTitle(key,for:.normal)
-                b.setTitleColor(.white, for: .normal)
+                b.setTitleColor(ThemePalette.keyText, for: .normal)
                 b.setTitleColor(.white, for: .highlighted)
                 b.titleLabel?.font = .systemFont(ofSize: 14, weight: compact ? .medium : .regular)
                 b.titleLabel?.adjustsFontSizeToFitWidth = true
                 b.titleLabel?.minimumScaleFactor = 0.55
-                b.tintColor = .white
-                let base = modifiers.contains(code(key)) ? UIColor.systemIndigo
-                    : UIColor(white: compact ? 0.20 : 0.24, alpha: 1)
+                b.tintColor = ThemePalette.keyText
+                let base = modifiers.contains(code(key)) ? ThemePalette.accentPale : ThemePalette.key
                 b.configureBaseColor(base)
                 b.layer.cornerRadius = compact ? 5 : 6
                 b.accessibilityIdentifier = "\(compact ? "compactKey" : "key")-\(key)"

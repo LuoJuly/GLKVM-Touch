@@ -18,9 +18,9 @@ final class CloudHome: UIView, UITextFieldDelegate {
         let username: String
         let email: String
     }
-    private let blue = UIColor(red:0.31,green:0.41,blue:0.94,alpha:1)
-    private let dark = UIColor(red:0.12,green:0.13,blue:0.2,alpha:1)
-    private let teal = UIColor(red:0.10,green:0.66,blue:0.58,alpha:1)
+    private let blue = ThemePalette.accent
+    private let dark = ThemePalette.text
+    private let teal = ThemePalette.success
     private var store: CloudSessionStore
     private var client: ChinaCloudClient
     private var credentialStore: CredentialStore
@@ -64,6 +64,8 @@ final class CloudHome: UIView, UITextFieldDelegate {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         configureFields()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged(_:)),
+                                               name: .appThemeChanged, object: nil)
         stack.axis = .vertical
         stack.spacing = 14
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -108,8 +110,8 @@ final class CloudHome: UIView, UITextFieldDelegate {
 
     private func style(_ field: UITextField) {
         field.borderStyle = .none
-        field.backgroundColor = UIColor(white: 0.96, alpha: 1)
-        field.textColor = dark
+        field.backgroundColor = ThemePalette.field
+        field.textColor = ThemePalette.text
         field.font = .systemFont(ofSize: 16)
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
@@ -214,6 +216,11 @@ final class CloudHome: UIView, UITextFieldDelegate {
         if session != nil { loadDevices() } else { fillRememberedForm(); render() }
     }
 
+    @objc private func themeChanged(_ notification: Notification) {
+        guard restored else { return }
+        stack.setNeedsLayout()
+        stack.setNeedsDisplay()
+    }
     private func render() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for field in [accountField, passwordField, otpField] { field.removeFromSuperview() }
@@ -229,15 +236,15 @@ final class CloudHome: UIView, UITextFieldDelegate {
         else { renderLogin() }
     }
 
-    private func panel(shadow: Bool = true, background: UIColor = .white,
+    private func panel(shadow: Bool = true, background: UIColor = ThemePalette.card,
                        padding: CGFloat = 16) -> (UIView, UIStackView) {
         let card = UIView()
         card.backgroundColor = background
         card.layer.cornerRadius = 16
         card.layer.cornerCurve = .continuous
         if shadow {
-            card.layer.shadowColor = UIColor.black.cgColor
-            card.layer.shadowOpacity = 0.05
+            card.layer.shadowColor = ThemePalette.scrim.cgColor
+            card.layer.shadowOpacity = 0.08
             card.layer.shadowRadius = 8
             card.layer.shadowOffset = CGSize(width: 0, height: 2)
         }
@@ -318,9 +325,9 @@ final class CloudHome: UIView, UITextFieldDelegate {
     }
 
     private func errorPanel(_ text: String, retry: @escaping () -> Void) -> UIView {
-        let red = UIColor(red: 0.68, green: 0.16, blue: 0.12, alpha: 1)
+        let red = ThemePalette.danger
         let (card, inner) = panel(shadow: false,
-                                  background: UIColor(red: 1.0, green: 0.95, blue: 0.94, alpha: 1),
+                                  background: ThemePalette.dangerPale,
                                   padding: 14)
         let row = UIStackView()
         row.axis = .horizontal
@@ -442,8 +449,8 @@ final class CloudHome: UIView, UITextFieldDelegate {
         header.addArrangedSubview(refresh)
         stack.addArrangedSubview(header)
 
-        let red = UIColor(red: 0.68, green: 0.16, blue: 0.12, alpha: 1)
-        let redBackground = UIColor(red: 1.0, green: 0.95, blue: 0.94, alpha: 1)
+        let red = ThemePalette.danger
+        let redBackground = ThemePalette.dangerPale
         if let actionError {
             stack.addArrangedSubview(banner(actionError, color: red, background: redBackground))
         }
@@ -477,12 +484,12 @@ final class CloudHome: UIView, UITextFieldDelegate {
 
     private func deviceCard(_ device: ChinaCloudDevice, opening: Bool, locked: Bool) -> UIView {
         let wrap = UIView()
-        wrap.layer.shadowColor = UIColor.black.cgColor
-        wrap.layer.shadowOpacity = 0.05
+        wrap.layer.shadowColor = ThemePalette.scrim.cgColor
+        wrap.layer.shadowOpacity = 0.08
         wrap.layer.shadowRadius = 8
         wrap.layer.shadowOffset = CGSize(width: 0, height: 2)
         let button = UIButton(type: .custom)
-        button.backgroundColor = .white
+        button.backgroundColor = ThemePalette.card
         button.layer.cornerRadius = 16
         button.layer.cornerCurve = .continuous
         button.clipsToBounds = true
@@ -498,9 +505,7 @@ final class CloudHome: UIView, UITextFieldDelegate {
         let panel = UIView()
         let dimmed = !device.isOnline || (locked && !opening)
         let alpha: CGFloat = dimmed ? 0.6 : 1
-        panel.backgroundColor = device.isOnline
-            ? UIColor(red: 0.93, green: 0.95, blue: 1.0, alpha: 1)
-            : UIColor(white: 0.95, alpha: 1)
+        panel.backgroundColor = device.isOnline ? ThemePalette.accentPale : ThemePalette.field
         panel.alpha = alpha
         panel.isUserInteractionEnabled = false
         panel.translatesAutoresizingMaskIntoConstraints = false

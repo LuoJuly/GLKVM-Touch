@@ -1,7 +1,7 @@
 import UIKit
 
-let mint = UIColor(red: 0.29, green: 0.92, blue: 0.82, alpha: 1)
-let ink = UIColor(red: 0.045, green: 0.075, blue: 0.13, alpha: 1)
+let mint = ThemePalette.accent
+let ink = ThemePalette.background
 
 struct Motion {
     static func clamp(_ p: CGPoint, size: CGSize, to bounds: CGRect) -> CGPoint {
@@ -91,9 +91,9 @@ final class TrackpadControlButton: UIControl {
         layer.cornerRadius = 15
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.6
-        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-        backgroundColor = UIColor(white: 0.24, alpha: 0.62)
-        caption.textColor = .white
+        layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        backgroundColor = ThemePalette.field.withAlphaComponent(0.86)
+        caption.textColor = ThemePalette.text
         caption.font = .systemFont(ofSize: 16, weight: .bold)
         caption.textAlignment = .center
         caption.isUserInteractionEnabled = false
@@ -119,16 +119,23 @@ final class TrackpadControlButton: UIControl {
         caption.frame = bounds.insetBy(dx: 4, dy: 4)
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        caption.textColor = ThemePalette.text
+        backgroundColor = isHighlighted ? mint.withAlphaComponent(0.26) : ThemePalette.field.withAlphaComponent(0.86)
+        layer.borderColor = (isHighlighted ? mint : ThemePalette.border)
+            .resolvedColor(with: traitCollection).cgColor
+    }
     override var isHighlighted: Bool {
         didSet {
             guard isHighlighted != previousHighlight else { return }
             previousHighlight = isHighlighted
-            alpha = isHighlighted ? 0.72 : 1
+            alpha = isHighlighted ? 0.78 : 1
             backgroundColor = isHighlighted
-                ? mint.withAlphaComponent(0.30)
-                : UIColor(white: 0.24, alpha: 0.62)
-            layer.borderColor = (isHighlighted ? mint.withAlphaComponent(0.55)
-                                               : UIColor.white.withAlphaComponent(0.18)).cgColor
+                ? mint.withAlphaComponent(0.26)
+                : ThemePalette.field.withAlphaComponent(0.86)
+            layer.borderColor = (isHighlighted ? mint : ThemePalette.border)
+                .resolvedColor(with: traitCollection).cgColor
         }
     }
 
@@ -205,15 +212,18 @@ final class ThumbMovePad: UIControl {
         super.draw(rect)
         guard let context = UIGraphicsGetCurrentContext() else { return }
         let active = isHighlighted || longPressed
+        let traits = traitCollection
+        let accent = mint.resolvedColor(with: traits)
+        let base = ThemePalette.field.resolvedColor(with: traits)
         context.saveGState()
         let bg = UIBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
                               cornerRadius: min(20, min(bounds.width, bounds.height) / 2))
-        (active ? mint.withAlphaComponent(0.18) : UIColor(white: 0.16, alpha: 0.72)).setFill()
+        (active ? accent.withAlphaComponent(0.18) : base.withAlphaComponent(0.86)).setFill()
         bg.fill()
-        mint.withAlphaComponent(active ? 0.60 : 0.38).setStroke()
+        accent.withAlphaComponent(active ? 0.60 : 0.38).setStroke()
         bg.lineWidth = 0.8
         bg.stroke()
-        let dotColor = mint.withAlphaComponent(active ? 0.95 : 0.72)
+        let dotColor = accent.withAlphaComponent(active ? 0.95 : 0.72)
         dotColor.setFill()
         let spacing: CGFloat = 9
         let dot: CGFloat = 3.2
@@ -231,6 +241,10 @@ final class ThumbMovePad: UIControl {
 
     override var isHighlighted: Bool {
         didSet { setNeedsDisplay() }
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        setNeedsDisplay()
     }
 
     private func cancelLongPress() {
@@ -327,8 +341,8 @@ final class ThumbScrollPad: UIControl {
         layer.cornerRadius = 15
         layer.cornerCurve = .continuous
         layer.borderWidth = 0.6
-        layer.borderColor = mint.withAlphaComponent(0.40).cgColor
-        backgroundColor = mint.withAlphaComponent(0.12)
+        layer.borderColor = mint.withAlphaComponent(0.40).resolvedColor(with: traitCollection).cgColor
+        backgroundColor = ThemePalette.accentPale
         icon.image = UIImage(systemName: "arrow.up.arrow.down",
                              withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
         icon.tintColor = mint
@@ -353,9 +367,17 @@ final class ThumbScrollPad: UIControl {
             guard isHighlighted != previousHighlight else { return }
             previousHighlight = isHighlighted
             alpha = isHighlighted ? 0.78 : 1
-            backgroundColor = mint.withAlphaComponent(isHighlighted ? 0.28 : 0.12)
-            layer.borderColor = mint.withAlphaComponent(isHighlighted ? 0.78 : 0.40).cgColor
+            backgroundColor = isHighlighted ? mint.withAlphaComponent(0.22) : ThemePalette.accentPale
+            layer.borderColor = mint.withAlphaComponent(isHighlighted ? 0.78 : 0.40)
+                .resolvedColor(with: traitCollection).cgColor
         }
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        icon.tintColor = mint
+        backgroundColor = isHighlighted ? mint.withAlphaComponent(0.22) : ThemePalette.accentPale
+        layer.borderColor = mint.withAlphaComponent(isHighlighted ? 0.78 : 0.40)
+            .resolvedColor(with: traitCollection).cgColor
     }
 
     private func stationaryY(_ touch: UITouch) -> CGFloat {
@@ -534,8 +556,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let controller = TrackpadSurfaceView()
     private let capsule = TrackpadSurfaceView()
     private let pill = TrackpadSurfaceView()
-    private let capsuleBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let capsuleBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
     private let movePad = ThumbMovePad()
     private let expandButton = UIButton(type: .system)
     private let leftButton = TrackpadControlButton()
@@ -588,7 +610,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         isMultipleTouchEnabled = true
         accessibilityIdentifier = "trackpad"
         hintLabel.text = "轻点画面可直接点击 · 其余区域滑动移动指针"
-        hintLabel.textColor = UIColor.white.withAlphaComponent(0.34)
+        hintLabel.textColor = ThemePalette.secondaryText
         hintLabel.font = .systemFont(ofSize: 11, weight: .regular)
         hintLabel.textAlignment = .center
         hintLabel.isUserInteractionEnabled = false
@@ -611,16 +633,16 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         view.layer.cornerRadius = radius
         view.layer.cornerCurve = .continuous
         view.layer.borderWidth = 0.8
-        view.layer.borderColor = UIColor.white.withAlphaComponent(0.20).cgColor
-        view.layer.shadowColor = UIColor.black.cgColor
-        view.layer.shadowOpacity = 0.30
+        view.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        view.layer.shadowColor = ThemePalette.scrim.cgColor
+        view.layer.shadowOpacity = 0.22
         view.layer.shadowRadius = 9
         view.layer.shadowOffset = CGSize(width: 0, height: 4)
         blur.isUserInteractionEnabled = false
         blur.layer.cornerRadius = radius
         blur.layer.cornerCurve = .continuous
         blur.layer.masksToBounds = true
-        blur.contentView.backgroundColor = UIColor(red: 0.055, green: 0.09, blue: 0.14, alpha: 0.72)
+        blur.contentView.backgroundColor = ThemePalette.card.withAlphaComponent(0.72)
         view.addSubview(blur)
     }
 
@@ -655,8 +677,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
         configureControl(leftButton, title: "L", id: "trackpadLeft", label: "左键", button: 0)
         configureControl(rightButton, title: "R", id: "trackpadRight", label: "右键", button: 2)
-        leftButton.backgroundColor = UIColor(white: 0.24, alpha: 0.58)
-        rightButton.backgroundColor = UIColor(white: 0.24, alpha: 0.58)
+        leftButton.backgroundColor = ThemePalette.field.withAlphaComponent(0.86)
+        rightButton.backgroundColor = ThemePalette.field.withAlphaComponent(0.86)
         leftButton.layer.cornerRadius = 13
         rightButton.layer.cornerRadius = 13
         leftButton.setJoinedCorners([.layerMinXMinYCorner, .layerMinXMaxYCorner])
@@ -1429,6 +1451,18 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        layoutController()
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        hintLabel.textColor = ThemePalette.secondaryText
+        for surface in [capsule, pill] {
+            surface.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        }
+        for blur in [capsuleBlur, pillBlur] {
+            blur.contentView.backgroundColor = ThemePalette.card.withAlphaComponent(0.72)
+        }
+        movePad.setNeedsDisplay()
         layoutController()
     }
 }

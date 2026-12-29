@@ -779,4 +779,186 @@ final class DeviceAuthTests: XCTestCase {
         XCTAssertEqual(NativeActiveTransport.directH264.consoleTransport, .directH264)
         XCTAssertEqual(NativeActiveTransport.webRTC.consoleTransport, .nativeWebRTC)
     }
+
+    private func makeValidEdidForSettings() -> String {
+        var block = [UInt8](repeating: 0, count: 128)
+        block.replaceSubrange(0..<8, with: [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00])
+        block[54] = 0x02
+        block[55] = 0x3A
+        block[56] = 0x80
+        block[57] = 0x18
+        block[58] = 0x70
+        block[59] = 0x38
+        block[60] = 0x20
+        block[61] = 0x40
+        let sum = block[0..<127].reduce(0) { ($0 + Int($1)) & 0xFF }
+        block[127] = UInt8((256 - sum) & 0xFF)
+        return block.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func testNativeSessionSettingsAPIReusesAuthenticatedSameOriginRoutingAndVerifiesApply() async throws {
+        let local = try XCTUnwrap(URL(string: "https://192.168.1.20:8443"))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: local, relay: nil))
+        let edid = makeValidEdidForSettings()
+        var streamerApplied = false
+        var edidApplied = ""
+        var listMissing = false
+        var rejectSetParams = false
+        let streamerData: (Int, Bool) -> Data = { fps, zeroDelay in
+            let features: [String: Any] = ["resolution": true, "h264": true,
+                                           "zero_delay": true, "venc_mode": true]
+            let limits: [String: Any] = [
+                "available_resolutions": ["1920x1080", "1280x720"],
+                "desired_fps": ["min": 10, "max": 60],
+                "h264_bitrate": ["min": 500, "max": 8000]
+            ]
+            let params: [String: Any] = [
+                "resolution": "1920x1080", "desired_fps": fps, "h264_bitrate": 2000,
+                "zero_delay": zeroDelay, "venc_mode": "normal"
+            ]
+            return try! jsonData(["ok": true, "result": [
+                "features": features, "limits": limits, "params": params
+            ]])
+        }
+        let transport = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            let path = url.path
+            if request.httpMethod == "POST" && path == "/api/auth/login" {
+                return (try jsonData(["ok": true, "result": ["token": "settings-token"]]),
+                        try makeResponse(request, 200))
+            }
+            XCTAssertEqual(url.host, "192.168.1.20")
+            XCTAssertEqual(url.scheme, "https")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "token"), "settings-token")
+            XCTAssertTrue(cookieValues(request).contains("auth_token=settings-token"))
+            switch (request.httpMethod, path) {
+            case ("GET", "/api/streamer"):
+                return (streamerData(streamerApplied ? 60 : 30, streamerApplied),
+                        try makeResponse(request, 200))
+            case ("POST", "/api/streamer/set_params"):
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let dict = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+                XCTAssertNil(request.httpBody)
+                if rejectSetParams {
+                    XCTAssertEqual(dict, ["desired_fps": "45"])
+                    return (try jsonData(["ok": false]), try makeResponse(request, 200))
+                }
+                XCTAssertEqual(dict, ["desired_fps": "60", "zero_delay": "true"])
+                streamerApplied = true
+                return (try jsonData(["ok": true, "result": [:]]), try makeResponse(request, 200))
+            case ("GET", "/api/upgrade/get_edid"):
+                return (try jsonData(["ok": true, "result": ["edid": edidApplied]]),
+                        try makeResponse(request, 200))
+            case ("GET", "/api/upgrade/edid_list"):
+                if listMissing { return (Data(), try makeResponse(request, 404)) }
+                let list: [[String: Any]] = [["name": "Office FHD", "edid": edid]]
+                return (try jsonData(list), try makeResponse(request, 200))
+            case ("POST", "/api/upgrade/edid"):
+                XCTAssertNil(url.query)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"),
+                               "application/x-www-form-urlencoded")
+                let body = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+                XCTAssertEqual(body, "edid=\(edid.uppercased())")
+                XCTAssertFalse(body.contains("{"))
+                XCTAssertFalse(body.contains("\""))
+                edidApplied = edid.uppercased()
+                return (try jsonData(["ok": true, "result": ["status": "success"]]),
+                        try makeResponse(request, 200))
+            default:
+                XCTFail("unexpected request \(request.httpMethod ?? "?") \(path)")
+                return (Data(), try makeResponse(request, 500))
+            }
+        }
+        let client = NativeKVMDClient(endpoint: endpoint, transport: transport)
+        _ = try await client.login(password: "pw")
+
+        let loaded = await client.loadStreamerSettings()
+        guard case .success(let state) = loaded else {
+            XCTFail("streamer load failed: \(loaded)")
+            return
+        }
+        var draft = NativeVideoSettingsDraft.from(state)
+        draft.desiredFPS = 60
+        draft.zeroDelay = true
+        let query = try NativeVideoSettingsAPI.query(draft: draft, state: state)
+        XCTAssertEqual(NativeVideoSettingsAPI.fieldNames(in: query), Set(["desired_fps", "zero_delay"]))
+        let applied = await client.applyStreamerSettings(query: query, draft: draft)
+        guard case .success(let updated) = applied else {
+            XCTFail("streamer apply failed: \(applied)")
+            return
+        }
+        XCTAssertEqual(updated.params.desiredFPS, 60)
+        XCTAssertEqual(updated.params.zeroDelay, true)
+        XCTAssertEqual(updated.params.h264Bitrate, 2000)
+
+        var rejectedDraft = NativeVideoSettingsDraft.from(updated)
+        rejectedDraft.desiredFPS = 45
+        let rejectedQuery = try NativeVideoSettingsAPI.query(draft: rejectedDraft, state: updated)
+        rejectSetParams = true
+        let rejected = await client.applyStreamerSettings(query: rejectedQuery, draft: rejectedDraft)
+        rejectSetParams = false
+        if case .failure(.rejected) = rejected {
+        } else {
+            XCTFail("expected rejection, got \(rejected)")
+        }
+
+        let edidLoad = await client.loadEdidSettings()
+        guard case .success(let load) = edidLoad else {
+            XCTFail("edid load failed: \(edidLoad)")
+            return
+        }
+        XCTAssertEqual(load.current, "")
+        XCTAssertEqual(load.presets?.count, 1)
+        XCTAssertEqual(load.presets?.first?.displayTitle, "Office FHD（1920×1080）")
+        XCTAssertNil(load.presetsError)
+
+        let edidApply = await client.applyEdidPreset(normalized: edid)
+        guard case .success(let readback) = edidApply else {
+            XCTFail("edid apply failed: \(edidApply)")
+            return
+        }
+        XCTAssertEqual(NativeEdidTools.normalize(readback), edid.uppercased())
+
+        let edidAgain = await client.loadEdidSettings()
+        guard case .success(let matched) = edidAgain else {
+            XCTFail("edid reload failed: \(edidAgain)")
+            return
+        }
+        XCTAssertEqual(matched.current, edid.uppercased())
+        XCTAssertEqual(NativeVideoSettingsParser.matchingPreset(
+            currentEDID: matched.current, presets: matched.presets ?? [])?.name, "Office FHD")
+
+        let beforeValidation = transport.requests.count
+        let badQuery = await client.applyStreamerSettings(
+            query: [URLQueryItem(name: "video_format", value: "1")],
+            draft: NativeVideoSettingsDraft(resolution: nil, desiredFPS: nil,
+                                            h264Bitrate: nil, vencMode: nil, zeroDelay: nil))
+        if case .failure(.validation) = badQuery {
+        } else {
+            XCTFail("expected validation failure, got \(badQuery)")
+        }
+        let badEdid = await client.applyEdidPreset(normalized: "not-an-edid")
+        if case .failure(.validation) = badEdid {
+        } else {
+            XCTFail("expected validation failure, got \(badEdid)")
+        }
+        XCTAssertEqual(transport.requests.count, beforeValidation)
+
+        listMissing = true
+        let missingList = await client.loadEdidSettings()
+        guard case .success(let missingLoad) = missingList else {
+            XCTFail("expected current EDID with list error: \(missingList)")
+            return
+        }
+        XCTAssertNil(missingLoad.presets)
+        XCTAssertEqual(missingLoad.presetsError, .unavailable)
+        listMissing = false
+
+        client.close()
+        let stale = await client.loadStreamerSettings()
+        if case .failure(.stale) = stale {
+        } else {
+            XCTFail("expected stale failure, got \(stale)")
+        }
+    }
 }

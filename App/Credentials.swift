@@ -143,7 +143,7 @@ final class PasswordRevealButton: UIButton {
 }
 
 final class SecurePasswordField: UITextField {
-    private static let revealColor = UIColor(red: 0.01, green: 0.33, blue: 0.36, alpha: 1)
+    private static let revealColor = ThemePalette.accent
     private let eye = PasswordRevealButton(type: .custom)
     private(set) var revealed = false
 
@@ -154,14 +154,13 @@ final class SecurePasswordField: UITextField {
             if let newValue {
                 super.attributedPlaceholder = NSAttributedString(
                     string: newValue,
-                    attributes: [.foregroundColor: UIColor(white: 0.40, alpha: 1)])
+                    attributes: [.foregroundColor: ThemePalette.secondaryText])
             }
         }
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        overrideUserInterfaceStyle = .light
         isSecureTextEntry = true
         eye.frame = CGRect(origin: .zero, size: PasswordRevealButton.preferredSize)
         eye.accessibilityIdentifier = "passwordEye"
@@ -175,7 +174,8 @@ final class SecurePasswordField: UITextField {
         eye.layer.cornerRadius = 10
         eye.layer.cornerCurve = .continuous
         eye.layer.borderWidth = 0.7
-        eye.layer.borderColor = Self.revealColor.withAlphaComponent(0.28).cgColor
+        eye.layer.borderColor = Self.revealColor.withAlphaComponent(0.28)
+            .resolvedColor(with: traitCollection).cgColor
         eye.contentEdgeInsets = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         eye.imageEdgeInsets = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 3)
         eye.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: 0)
@@ -188,6 +188,11 @@ final class SecurePasswordField: UITextField {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        eye.layer.borderColor = Self.revealColor.withAlphaComponent(0.28)
+            .resolvedColor(with: traitCollection).cgColor
+    }
 
     private func fieldTextRect(_ bounds: CGRect) -> CGRect {
         let right = rightViewRect(forBounds: bounds)
@@ -430,10 +435,9 @@ final class AdminPasswordSheet: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        let paper = UIColor(white: 0.977, alpha: 1)
-        let dark = UIColor(red: 0.12, green: 0.13, blue: 0.2, alpha: 1)
-        let blue = UIColor(red: 0.31, green: 0.41, blue: 0.94, alpha: 1)
-        view.overrideUserInterfaceStyle = .light
+        let paper = ThemePalette.background
+        let dark = ThemePalette.text
+        let blue = ThemePalette.accent
         view.backgroundColor = paper
         let scroll = UIScrollView()
         scroll.keyboardDismissMode = .onDrag
@@ -460,7 +464,7 @@ final class AdminPasswordSheet: UIViewController {
         ])
 
         let iconWrap = UIView()
-        iconWrap.backgroundColor = blue.withAlphaComponent(0.12)
+        iconWrap.backgroundColor = ThemePalette.accentPale
         iconWrap.layer.cornerRadius = 12
         iconWrap.layer.cornerCurve = .continuous
         iconWrap.translatesAutoresizingMaskIntoConstraints = false
@@ -483,7 +487,7 @@ final class AdminPasswordSheet: UIViewController {
         titleColumn.spacing = 2
         let close = action("xmark.circle.fill", "关闭") { [weak self] in self?.cancelTapped() }
         close.configuration?.baseForegroundColor = dark
-        close.backgroundColor = UIColor(white: 0.90, alpha: 1)
+        close.backgroundColor = ThemePalette.field
         close.layer.cornerRadius = 22
         close.layer.cornerCurve = .circular
         close.widthAnchor.constraint(equalToConstant: 44).isActive = true
@@ -496,10 +500,10 @@ final class AdminPasswordSheet: UIViewController {
         stack.addArrangedSubview(header)
 
         let card = UIView()
-        card.backgroundColor = .white
+        card.backgroundColor = ThemePalette.card
         card.layer.cornerRadius = 18
         card.layer.cornerCurve = .continuous
-        card.layer.shadowColor = UIColor.black.cgColor
+        card.layer.shadowColor = ThemePalette.scrim.cgColor
         card.layer.shadowOpacity = 0.06
         card.layer.shadowRadius = 10
         card.layer.shadowOffset = CGSize(width: 0, height: 3)
@@ -524,17 +528,17 @@ final class AdminPasswordSheet: UIViewController {
             transportPicker.accessibilityLabel = "视频传输"
             transportPicker.apportionsSegmentWidthsByContent = false
             transportPicker.heightAnchor.constraint(equalToConstant: 36).isActive = true
-            transportPicker.selectedSegmentTintColor = .white
-            transportPicker.backgroundColor = UIColor(white: 0.91, alpha: 1)
+            transportPicker.selectedSegmentTintColor = ThemePalette.card
+            transportPicker.backgroundColor = ThemePalette.field
             transportPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 11, weight: .medium),
-                                                    .foregroundColor: dark], for: .normal)
+                                                    .foregroundColor: ThemePalette.text], for: .normal)
             transportPicker.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 11, weight: .semibold),
-                                                    .foregroundColor: blue], for: .selected)
+                                                    .foregroundColor: ThemePalette.accent], for: .selected)
             transportPicker.addAction(UIAction { [weak self] _ in self?.transportChanged() },
                                       for: .valueChanged)
             inner.addArrangedSubview(transportPicker)
             transportDescriptionLabel.font = .systemFont(ofSize: 12, weight: .regular)
-            transportDescriptionLabel.textColor = .secondaryLabel
+            transportDescriptionLabel.textColor = ThemePalette.secondaryText
             transportDescriptionLabel.numberOfLines = 0
             inner.addArrangedSubview(transportDescriptionLabel)
         } else {
@@ -546,8 +550,8 @@ final class AdminPasswordSheet: UIViewController {
         passwordField.placeholder = "设备管理员密码（用户 admin）"
         passwordField.textContentType = .password
         passwordField.accessibilityIdentifier = "adminPassword"
-        passwordField.backgroundColor = UIColor(white: 0.945, alpha: 1)
-        passwordField.textColor = dark
+        passwordField.backgroundColor = ThemePalette.field
+        passwordField.textColor = ThemePalette.text
         passwordField.font = .systemFont(ofSize: 16)
         passwordField.borderStyle = .none
         passwordField.layer.cornerRadius = 12
@@ -579,7 +583,7 @@ final class AdminPasswordSheet: UIViewController {
         inner.addArrangedSubview(passwordSection)
 
         messageLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        messageLabel.textColor = .systemRed
+        messageLabel.textColor = ThemePalette.danger
         messageLabel.numberOfLines = 0
         messageLabel.isHidden = true
         messageLabel.accessibilityIdentifier = "adminMessage"
@@ -603,7 +607,7 @@ final class AdminPasswordSheet: UIViewController {
         inner.addArrangedSubview(fillButton)
 
         securityLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        securityLabel.textColor = .secondaryLabel
+        securityLabel.textColor = ThemePalette.secondaryText
         securityLabel.numberOfLines = 0
         securityLabel.text = purpose == .nativeWebRTC
             ? "仅用于向当前受信任设备（用户 admin）登录并建立原生视频与输入会话；密码只保存在本机钥匙串，离开前台会重新隐藏。"
@@ -663,6 +667,12 @@ final class AdminPasswordSheet: UIViewController {
         }
         config.title = title
         fillButton.configuration = config
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded, purpose == .nativeWebRTC else { return }
+        applyTransportSelection()
     }
 
     private func applyTransportSelection() {

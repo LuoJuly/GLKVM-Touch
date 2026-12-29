@@ -7,10 +7,12 @@ final class Home: UIView {
     private let stack = UIStackView()
     private let host = UITextField()
     private let alias = UITextField()
+    private let themePicker = UISegmentedControl(items: ["跟随系统", "白天", "黑夜"])
     let cloudHome = CloudHome()
-    private let blue = UIColor(red:0.31,green:0.41,blue:0.94,alpha:1)
-    private let paper = UIColor(white:0.977,alpha:1)
-    private let dark = UIColor(red:0.12,green:0.13,blue:0.2,alpha:1)
+    private let blue = ThemePalette.accent
+    private let paper = ThemePalette.background
+    private let dark = ThemePalette.text
+    private var currentTab = 0
     var portal: () -> Void = {}
     var relay: (URL) -> Void = { _ in }
     var practice: () -> Void = {}
@@ -23,10 +25,9 @@ final class Home: UIView {
 
     init() {
         super.init(frame:.zero)
-        overrideUserInterfaceStyle = .light
         backgroundColor = paper
         tabs.distribution = .fillEqually
-        tabs.backgroundColor = .white
+        tabs.backgroundColor = ThemePalette.card
         tabs.layer.shadowOpacity = 0.06
         tabs.layer.shadowRadius = 5
         tabs.layer.shadowOffset = CGSize(width:0,height:-1)
@@ -36,7 +37,7 @@ final class Home: UIView {
             button.accessibilityLabel = section.0
             let icon = UIImageView(image:UIImage(systemName:section.1))
             icon.contentMode = .scaleAspectFit
-            let title = textLabel(section.0,11,.medium,.lightGray)
+            let title = textLabel(section.0,11,.medium,ThemePalette.secondaryText)
             title.textAlignment = .center
             for item in [icon,title] as [UIView] {
                 item.translatesAutoresizingMaskIntoConstraints = false
@@ -76,9 +77,26 @@ final class Home: UIView {
         cloudHome.onLogoutWeb = { [weak self] in self?.onLogoutWeb() }
         NotificationCenter.default.addObserver(self, selector:#selector(keyboard(_:)),
             name:UIResponder.keyboardWillChangeFrameNotification, object:nil)
+        ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
+        themePicker.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            let selected = AppTheme(segmentIndex: self.themePicker.selectedSegmentIndex)
+            DispatchQueue.main.async { ThemeManager.apply(selected) }
+        }, for: .valueChanged)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged(_:)),
+            name:.appThemeChanged, object:nil)
         render(0)
     }
     required init?(coder:NSCoder) { fatalError() }
+    deinit { NotificationCenter.default.removeObserver(self) }
+    @objc private func themeChanged(_ notification: Notification) {
+        backgroundColor = ThemePalette.background
+        tabs.backgroundColor = ThemePalette.card
+        ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
+        setNeedsLayout()
+        setNeedsDisplay()
+    }
+
 
     func configure(store: CloudSessionStore? = nil, client: ChinaCloudClient? = nil,
                    credentials: CredentialStore? = nil) {
@@ -110,18 +128,18 @@ final class Home: UIView {
     }
     private func card(_ title:String, _ subtitle:String, _ symbol:String, _ handler:@escaping ()->Void) {
         var style = UIButton.Configuration.filled()
-        style.baseBackgroundColor = .white
+        style.baseBackgroundColor = ThemePalette.card
         style.cornerStyle = .large
         style.title = title
         style.subtitle = subtitle
         style.titlePadding = 6
         style.image = UIImage(systemName:symbol, withConfiguration:UIImage.SymbolConfiguration(pointSize:26))?.withTintColor(blue,renderingMode:.alwaysOriginal)
-        style.baseForegroundColor = dark
+        style.baseForegroundColor = ThemePalette.text
         style.imagePadding = 18
         style.contentInsets = NSDirectionalEdgeInsets(top:14,leading:18,bottom:14,trailing:14)
         style.titleAlignment = .leading
         style.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
-            var output = input; output.foregroundColor = .secondaryLabel
+            var output = input; output.foregroundColor = ThemePalette.secondaryText
             output.font = UIFont.systemFont(ofSize:13)
             return output
         }
@@ -131,16 +149,17 @@ final class Home: UIView {
         stack.addArrangedSubview(item)
     }
     private func render(_ tab:Int) {
+        currentTab = tab
         endEditing(true)
         cloudHome.setActive(tab == 0)
         for (index,item) in tabs.arrangedSubviews.enumerated() {
-            let color = index == tab ? blue : UIColor.lightGray
+            let color = index == tab ? blue : ThemePalette.secondaryText
             item.tintColor = color
             item.accessibilityTraits = index == tab ? [.button,.selected] : .button
             item.subviews.compactMap { $0 as? UILabel }.forEach { $0.textColor = color }
         }
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let title = textLabel(["云访问","本地连接","设置"][tab],22,.bold,.black)
+        let title = textLabel(["云访问","本地连接","设置"][tab],22,.bold,ThemePalette.text)
         stack.addArrangedSubview(title); stack.setCustomSpacing(24,after:title)
         if tab == 0 {
             stack.addArrangedSubview(cloudHome)
@@ -152,8 +171,8 @@ final class Home: UIView {
             stack.addArrangedSubview(icon)
             for (field, placeholder) in [(alias,"为设备命名，例如：办公室 KVM"),(host,"输入局域网 IP 或 .local 主机名")] {
                 field.borderStyle = .none
-                field.backgroundColor = .secondarySystemBackground
-                field.textColor = dark; field.placeholder = placeholder
+                field.backgroundColor = ThemePalette.field
+                field.textColor = ThemePalette.text; field.placeholder = placeholder
                 field.leftView = UIView(frame:CGRect(x:0,y:0,width:12,height:1))
                 field.leftViewMode = .always
                 field.autocorrectionType = .no; field.autocapitalizationType = .none
@@ -183,6 +202,11 @@ final class Home: UIView {
                 self.local(url)
             }
         } else {
+            stack.addArrangedSubview(textLabel("外观", 18, .semibold, ThemePalette.accent))
+            ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
+            if themePicker.superview != nil { themePicker.removeFromSuperview() }
+            stack.addArrangedSubview(themePicker)
+            stack.setCustomSpacing(18, after: themePicker)
             card("离线练习","体验相对触控板、拖放和滚动","cursorarrow.motionlines") { [weak self] in self?.practice() }
             card("触控板设置","灵敏度、左手模式、放大镜","hand.tap.fill") { [weak self] in self?.prefs() }
             card("手势帮助","常规操作与锁定显示的手势图解","hand.draw.fill") { [weak self] in self?.help() }

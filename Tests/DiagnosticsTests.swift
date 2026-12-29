@@ -201,7 +201,7 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertEqual(exportButton.title(for: .normal), "导出日志")
         XCTAssertEqual(clearButton.title(for: .normal), "清空日志")
         XCTAssertTrue(enabled.isOn)
-        XCTAssertEqual(controller.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(controller.overrideUserInterfaceStyle, .unspecified)
         enabled.isOn = false
         enabled.sendActions(for: .valueChanged)
         await flush(diagnostics)

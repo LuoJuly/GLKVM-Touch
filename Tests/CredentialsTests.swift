@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 import WebKit
 @testable import GLKVMTouch
 
@@ -202,12 +203,28 @@ final class CredentialsTests: XCTestCase {
         XCTAssertTrue(message)
     }
 
+    private func relativeLuminance(_ color: UIColor, traits: UITraitCollection) -> CGFloat {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        let resolved = color.resolvedColor(with: traits)
+        XCTAssertTrue(resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+        func linear(_ component: CGFloat) -> CGFloat {
+            component <= 0.03928 ? component / 12.92 : pow((component + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
+    }
+
+    private func contrastRatio(_ first: UIColor, _ second: UIColor, traits: UITraitCollection) -> CGFloat {
+        let a = relativeLuminance(first, traits: traits)
+        let b = relativeLuminance(second, traits: traits)
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
     func testPasswordRevealButtonTitleContrastCaretRemaskAndSubmission() async throws {
         let parent = UIView()
         parent.overrideUserInterfaceStyle = .dark
         let field = SecurePasswordField(frame: CGRect(x: 0, y: 0, width: 320, height: 50))
         parent.addSubview(field)
-        field.backgroundColor = UIColor(white: 0.96, alpha: 1)
+        field.backgroundColor = ThemePalette.field
         field.placeholder = "密码"
         field.text = "synthetic-secret"
         let button = try XCTUnwrap(field.rightView as? PasswordRevealButton)
@@ -220,22 +237,28 @@ final class CredentialsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(right.width, 82)
         XCTAssertGreaterThanOrEqual(right.height, 44)
         XCTAssertEqual(right.maxX, 316, accuracy: 0.5)
-        XCTAssertEqual(field.overrideUserInterfaceStyle, .light)
+        XCTAssertEqual(field.overrideUserInterfaceStyle, .unspecified)
         let placeholder = try XCTUnwrap(field.attributedPlaceholder)
         let placeholderColor = try XCTUnwrap(
             placeholder.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
-        var white: CGFloat = 1
-        var alpha: CGFloat = 1
-        XCTAssertTrue(placeholderColor.getWhite(&white, alpha: &alpha))
-        XCTAssertLessThan(white, 0.5)
+        let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+        let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+        let background = try XCTUnwrap(field.backgroundColor)
+        let lightRatio = contrastRatio(placeholderColor, background, traits: lightTraits)
+        let darkRatio = contrastRatio(placeholderColor, background, traits: darkTraits)
+        XCTAssertGreaterThanOrEqual(lightRatio, 3.5, "light placeholder contrast: \(lightRatio)")
+        XCTAssertGreaterThanOrEqual(darkRatio, 3.5, "dark placeholder contrast: \(darkRatio)")
+        let lightLuminance = relativeLuminance(placeholderColor, traits: lightTraits)
+        let darkLuminance = relativeLuminance(placeholderColor, traits: darkTraits)
+        XCTAssertGreaterThan(darkLuminance, lightLuminance + 0.1)
         let editing = field.editingRect(forBounds: CGRect(x: 0, y: 0, width: 320, height: 50))
         XCTAssertLessThanOrEqual(editing.maxX, right.minX - 5)
         let titleColor = try XCTUnwrap(button.titleColor(for: .normal))
-        var red: CGFloat = 1, green: CGFloat = 0, blue: CGFloat = 0
-        XCTAssertTrue(titleColor.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
-        XCTAssertLessThan(red, 0.2)
-        XCTAssertGreaterThan(green, 0.2)
-        XCTAssertGreaterThan(blue, 0.2)
+        let resolvedTitle = titleColor.resolvedColor(with: button.traitCollection)
+        var red: CGFloat = 1, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 1
+        XCTAssertTrue(resolvedTitle.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+        XCTAssertGreaterThan(blue, red)
+        XCTAssertGreaterThan(blue, green)
         if let start = field.position(from: field.beginningOfDocument, offset: 3),
            let end = field.position(from: field.beginningOfDocument, offset: 8) {
             field.selectedTextRange = field.textRange(from: start, to: end)

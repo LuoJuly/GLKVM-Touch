@@ -319,6 +319,38 @@ final class NativeKVMDClient {
         }
     }
 
+    struct APIResponse {
+        let data: Data
+        let statusCode: Int
+    }
+
+    func authenticatedAPI(method: String, path: String, query: [URLQueryItem] = [],
+                          body: Data? = nil, contentType: String? = nil,
+                          timeout: TimeInterval = 12) async throws -> APIResponse {
+        try ensureActive()
+        guard let token, let url = endpoint.httpURL(path: path, query: query), sameOrigin(url) else {
+            throw NativeSessionError.invalidOrigin
+        }
+        let request = NativeHTTP.request(url: url, method: method, token: token, body: body,
+                                         contentType: contentType, timeout: timeout,
+                                         routingCookie: cookieJar.cookieHeader(for: url))
+        do {
+            let (data, http) = try await transport.send(request)
+            try ensureActive()
+            guard sameOrigin(http.url) else { throw NativeSessionError.invalidOrigin }
+            cookieJar.absorb(response: http, for: url)
+            return APIResponse(data: data, statusCode: http.statusCode)
+        } catch let error as NativeSessionError {
+            throw error
+        } catch is CancellationError {
+            throw NativeSessionError.cancelled
+        } catch let error as URLError where error.code == .cancelled {
+            throw NativeSessionError.cancelled
+        } catch {
+            throw NativeSessionError.loginUnavailable
+        }
+    }
+
     func turnServers() async -> [NativeIceServer] {
         guard !closed, !Task.isCancelled, let token,
               let url = endpoint.httpURL(path: "/api/turn/get_turn") else { return [] }
@@ -1068,6 +1100,12 @@ final class NativeWebRTCSession {
     private var inputLossWork: DispatchWorkItem?
     var isBackgroundPaused: Bool { paused }
     var isResumeArmed: Bool { resumeArmed }
+    var isAuthenticated: Bool { client != nil && token != nil }
+
+    func settingsClient() -> NativeKVMDClient? {
+        guard !closed, !paused, isAuthenticated else { return nil }
+        return client
+    }
 
     var videoView: UIView? {
         if let direct { return direct.videoView }
@@ -1099,26 +1137,37 @@ final class NativeWebRTCSession {
                 let token = try await client.login(password: password)
                 let verifiedEndpoint = client.endpoint
                 DispatchQueue.main.async {
-                    guard let self, !self.closed else { return }
+                    guard let self, !self.closed else {
+                        completion(.cancelled)
+                        return
+                    }
                     self.endpoint = verifiedEndpoint
                     self.token = token
+                    self.resumeArmed = true
                     self.startFallbackSocket(token: token)
+                    completion(nil)
                     let initial = NativeTransportPolicy.initial(preference: self.preference)
                     if initial == .directH264 {
-                        self.startDirect(token: token, initialCompletion: completion)
+                        self.startDirect(token: token)
                     } else {
-                        self.startWebRTC(token: token, initialCompletion: completion)
+                        self.startWebRTC(token: token)
                     }
                 }
             } catch let error as NativeSessionError {
                 DispatchQueue.main.async {
-                    guard let self, !self.closed else { return }
+                    guard let self, !self.closed else {
+                        completion(.cancelled)
+                        return
+                    }
                     self.close()
                     completion(error)
                 }
             } catch {
                 DispatchQueue.main.async {
-                    guard let self, !self.closed else { return }
+                    guard let self, !self.closed else {
+                        completion(.cancelled)
+                        return
+                    }
                     self.close()
                     completion(.loginUnavailable)
                 }
@@ -1139,9 +1188,10 @@ final class NativeWebRTCSession {
     }
 
     func pauseForBackground() -> Bool {
-        guard !closed else { return false }
+        guard NativeStartupResumePolicy.canPause(closed: closed, authenticated: isAuthenticated) else {
+            return false
+        }
         if paused { return resumeArmed }
-        guard client != nil, token != nil else { return false }
         mediaGeneration += 1
         let release = mapper.releaseHeld()
         transmit(release)
@@ -1170,7 +1220,11 @@ final class NativeWebRTCSession {
     }
 
     func resumeAfterBackground() -> Bool {
-        guard !closed, paused, resumeArmed, let token, client != nil else { return false }
+        guard NativeStartupResumePolicy.canResume(closed: closed, nativeTransport: true,
+                                                   pending: true, resuming: false,
+                                                   paused: paused, armed: resumeArmed,
+                                                   authenticated: isAuthenticated),
+              let token else { return false }
         mediaGeneration += 1
         paused = false
         ready = false
@@ -1180,9 +1234,9 @@ final class NativeWebRTCSession {
         let initial = NativeTransportPolicy.initial(preference: preference)
         startFallbackSocket(token: token)
         if initial == .directH264 {
-            startDirect(token: token, initialCompletion: nil)
+            startDirect(token: token)
         } else {
-            startWebRTC(token: token, initialCompletion: nil)
+            startWebRTC(token: token)
         }
         return !closed
     }
@@ -1193,13 +1247,13 @@ final class NativeWebRTCSession {
         onTransportChange?(transport)
     }
 
-    private func startDirect(token: String, initialCompletion: ((NativeSessionError?) -> Void)?) {
+    private func startDirect(token: String) {
         mediaGeneration += 1
         notifyTransport(.directH264)
         let wsURL = endpoint.websocketURL(path: "/api/media/ws", token: token)
         let routing = wsURL.flatMap { client?.routingCookie(for: $0) }
         guard let stream = NativeDirectStream(endpoint: endpoint, token: token, routingCookie: routing) else {
-            handleDirectFailure(.directConnection, initialCompletion: initialCompletion)
+            handleDirectFailure(.directConnection)
             return
         }
         direct = stream
@@ -1214,19 +1268,14 @@ final class NativeWebRTCSession {
         }
         stream.onFailure = { [weak self, weak stream] error in
             guard let self, let stream, self.direct === stream else { return }
-            self.handleDirectFailure(error, initialCompletion: nil)
+            self.handleDirectFailure(error)
         }
         armFirstFrameTimeout(seconds: 8)
         stream.start()
-        initialCompletion?(nil)
     }
 
-    private func handleDirectFailure(_ error: NativeSessionError,
-                                     initialCompletion: ((NativeSessionError?) -> Void)?) {
-        guard !closed else {
-            initialCompletion?(.cancelled)
-            return
-        }
+    private func handleDirectFailure(_ error: NativeSessionError) {
+        guard !closed else { return }
         if paused { return }
         cancelFirstFrameTimeout()
         direct?.close()
@@ -1237,28 +1286,18 @@ final class NativeWebRTCSession {
             ready: ready, error: error), next == .webRTC, let token {
             autoFallbackUsed = true
             firstFrameSize = nil
-            startWebRTC(token: token, initialCompletion: initialCompletion)
+            startWebRTC(token: token)
             return
         }
-        if let initialCompletion {
-            close()
-            initialCompletion(error)
-        } else {
-            fail(error)
-        }
+        fail(error)
     }
 
-    private func startWebRTC(token: String, initialCompletion: ((NativeSessionError?) -> Void)?) {
+    private func startWebRTC(token: String) {
         mediaGeneration += 1
         let generation = mediaGeneration
         notifyTransport(.webRTC)
         guard let client else {
-            if let initialCompletion {
-                close()
-                initialCompletion(.signalingUnavailable)
-            } else {
-                fail(.signalingUnavailable)
-            }
+            fail(.signalingUnavailable)
             return
         }
         Task { [weak self] in
@@ -1266,13 +1305,7 @@ final class NativeWebRTCSession {
             DispatchQueue.main.async {
                 guard let self, !self.closed, !self.paused,
                       self.mediaGeneration == generation else { return }
-                let started = self.beginWebRTCMedia(servers: servers, token: token)
-                if started {
-                    initialCompletion?(nil)
-                } else if let initialCompletion {
-                    self.close()
-                    initialCompletion(.invalidOrigin)
-                } else {
+                if !self.beginWebRTCMedia(servers: servers, token: token) {
                     self.fail(.connectionFailed)
                 }
             }
@@ -1497,7 +1530,7 @@ final class NativeWebRTCSession {
                   self.mediaGeneration == generation else { return }
             let error: NativeSessionError = self.firstFrameSize == nil ? .firstFrameTimeout : .signalingUnavailable
             if self.activeTransport == .directH264, self.direct != nil {
-                self.handleDirectFailure(error, initialCompletion: nil)
+                self.handleDirectFailure(error)
             } else {
                 self.fail(error)
             }

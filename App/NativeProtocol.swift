@@ -661,6 +661,22 @@ struct NativeHIDMapper {
     }
 }
 
+enum NativeStartupResumePolicy {
+    static func sessionResumable(nativeReady: Bool, pending: Bool, armed: Bool,
+                                 authenticated: Bool) -> Bool {
+        nativeReady || pending || (armed && authenticated)
+    }
+
+    static func canResume(closed: Bool, nativeTransport: Bool, pending: Bool, resuming: Bool,
+                          paused: Bool, armed: Bool, authenticated: Bool) -> Bool {
+        !closed && nativeTransport && pending && !resuming && paused && armed && authenticated
+    }
+
+    static func canPause(closed: Bool, authenticated: Bool) -> Bool {
+        !closed && authenticated
+    }
+}
+
 enum NativeInputLossPolicy {
     static let graceSeconds: TimeInterval = 4
 

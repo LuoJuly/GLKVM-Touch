@@ -1,4 +1,5 @@
 import XCTest
+import Foundation
 import AVFoundation
 import UIKit
 @testable import GLKVMTouch
@@ -743,6 +744,333 @@ final class NativeWebRTCTests: XCTestCase {
     }
 
     @MainActor
+    func testNativeStatusCardIsCenteredAndScrollableSafeLayout() throws {
+        let view = NativeStatusView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        view.onRetry = {}
+        view.onWebKit = {}
+        view.onExit = {}
+        view.apply(.failed("设备连接失败，请检查网络后重试。", transport: "原生 WebRTC"))
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        view.layoutIfNeeded()
+        let card = try XCTUnwrap(find(UIView.self, id: "nativeStatusCard", in: view))
+        let rect = card.convert(card.bounds, to: view)
+        XCTAssertLessThanOrEqual(card.bounds.width, 360.5)
+        XCTAssertEqual(rect.midX, view.bounds.midX, accuracy: 1)
+        XCTAssertEqual(rect.midY, view.bounds.midY, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(rect.minY, 0)
+        XCTAssertLessThanOrEqual(rect.maxY, view.bounds.height)
+        XCTAssertGreaterThan(card.bounds.height, 0)
+        let title = try XCTUnwrap(find(UILabel.self, id: "nativeStatusTitle", in: view))
+        XCTAssertFalse((title.text ?? "").isEmpty)
+        for id in ["nativeRetry", "nativeWebKit", "nativeExit"] {
+            XCTAssertNotNil(find(UIButton.self, id: id, in: view), "missing \(id)")
+        }
+        let portraitScroll = try XCTUnwrap(find(UIScrollView.self, id: "nativeStatusScroll", in: view))
+        XCTAssertFalse(portraitScroll.isScrollEnabled)
+        XCTAssertLessThanOrEqual(portraitScroll.contentSize.height, portraitScroll.bounds.height + 0.5)
+
+        let landscape = NativeStatusView(frame: CGRect(x: 0, y: 0, width: 844, height: 280))
+        landscape.onRetry = {}
+        landscape.onWebKit = {}
+        landscape.onExit = {}
+        landscape.apply(.failed(String(repeating: "错误详情", count: 80), transport: "原生 Direct H.264"))
+        landscape.setNeedsLayout()
+        landscape.layoutIfNeeded()
+        landscape.layoutIfNeeded()
+        let shortCard = try XCTUnwrap(find(UIView.self, id: "nativeStatusCard", in: landscape))
+        let shortRect = shortCard.convert(shortCard.bounds, to: landscape)
+        XCTAssertGreaterThanOrEqual(shortRect.minY, 0)
+        let scroll = try XCTUnwrap(find(UIScrollView.self, id: "nativeStatusScroll", in: landscape))
+        XCTAssertTrue(scroll.isScrollEnabled)
+        XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height + 0.5)
+        let exit = try XCTUnwrap(find(UIButton.self, id: "nativeExit", in: landscape))
+        let before = exit.convert(exit.bounds, to: landscape)
+        XCTAssertGreaterThan(before.maxY, landscape.bounds.height)
+        scroll.setContentOffset(CGPoint(x: 0, y: max(0, scroll.contentSize.height - scroll.bounds.height)),
+                                animated: false)
+        scroll.layoutIfNeeded()
+        landscape.layoutIfNeeded()
+        let after = exit.convert(exit.bounds, to: landscape)
+        XCTAssertGreaterThanOrEqual(after.minY, -1)
+        XCTAssertLessThanOrEqual(after.maxY, landscape.bounds.height + 1)
+        let landscapeTitle = try XCTUnwrap(find(UILabel.self, id: "nativeStatusTitle", in: landscape))
+        XCTAssertFalse((landscapeTitle.text ?? "").isEmpty)
+        XCTAssertNotNil(find(UIButton.self, id: "nativeWebKit", in: landscape))
+    }
+
+    func testAuthenticatedPreFrameResumeEligibilityPolicy() {
+        XCTAssertTrue(NativeStartupResumePolicy.sessionResumable(
+            nativeReady: false, pending: true, armed: true, authenticated: true))
+        XCTAssertTrue(NativeStartupResumePolicy.sessionResumable(
+            nativeReady: false, pending: false, armed: true, authenticated: true))
+        XCTAssertTrue(NativeStartupResumePolicy.sessionResumable(
+            nativeReady: true, pending: false, armed: false, authenticated: false))
+        XCTAssertFalse(NativeStartupResumePolicy.sessionResumable(
+            nativeReady: false, pending: true, armed: true, authenticated: false))
+        XCTAssertFalse(NativeStartupResumePolicy.sessionResumable(
+            nativeReady: false, pending: false, armed: false, authenticated: true))
+        XCTAssertTrue(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: true, pending: true, resuming: false,
+            paused: true, armed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: true, nativeTransport: true, pending: true, resuming: false,
+            paused: true, armed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: false, pending: true, resuming: false,
+            paused: true, armed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: true, pending: false, resuming: false,
+            paused: true, armed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: true, pending: true, resuming: true,
+            paused: true, armed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: true, pending: true, resuming: false,
+            paused: false, armed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: true, pending: true, resuming: false,
+            paused: true, armed: false, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canResume(
+            closed: false, nativeTransport: true, pending: true, resuming: false,
+            paused: true, armed: true, authenticated: false))
+        XCTAssertTrue(NativeStartupResumePolicy.canPause(closed: false, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canPause(closed: true, authenticated: true))
+        XCTAssertFalse(NativeStartupResumePolicy.canPause(closed: false, authenticated: false))
+    }
+
+    func testNativeVideoStreamerParserDraftQueryAndValidation() throws {
+        let wrapped = """
+        {"ok":true,"result":{"features":{"resolution":true,"h264":true,"zero_delay":true,"venc_mode":true},\
+        "limits":{"available_resolutions":["1920x1080","1280x720","bad","0x0"],\
+        "desired_fps":{"min":10,"max":60},"h264_bitrate":{"min":500,"max":8000}},\
+        "params":{"resolution":"1920x1080","desired_fps":30,"h264_bitrate":2000,\
+        "zero_delay":false,"venc_mode":"normal"}}}
+        """
+        let state = try NativeVideoSettingsParser.parseStreamer(data: Data(wrapped.utf8), statusCode: 200)
+        XCTAssertEqual(state.limits.resolutions, ["1920x1080", "1280x720"])
+        XCTAssertEqual(state.params.desiredFPS, 30)
+        XCTAssertTrue(state.hasResolutionControl)
+        XCTAssertTrue(state.hasFPSControl)
+        XCTAssertTrue(state.hasBitrateControl)
+        XCTAssertTrue(state.hasVencModeControl)
+        XCTAssertTrue(state.hasZeroDelayControl)
+        XCTAssertTrue(state.hasAdjustableOptions)
+
+        var draft = NativeVideoSettingsDraft.from(state)
+        XCTAssertEqual(draft.resolution, "1920x1080")
+        XCTAssertEqual(draft.vencMode, "normal")
+        XCTAssertTrue(try NativeVideoSettingsAPI.query(draft: draft, state: state).isEmpty)
+
+        draft.resolution = "1280x720"
+        draft.desiredFPS = 60
+        draft.h264Bitrate = 4000
+        draft.vencMode = "smart"
+        draft.zeroDelay = true
+        let query = try NativeVideoSettingsAPI.query(draft: draft, state: state)
+        XCTAssertEqual(NativeVideoSettingsAPI.fieldNames(in: query),
+                       Set(["resolution", "desired_fps", "h264_bitrate", "venc_mode", "zero_delay"]))
+        XCTAssertEqual(query.first(where: { $0.name == "resolution" })?.value, "1280x720")
+        XCTAssertEqual(query.first(where: { $0.name == "desired_fps" })?.value, "60")
+        XCTAssertEqual(query.first(where: { $0.name == "h264_bitrate" })?.value, "4000")
+        XCTAssertEqual(query.first(where: { $0.name == "venc_mode" })?.value, "smart")
+        XCTAssertEqual(query.first(where: { $0.name == "zero_delay" })?.value, "true")
+
+        var invalid = draft
+        invalid.resolution = "3840x2160"
+        XCTAssertThrowsError(try NativeVideoSettingsAPI.query(draft: invalid, state: state))
+        invalid = draft
+        invalid.desiredFPS = 9
+        XCTAssertThrowsError(try NativeVideoSettingsAPI.query(draft: invalid, state: state))
+        invalid = draft
+        invalid.desiredFPS = 61
+        XCTAssertThrowsError(try NativeVideoSettingsAPI.query(draft: invalid, state: state))
+        invalid = draft
+        invalid.h264Bitrate = 499
+        XCTAssertThrowsError(try NativeVideoSettingsAPI.query(draft: invalid, state: state))
+        invalid = draft
+        invalid.vencMode = "other"
+        XCTAssertThrowsError(try NativeVideoSettingsAPI.query(draft: invalid, state: state))
+
+        let top = """
+        {"features":{"resolution":true,"h264":false,"zero_delay":false,"venc_mode":false},\
+        "limits":{"available_resolutions":["1024x768"],"desired_fps":{"min":5,"max":30}},\
+        "params":{"resolution":"1024x768","desired_fps":15}}
+        """
+        let topState = try NativeVideoSettingsParser.parseStreamer(data: Data(top.utf8), statusCode: 200)
+        XCTAssertFalse(topState.hasBitrateControl)
+        XCTAssertFalse(topState.hasVencModeControl)
+        XCTAssertFalse(topState.hasZeroDelayControl)
+        var unsupportedDraft = NativeVideoSettingsDraft.from(topState)
+        unsupportedDraft.h264Bitrate = 9999
+        unsupportedDraft.vencMode = "smart"
+        unsupportedDraft.zeroDelay = true
+        XCTAssertTrue(try NativeVideoSettingsAPI.query(draft: unsupportedDraft, state: topState).isEmpty)
+
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseStreamer(data: Data("not json".utf8), statusCode: 200))
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseStreamer(data: Data("{\"ok\":false}".utf8), statusCode: 200))
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseStreamer(data: Data("{}".utf8), statusCode: 200))
+
+        XCTAssertTrue(NativeVideoSettingsParser.isSuccess(
+            data: Data("{\"ok\":true,\"result\":{}}".utf8), statusCode: 200))
+        XCTAssertTrue(NativeVideoSettingsParser.isSuccess(
+            data: Data("{\"ok\":true,\"result\":{\"status\":\"success\"}}".utf8), statusCode: 200))
+        XCTAssertTrue(NativeVideoSettingsParser.isSuccess(
+            data: Data("{\"status\":\"success\"}".utf8), statusCode: 200))
+        XCTAssertFalse(NativeVideoSettingsParser.isSuccess(
+            data: Data("{\"ok\":true,\"result\":{\"status\":\"warning\"}}".utf8), statusCode: 200))
+        XCTAssertFalse(NativeVideoSettingsParser.isSuccess(
+            data: Data("{\"ok\":false}".utf8), statusCode: 200))
+        XCTAssertFalse(NativeVideoSettingsParser.isSuccess(
+            data: Data("{\"ok\":true}".utf8), statusCode: 500))
+        XCTAssertFalse(NativeVideoSettingsParser.isSuccess(
+            data: Data("not json".utf8), statusCode: 200))
+
+        let updated = NativeVideoStreamerState(
+            features: state.features, limits: state.limits,
+            params: .init(resolution: "1280x720", desiredFPS: 60, h264Bitrate: 4000,
+                          zeroDelay: true, vencMode: "smart"))
+        XCTAssertTrue(NativeVideoSettingsAPI.matches(
+            draft: draft, state: updated,
+            changed: ["resolution", "desired_fps", "h264_bitrate", "venc_mode", "zero_delay"]))
+        XCTAssertFalse(NativeVideoSettingsAPI.matches(draft: draft, state: state, changed: ["resolution"]))
+        XCTAssertEqual(String(data: NativeVideoSettingsAPI.edidFormBody(normalized: "AABB"), encoding: .utf8),
+                       "edid=AABB")
+
+        let zeroOne = """
+        {"features":{"resolution":false,"h264":true,"zero_delay":false,"venc_mode":false},\
+        "limits":{"desired_fps":{"min":0,"max":1},"h264_bitrate":{"min":0,"max":9223372036854775808}},\
+        "params":{"desired_fps":1,"h264_bitrate":0,"zero_delay":false}}
+        """
+        let zeroState = try NativeVideoSettingsParser.parseStreamer(data: Data(zeroOne.utf8), statusCode: 200)
+        XCTAssertEqual(zeroState.limits.fpsMin, 0)
+        XCTAssertEqual(zeroState.limits.fpsMax, 1)
+        XCTAssertEqual(zeroState.params.desiredFPS, 1)
+        XCTAssertEqual(zeroState.params.h264Bitrate, 0)
+        XCTAssertEqual(zeroState.params.zeroDelay, false)
+        XCTAssertTrue(zeroState.hasFPSControl)
+        XCTAssertFalse(zeroState.hasBitrateControl)
+        XCTAssertFalse(zeroState.hasVencModeControl)
+        XCTAssertFalse(zeroState.hasZeroDelayControl)
+    }
+
+    private func makeEdidHex(secondBlock: Bool = false, monitor: String? = nil) -> String {
+        var block = [UInt8](repeating: 0, count: 128)
+        block.replaceSubrange(0..<8, with: [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00])
+        block[54] = 0x02
+        block[55] = 0x3A
+        block[56] = 0x80
+        block[57] = 0x18
+        block[58] = 0x70
+        block[59] = 0x38
+        block[60] = 0x2D
+        block[61] = 0x40
+        block[126] = secondBlock ? 1 : 0
+        if let monitor {
+            block[75] = 0xFC
+            let bytes = Array(monitor.utf8.prefix(13))
+            block.replaceSubrange(77..<(77 + bytes.count), with: bytes)
+        }
+        let sum = block[0..<127].reduce(0) { ($0 + Int($1)) & 0xFF }
+        block[127] = UInt8((256 - sum) & 0xFF)
+        var bytes = block
+        if secondBlock {
+            var extensionBlock = [UInt8](repeating: 0, count: 128)
+            extensionBlock[0] = 0x02
+            extensionBlock[1] = 0x03
+            extensionBlock[2] = 0x0C
+            extensionBlock[3] = 0x00
+            let extensionSum = extensionBlock[0..<127].reduce(0) { ($0 + Int($1)) & 0xFF }
+            extensionBlock[127] = UInt8((256 - extensionSum) & 0xFF)
+            bytes += extensionBlock
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func testNativeEdidValidationParsingPresetsAndMatching() throws {
+        let edid = makeEdidHex()
+        XCTAssertEqual(edid.count, 256)
+        let normalized = try XCTUnwrap(NativeEdidTools.normalize(" \n\(edid.uppercased())\t"))
+        XCTAssertEqual(normalized, edid.uppercased())
+        XCTAssertEqual(normalized.count, 256)
+        XCTAssertEqual(NativeEdidTools.normalize(String(edid.dropLast(2))), nil)
+        XCTAssertNil(NativeEdidTools.normalize(String(repeating: "Z", count: 256)))
+        var badHeader = Array(normalized)
+        badHeader[0] = "F"
+        XCTAssertNil(NativeEdidTools.normalize(String(badHeader)))
+        var badChecksum = Array(normalized)
+        badChecksum[badChecksum.count - 1] = badChecksum[badChecksum.count - 1] == "0" ? "1" : "0"
+        XCTAssertNil(NativeEdidTools.normalize(String(badChecksum)))
+
+        let twoBlock = makeEdidHex(secondBlock: true)
+        XCTAssertEqual(NativeEdidTools.normalize(twoBlock)?.count, 512)
+        var badExtension = Array(twoBlock.uppercased())
+        badExtension[badExtension.count - 1] = badExtension[badExtension.count - 1] == "0" ? "1" : "0"
+        XCTAssertNil(NativeEdidTools.normalize(String(badExtension)))
+        XCTAssertEqual(NativeEdidTools.resolution(fromNormalized: normalized), "1920×1080")
+
+        let current = try NativeVideoSettingsParser.parseEdidCurrent(
+            data: Data(jsonString(["ok": true, "result": ["edid": "  \(edid)\n"]]).utf8), statusCode: 200)
+        XCTAssertEqual(current, edid)
+        let factory = try NativeVideoSettingsParser.parseEdidCurrent(
+            data: Data(jsonString(["edid": ""]).utf8), statusCode: 200)
+        XCTAssertEqual(factory, "")
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseEdidCurrent(
+            data: Data(jsonString(["ok": true, "result": [:]]).utf8), statusCode: 200))
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseEdidCurrent(
+            data: Data("not json".utf8), statusCode: 200))
+
+        let raw = Data(jsonString([
+            edid,
+            "invalid",
+            edid.uppercased(),
+            ["name": "FHD", "edid": twoBlock]
+        ]).utf8)
+        let presets = try NativeVideoSettingsParser.parseEdidList(data: raw, statusCode: 200)
+        XCTAssertEqual(presets.count, 2)
+        XCTAssertEqual(presets[0].resolution, "1920×1080")
+        XCTAssertEqual(presets[0].displayTitle, "1920×1080 · 60 Hz")
+        XCTAssertEqual(NativeEdidTools.presetName(makeEdidHex(monitor: "GLKVM\n")),
+                       "1920×1080 · GLKVM · 60 Hz")
+        let named = NativeEdidPreset(name: "1920x1080/GLKVM/60", edid: edid, resolution: "1920×1080")
+        XCTAssertEqual(named.displayTitle, "1920x1080/GLKVM/60")
+        XCTAssertEqual(presets[1].name, "FHD")
+        XCTAssertEqual(presets[1].resolution, "1920×1080")
+        XCTAssertEqual(presets[1].displayTitle, "FHD（1920×1080）")
+
+        let wrapped = Data(jsonString(["ok": true, "result": [
+            ["label": "720p", "value": edid]
+        ]]).utf8)
+        let wrappedPresets = try NativeVideoSettingsParser.parseEdidList(data: wrapped, statusCode: 200)
+        XCTAssertEqual(wrappedPresets.map(\.name), ["720p"])
+        let resultMap = Data(jsonString(["ok": true, "result": ["Office": edid, "bad": "xyz"]]).utf8)
+        XCTAssertEqual(try NativeVideoSettingsParser.parseEdidList(data: resultMap, statusCode: 200).map(\.name),
+                       ["Office"])
+        let nestedMap = Data(jsonString(["ok": true, "result": [
+            "Office": ["data": edid]
+        ]]).utf8)
+        XCTAssertEqual(try NativeVideoSettingsParser.parseEdidList(data: nestedMap, statusCode: 200).map(\.name),
+                       ["Office"])
+        let topMap = Data(jsonString(["Home": edid]).utf8)
+        XCTAssertEqual(try NativeVideoSettingsParser.parseEdidList(data: topMap, statusCode: 200).map(\.name),
+                       ["Home"])
+        let unknown = Data(jsonString(["ok": true, "result": ["note": "unsupported"]]).utf8)
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseEdidList(data: unknown, statusCode: 200))
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseEdidList(
+            data: Data(jsonString(["ok": false]).utf8), statusCode: 200))
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseEdidList(data: Data("not json".utf8), statusCode: 200))
+        XCTAssertThrowsError(try NativeVideoSettingsParser.parseEdidList(data: Data(), statusCode: 404))
+
+        XCTAssertEqual(NativeVideoSettingsParser.matchingPreset(
+            currentEDID: " \(edid.uppercased()) ", presets: presets), presets[0])
+        XCTAssertNil(NativeVideoSettingsParser.matchingPreset(currentEDID: "", presets: presets))
+
+        let body = NativeVideoSettingsAPI.edidFormBody(normalized: normalized)
+        XCTAssertEqual(String(data: body, encoding: .utf8), "edid=\(normalized)")
+        XCTAssertFalse(String(data: body, encoding: .utf8)?.contains("{") == true)
+    }
+
+    @MainActor
     func testNativeConsoleDefersWebKitUntilFallback() throws {
         let url = try XCTUnwrap(URL(string: "https://192.168.1.50"))
         let identity = try XCTUnwrap(DeviceCredentialIdentity.local(url: url))
@@ -755,6 +1083,7 @@ final class NativeWebRTCTests: XCTestCase {
         XCTAssertTrue(site.loading)
         XCTAssertEqual(site.transportLabel, "原生视频")
         XCTAssertEqual(site.desktopPresentation, nil)
+        XCTAssertNil(site.sessionSettingsServices(openFullWeb: {}))
         site.close()
     }
 }

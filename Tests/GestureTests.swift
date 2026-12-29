@@ -166,7 +166,42 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(four, [.left])
     }
 
-    func testGestureHelpModesVectorCardsAndTabs() throws {
+    func testGestureHandAtlasCoordinatesAndThemeOptions() {
+        XCTAssertEqual(GestureHandAtlas.fingertips(for: 0), [CGPoint(x: 252, y: 65)])
+        XCTAssertEqual(GestureHandAtlas.fingertips(for: 1).count, 2)
+        XCTAssertEqual(GestureHandAtlas.fingertips(for: 2).count, 3)
+        XCTAssertEqual(GestureHandAtlas.fingertips(for: 3).count, 4)
+        XCTAssertEqual(GestureHandAtlas.fingertips(for: 4), [CGPoint(x: 100, y: 230), CGPoint(x: 272, y: 66)])
+        XCTAssertEqual(GestureHandAtlas.fingertips(for: 5), [CGPoint(x: 132, y: 76)])
+        XCTAssertNotNil(GestureHandAtlas.croppedImage(index: 0))
+        let illustration = GestureIllustrationView.imageRect(in: CGSize(width: 94, height: 94))
+        XCTAssertEqual(illustration.width, 84, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(illustration.minY, GestureIllustrationView.drawingInset)
+        for cell in 0..<6 {
+            for point in GestureHandAtlas.fingertips(for: cell) {
+                let mapped = CGPoint(x: illustration.minX + point.x / GestureHandAtlas.cellSize * illustration.width,
+                                     y: illustration.minY + point.y / GestureHandAtlas.cellSize * illustration.height)
+                XCTAssertGreaterThanOrEqual(mapped.x - 13.5 - 1.4, 0, "cell \(cell) left")
+                XCTAssertGreaterThanOrEqual(mapped.y - 13.5 - 1.4, 0, "cell \(cell) top")
+                XCTAssertLessThanOrEqual(mapped.x + 13.5 + 1.4, 94, "cell \(cell) right")
+                XCTAssertLessThanOrEqual(mapped.y + 13.5 + 1.4, 94, "cell \(cell) bottom")
+            }
+        }
+        XCTAssertEqual(AppTheme(segmentIndex: 0), .system)
+        XCTAssertEqual(AppTheme(segmentIndex: 1), .light)
+        XCTAssertEqual(AppTheme(segmentIndex: 2), .dark)
+        XCTAssertEqual(AppTheme(segmentIndex: 0).interfaceStyle, .unspecified)
+        let light = ThemePalette.background.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        let dark = ThemePalette.background.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        var lr: CGFloat = 0, lg: CGFloat = 0, lb: CGFloat = 0, la: CGFloat = 0
+        var dr: CGFloat = 0, dg: CGFloat = 0, db: CGFloat = 0, da: CGFloat = 0
+        XCTAssertTrue(light.getRed(&lr, green: &lg, blue: &lb, alpha: &la))
+        XCTAssertTrue(dark.getRed(&dr, green: &dg, blue: &db, alpha: &da))
+        XCTAssertGreaterThan(lr, dr)
+        XCTAssertGreaterThan(lb, db)
+    }
+
+    func testGestureHelpModesAssetCardsAndTabs() throws {
         let normal = LockedGestureGuideController(mode: .normal)
         normal.loadViewIfNeeded()
         XCTAssertTrue(labels(in: normal.view).contains("手势帮助"))
@@ -178,6 +213,7 @@ final class GestureTests: XCTestCase {
             let card = findView(UIView.self, id: "gestureGuideCard\(index)", in: normal.view)
             XCTAssertNotNil(card, "missing normal card \(index)")
             XCTAssertTrue(card?.isAccessibilityElement == true)
+            XCTAssertFalse((card?.accessibilityHint ?? "").isEmpty)
             XCTAssertNotNil(findView(GestureIllustrationView.self, id: "gestureDiagram-\(index)", in: normal.view))
         }
         XCTAssertTrue(labels(in: normal.view).contains { $0.contains("三指拖动") })

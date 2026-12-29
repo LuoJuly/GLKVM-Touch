@@ -9,16 +9,21 @@ final class CircleIconButton: UIButton {
         backgroundColor = .clear
         clipsToBounds = false
         visual.isUserInteractionEnabled = false
-        visual.backgroundColor = UIColor(red:0.055, green:0.065, blue:0.085, alpha:0.92)
+        visual.backgroundColor = ThemePalette.card.withAlphaComponent(0.94)
         visual.layer.cornerCurve = .circular
         visual.layer.borderWidth = 0.7
-        visual.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        visual.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
         addSubview(visual)
         icon.contentMode = .scaleAspectFit
         icon.isUserInteractionEnabled = false
         visual.addSubview(icon)
     }
     required init?(coder: NSCoder) { fatalError() }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        visual.backgroundColor = ThemePalette.card.withAlphaComponent(0.94)
+        visual.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+    }
     override var isHighlighted: Bool {
         didSet { visual.alpha = isHighlighted ? 0.68 : 1 }
     }
@@ -40,18 +45,20 @@ final class CircleIconButton: UIButton {
 }
 
 final class LiveFloatingControl: UIView {
-    static let expandedHeight: CGFloat = 44 * 4 + 6 * 3
+    static let expandedHeight: CGFloat = 44 * 5 + 4 * 4
     var onKeyboard: (() -> Void)?
     var onMouse: (() -> Void)?
+    var onLock: (() -> Void)?
     var onMore: (() -> Void)?
     var onExpansionChanged: ((Bool) -> Void)?
     private(set) var isExpanded = false
     private let toggleButton = CircleIconButton()
     private let keyboardButton = CircleIconButton()
     private let mouseButton = CircleIconButton()
+    private let lockButton = CircleIconButton()
     private let moreButton = CircleIconButton()
     private var autoCollapse: Timer?
-    private var actionButtons: [CircleIconButton] { [keyboardButton, mouseButton, moreButton] }
+    private var actionButtons: [CircleIconButton] { [keyboardButton, mouseButton, lockButton, moreButton] }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -59,25 +66,29 @@ final class LiveFloatingControl: UIView {
         isHidden = true
         accessibilityIdentifier = "liveFloatingControl"
         toggleButton.accessibilityIdentifier = "liveFloatingToggle"
-        toggleButton.accessibilityLabel = "展开快捷控制"
+        toggleButton.accessibilityLabel = "展开更多操作"
         keyboardButton.accessibilityIdentifier = "liveFloatingKeyboard"
         keyboardButton.accessibilityLabel = "远程键盘"
         mouseButton.accessibilityIdentifier = "liveFloatingMouse"
-        mouseButton.accessibilityLabel = "切换到直接触摸"
+        mouseButton.accessibilityLabel = "切换到绝对（直接触摸）"
+        lockButton.accessibilityIdentifier = "liveFloatingLock"
+        lockButton.accessibilityLabel = "锁定显示模式"
         moreButton.accessibilityIdentifier = "liveFloatingMore"
         moreButton.accessibilityLabel = "更多操作"
-        toggleButton.setSymbol("slider.horizontal.3", tint: mint, pointSize: 16, weight: .semibold)
-        keyboardButton.setSymbol("keyboard", tint: .white, pointSize: 18, weight: .medium)
-        mouseButton.setSymbol("hand.tap.fill", tint: .white, pointSize: 18, weight: .medium)
-        moreButton.setSymbol("ellipsis", tint: .white, pointSize: 20, weight: .semibold)
+        toggleButton.setSymbol("slider.horizontal.3", tint: ThemePalette.accent, pointSize: 16, weight: .semibold)
+        keyboardButton.setSymbol("keyboard", tint: ThemePalette.text, pointSize: 18, weight: .medium)
+        mouseButton.setSymbol("hand.tap.fill", tint: ThemePalette.text, pointSize: 18, weight: .medium)
+        lockButton.setSymbol("lock.fill", tint: ThemePalette.text, pointSize: 17, weight: .medium)
+        moreButton.setSymbol("ellipsis", tint: ThemePalette.text, pointSize: 20, weight: .semibold)
         toggleButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.setExpanded(!self.isExpanded, animated: true)
         }, for: .touchUpInside)
         keyboardButton.addAction(UIAction { [weak self] _ in self?.onKeyboard?() }, for: .touchUpInside)
         mouseButton.addAction(UIAction { [weak self] _ in self?.onMouse?() }, for: .touchUpInside)
+        lockButton.addAction(UIAction { [weak self] _ in self?.onLock?() }, for: .touchUpInside)
         moreButton.addAction(UIAction { [weak self] _ in self?.onMore?() }, for: .touchUpInside)
-        [toggleButton, moreButton, mouseButton, keyboardButton].forEach(addSubview)
+        [toggleButton, moreButton, lockButton, mouseButton, keyboardButton].forEach(addSubview)
         actionButtons.forEach { $0.isHidden = true; $0.isUserInteractionEnabled = false }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -139,14 +150,25 @@ final class LiveFloatingControl: UIView {
             $0.transform = .identity
         }
     }
-    func setDirectTouch(_ direct: Bool) {
-        mouseButton.accessibilityLabel = direct ? "恢复触控板模式" : "切换到直接触摸"
+    func setDirectTouch(_ direct: Bool, locked: Bool = false) {
+        if locked {
+            mouseButton.accessibilityLabel = "绝对（直接触摸，已锁定）"
+            mouseButton.accessibilityValue = "当前：绝对（直接触摸）"
+        } else {
+            mouseButton.accessibilityLabel = direct ? "切换到相对（触控板）" : "切换到绝对（直接触摸）"
+            mouseButton.accessibilityValue = direct ? "当前：绝对（直接触摸）" : "当前：相对（触控板）"
+        }
+        lockButton.setSymbol(locked ? "lock.open.fill" : "lock.fill",
+                             tint: locked ? ThemePalette.accent : ThemePalette.text,
+                             pointSize: 17, weight: .medium)
+        lockButton.accessibilityLabel = locked ? "退出锁定显示模式" : "锁定显示模式"
+        lockButton.accessibilityValue = locked ? "已锁定" : "未锁定"
     }
     private func updateToggleAppearance() {
         toggleButton.setSymbol(isExpanded ? "xmark" : "slider.horizontal.3",
-                               tint: isExpanded ? .white : mint,
+                               tint: isExpanded ? ThemePalette.text : ThemePalette.accent,
                                pointSize: 16, weight: .semibold)
-        toggleButton.accessibilityLabel = isExpanded ? "收起快捷控制" : "展开快捷控制"
+        toggleButton.accessibilityLabel = isExpanded ? "收起更多操作" : "展开更多操作"
     }
     private func scheduleAutoCollapse() {
         invalidateAutoCollapse()
@@ -170,7 +192,7 @@ final class LiveFloatingControl: UIView {
         }
     }
     private func visibleButtons() -> [CircleIconButton] {
-        [toggleButton, moreButton, mouseButton, keyboardButton].filter {
+        [toggleButton, moreButton, lockButton, mouseButton, keyboardButton].filter {
             !$0.isHidden && $0.isUserInteractionEnabled && $0.alpha > 0.05
         }
     }
@@ -194,13 +216,13 @@ final class LiveFloatingControl: UIView {
         }
         place(toggleButton, side: side, y: max(0, bounds.height - side))
         let area = max(0, bounds.height - side)
-        let step = area / 3
+        let step = area / 4
         guard step > 0 else {
             actionButtons.forEach { $0.bounds = .zero }
             return
         }
         let itemSide = min(side, step)
-        let order: [CircleIconButton] = [moreButton, mouseButton, keyboardButton]
+        let order: [CircleIconButton] = [moreButton, lockButton, mouseButton, keyboardButton]
         for (index, button) in order.enumerated() {
             let y = max(0, area - CGFloat(index + 1) * step)
             place(button, side: itemSide, y: y)
@@ -216,71 +238,95 @@ struct LiveMenuAction {
     let run: () -> Void
 }
 
-final class LiveMenuTile: UIButton {
+typealias LiveMenuTile = LiveMenuRow
+
+final class LiveMenuRow: UIButton {
+    private let iconTile = UIView()
     private let iconView = UIImageView()
     private let label = UILabel()
     private let destructive: Bool
+
     init(action: LiveMenuAction) {
         self.destructive = action.destructive
         super.init(frame: .zero)
-        backgroundColor = action.destructive
-            ? UIColor.systemRed.withAlphaComponent(0.20)
-            : UIColor.white.withAlphaComponent(0.13)
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         layer.cornerRadius = 12
         layer.cornerCurve = .continuous
-        layer.borderWidth = 0.7
-        layer.borderColor = (action.destructive
-            ? UIColor.systemRed.withAlphaComponent(0.48)
-            : UIColor.white.withAlphaComponent(0.20)).cgColor
+        backgroundColor = ThemePalette.cardSecondary
         accessibilityIdentifier = "liveMore-\(action.id)"
         accessibilityLabel = action.title
         isAccessibilityElement = true
+
+        iconTile.isUserInteractionEnabled = false
+        iconTile.layer.cornerRadius = 10
+        iconTile.layer.cornerCurve = .continuous
+        iconTile.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.backgroundColor = action.destructive ? ThemePalette.dangerPale : ThemePalette.accentPale
         iconView.image = UIImage(systemName: action.icon,
-                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .medium))
-        iconView.tintColor = action.destructive ? .systemRed : .white
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+        iconView.tintColor = action.destructive ? ThemePalette.danger : ThemePalette.accent
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconTile.addSubview(iconView)
+
         label.text = action.title
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
-        label.textColor = action.destructive ? .systemRed : .white
-        label.textAlignment = .center
+        label.font = .systemFont(ofSize: 15, weight: .medium)
+        label.textColor = action.destructive ? ThemePalette.danger : ThemePalette.text
+        label.numberOfLines = 2
         label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.72
+        label.minimumScaleFactor = 0.8
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
         label.isUserInteractionEnabled = false
-        let stack = UIStackView(arrangedSubviews: [iconView, label])
-        stack.axis = .vertical
-        stack.alignment = .center
-        stack.spacing = 3
-        stack.isUserInteractionEnabled = false
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconTile)
+        addSubview(label)
         NSLayoutConstraint.activate([
-            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 4),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
-            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 3),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -3)
+            iconTile.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            iconTile.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconTile.widthAnchor.constraint(equalToConstant: 34),
+            iconTile.heightAnchor.constraint(equalToConstant: 34),
+            iconView.centerXAnchor.constraint(equalTo: iconTile.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconTile.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+            label.leadingAnchor.constraint(equalTo: iconTile.trailingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 6),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -6)
         ])
         addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
     }
     required init?(coder: NSCoder) { fatalError() }
     var onTap: (() -> Void)?
     override var isHighlighted: Bool {
-        didSet { alpha = isHighlighted ? 0.65 : 1 }
+        didSet {
+            alpha = isHighlighted ? 0.62 : 1
+            backgroundColor = isHighlighted
+                ? (destructive ? ThemePalette.dangerPale : ThemePalette.field)
+                : ThemePalette.cardSecondary
+        }
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        iconTile.backgroundColor = destructive ? ThemePalette.dangerPale : ThemePalette.accentPale
+        iconView.tintColor = destructive ? ThemePalette.danger : ThemePalette.accent
+        label.textColor = destructive ? ThemePalette.danger : ThemePalette.text
+        backgroundColor = ThemePalette.cardSecondary
     }
 }
 
 final class MoreMenuController: UIViewController {
     private let items: [LiveMenuAction]
     private let backdrop = UIControl()
-    private let card = UIView()
+    private let panel = UIView()
     private let scroll = UIScrollView()
-    private let grid = UIStackView()
+    private let rowsStack = UIStackView()
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
     private var closing = false
-    private var lastLandscape: Bool?
 
     init(items: [LiveMenuAction]) {
         self.items = items
@@ -289,142 +335,189 @@ final class MoreMenuController: UIViewController {
         modalTransitionStyle = .crossDissolve
     }
     required init?(coder: NSCoder) { fatalError() }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
         backdrop.accessibilityIdentifier = "liveMoreBackdrop"
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         backdrop.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         view.addSubview(backdrop)
-        card.backgroundColor = UIColor(red:0.065, green:0.075, blue:0.10, alpha:0.995)
-        card.layer.cornerRadius = 22
-        card.layer.cornerCurve = .continuous
-        card.layer.borderWidth = 0.8
-        card.layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        card.clipsToBounds = true
-        card.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(card)
-        titleLabel.text = "快捷控制"
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLabel.textColor = .white
+
+        panel.backgroundColor = ThemePalette.card
+        panel.layer.cornerRadius = 20
+        panel.layer.cornerCurve = .continuous
+        panel.layer.borderWidth = 0.7
+        panel.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        panel.layer.shadowColor = ThemePalette.scrim.cgColor
+        panel.layer.shadowOpacity = 0.18
+        panel.layer.shadowRadius = 18
+        panel.layer.shadowOffset = CGSize(width: -2, height: 4)
+        panel.clipsToBounds = false
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(panel)
+
+        titleLabel.text = "更多操作"
+        titleLabel.accessibilityIdentifier = "liveMoreTitle"
+        titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        titleLabel.textColor = ThemePalette.text
         closeButton.setImage(UIImage(systemName: "xmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
-        closeButton.tintColor = UIColor.white.withAlphaComponent(0.72)
+        closeButton.tintColor = ThemePalette.secondaryText
+        closeButton.backgroundColor = ThemePalette.field
+        closeButton.layer.cornerRadius = 16
         closeButton.accessibilityIdentifier = "liveMoreClose"
         closeButton.accessibilityLabel = "关闭菜单"
-        closeButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        closeButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        closeButton.heightAnchor.constraint(equalToConstant: 36).isActive = true
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
-        let header = UIStackView(arrangedSubviews: [titleLabel, closeButton])
+        let spacer = UIView()
+        let header = UIStackView(arrangedSubviews: [titleLabel, spacer, closeButton])
         header.axis = .horizontal
         header.alignment = .center
-        header.distribution = .fill
+        header.spacing = 8
         header.heightAnchor.constraint(equalToConstant: 40).isActive = true
+
         scroll.alwaysBounceVertical = false
         scroll.showsVerticalScrollIndicator = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
-        grid.axis = .vertical
-        grid.spacing = 6
-        grid.distribution = .fill
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(grid)
+        rowsStack.axis = .vertical
+        rowsStack.spacing = 4
+        rowsStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(rowsStack)
         NSLayoutConstraint.activate([
             scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-            grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            grid.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            grid.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
+            rowsStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            rowsStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            rowsStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            rowsStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor)
         ])
         let content = UIStackView(arrangedSubviews: [header, scroll])
         content.axis = .vertical
         content.spacing = 8
         content.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(content)
+        panel.addSubview(content)
+
         let safe = view.safeAreaLayoutGuide
-        let preferredWidth = card.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -24)
-        preferredWidth.priority = .defaultHigh
-        let cappedWidth = card.widthAnchor.constraint(equalToConstant: 430)
-        cappedWidth.priority = .defaultLow
-        let fitHeight = scroll.heightAnchor.constraint(equalTo: grid.heightAnchor)
-        fitHeight.priority = UILayoutPriority(750)
+        let desiredWidth = panel.widthAnchor.constraint(equalTo: safe.widthAnchor, multiplier: 0.76)
+        desiredWidth.priority = UILayoutPriority(998)
+        let minWidth = panel.widthAnchor.constraint(greaterThanOrEqualToConstant: 248)
+        minWidth.priority = UILayoutPriority(999)
+        let fitHeight = scroll.heightAnchor.constraint(equalTo: rowsStack.heightAnchor)
+        fitHeight.priority = UILayoutPriority(249)
         let minScrollHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
-        minScrollHeight.priority = UILayoutPriority(500)
+        minScrollHeight.priority = UILayoutPriority(250)
         NSLayoutConstraint.activate([
-            fitHeight,
-            minScrollHeight,
             backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             backdrop.topAnchor.constraint(equalTo: view.topAnchor),
             backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            card.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
-            card.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -12),
-            card.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 10),
-            card.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -10),
-            card.widthAnchor.constraint(lessThanOrEqualToConstant: 430),
-            preferredWidth,
-            cappedWidth,
-            content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-            content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-            content.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
-            content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12)
+            panel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
+            panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
+            panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 10),
+            panel.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -10),
+            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 310),
+            desiredWidth,
+            minWidth,
+            fitHeight,
+            minScrollHeight,
+            content.topAnchor.constraint(equalTo: panel.topAnchor, constant: 12),
+            content.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -12),
+            content.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -12)
         ])
-        rebuildGrid()
+        rebuildRows()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged(_:)),
+                                               name: .appThemeChanged, object: nil)
     }
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let landscape = view.bounds.width > view.bounds.height
-        if lastLandscape != landscape {
-            lastLandscape = landscape
-            rebuildGrid()
-        }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        panel.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        titleLabel.textColor = ThemePalette.text
+        closeButton.tintColor = ThemePalette.secondaryText
+        closeButton.backgroundColor = ThemePalette.field
     }
-    private func rebuildGrid() {
+    @objc private func themeChanged(_ notification: Notification) {
+        panel.backgroundColor = ThemePalette.card
+        panel.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        titleLabel.textColor = ThemePalette.text
+        closeButton.tintColor = ThemePalette.secondaryText
+        closeButton.backgroundColor = ThemePalette.field
+        rebuildRows()
+    }
+
+    private func sectionHeader(_ title: String) -> UIView {
+        let label = UILabel()
+        label.text = title
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = ThemePalette.secondaryText
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        let wrap = UIView()
+        wrap.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 4),
+            label.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 8),
+            label.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -2),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: wrap.trailingAnchor, constant: -4)
+        ])
+        return wrap
+    }
+
+    private func rebuildRows() {
         guard isViewLoaded else { return }
-        let landscape = view.bounds.width > view.bounds.height
-        lastLandscape = landscape
-        grid.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let regular = items.filter { !$0.destructive }
-        let destructive = items.filter { $0.destructive }
-        let columns = landscape ? 3 : 2
-        let tileHeight: CGFloat = landscape ? 46 : 54
-        grid.spacing = landscape ? 5 : 7
-        var index = 0
-        while index < regular.count {
-            let row = UIStackView()
-            row.axis = .horizontal
-            row.spacing = landscape ? 5 : 7
-            row.distribution = .fillEqually
-            var added = 0
-            while added < columns {
-                if index < regular.count {
-                    let action = regular[index]
-                    let tile = LiveMenuTile(action: action)
-                    tile.heightAnchor.constraint(equalToConstant: tileHeight).isActive = true
-                    tile.onTap = { [weak self] in self?.choose(action.run) }
-                    row.addArrangedSubview(tile)
-                    index += 1
-                } else {
-                    let placeholder = UIView()
-                    placeholder.heightAnchor.constraint(equalToConstant: tileHeight).isActive = true
-                    row.addArrangedSubview(placeholder)
-                }
-                added += 1
-            }
-            grid.addArrangedSubview(row)
+        rowsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let panelItems = items.filter { $0.id != "keyboard" && $0.id != "lock" }
+        let byID = Dictionary(uniqueKeysWithValues: panelItems.map { ($0.id, $0) })
+        var used = Set<String>()
+        let groups: [(String, [String])] = [
+            ("触控与键鼠", ["trackpad", "hardware", "tools", "lockedGuide"]),
+            ("画面与连接", ["reset", "status", "admin", "session", "full", "logs"])
+        ]
+        func addRow(_ action: LiveMenuAction) {
+            used.insert(action.id)
+            let row = LiveMenuRow(action: action)
+            row.onTap = { [weak self] in self?.choose(action.run) }
+            rowsStack.addArrangedSubview(row)
         }
-        for action in destructive {
+        for (title, ids) in groups {
+            let groupItems = ids.compactMap { byID[$0] }.filter { !$0.destructive }
+            guard !groupItems.isEmpty else { continue }
+            rowsStack.addArrangedSubview(sectionHeader(title))
+            for item in groupItems { addRow(item) }
+        }
+        let remaining = panelItems.filter { !$0.destructive && !used.contains($0.id) }
+        if !remaining.isEmpty {
+            rowsStack.addArrangedSubview(sectionHeader("更多"))
+            for item in remaining { addRow(item) }
+        }
+        let destructive = panelItems.filter { $0.destructive }
+        if !destructive.isEmpty {
             let divider = UIView()
-            divider.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-            divider.heightAnchor.constraint(equalToConstant: 0.5).isActive = true
-            grid.addArrangedSubview(divider)
-            let tile = LiveMenuTile(action: action)
-            tile.heightAnchor.constraint(equalToConstant: 46).isActive = true
-            tile.onTap = { [weak self] in self?.choose(action.run) }
-            grid.addArrangedSubview(tile)
+            divider.backgroundColor = ThemePalette.border
+            divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            divider.translatesAutoresizingMaskIntoConstraints = false
+            let wrap = UIView()
+            wrap.translatesAutoresizingMaskIntoConstraints = false
+            wrap.addSubview(divider)
+            NSLayoutConstraint.activate([
+                divider.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 4),
+                divider.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -4),
+                divider.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 8),
+                divider.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -4)
+            ])
+            rowsStack.addArrangedSubview(wrap)
+            for item in destructive { addRow(item) }
         }
     }
+
     private func choose(_ run: @escaping () -> Void) {
         guard !closing else { return }
         closing = true

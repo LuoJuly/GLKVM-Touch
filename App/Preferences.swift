@@ -8,9 +8,10 @@ final class Preferences: UIViewController {
     var trimTitle: String?
     var trimAction: (() -> Void)?
     private let prefs = UserDefaults.standard
+    private let themePicker = UISegmentedControl(items: ["跟随系统", "白天", "黑夜"])
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = ink
+        view.backgroundColor = ThemePalette.background
         let scroll = UIScrollView()
         scroll.frame = view.bounds
         scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -31,10 +32,22 @@ final class Preferences: UIViewController {
         let done = action("xmark.circle.fill", "完成") { [weak self] in self?.dismiss(animated: true) }
         done.widthAnchor.constraint(equalToConstant: 44).isActive = true
         done.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let header = UIStackView(arrangedSubviews: [textLabel("触控板与指针", 24, .bold), done])
+        done.configuration?.baseForegroundColor = ThemePalette.accent
+        let header = UIStackView(arrangedSubviews: [textLabel("触控板与指针", 24, .bold, ThemePalette.text), done])
         header.axis = .horizontal
         header.alignment = .center
         stack.addArrangedSubview(header)
+
+        stack.addArrangedSubview(textLabel("外观", 18, .semibold, ThemePalette.accent))
+        ThemeManager.configureAppearancePicker(themePicker, identifier: "appTheme")
+        themePicker.addAction(UIAction { [weak self, weak themePicker] _ in
+            guard let self, let themePicker else { return }
+            ThemeManager.apply(AppTheme(segmentIndex: themePicker.selectedSegmentIndex))
+            self.changed()
+        }, for: .valueChanged)
+        stack.addArrangedSubview(themePicker)
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged(_:)),
+                                               name: .appThemeChanged, object: nil)
 
         if let hardwareTitle {
             var config = UIButton.Configuration.tinted()
@@ -80,7 +93,7 @@ final class Preferences: UIViewController {
         }
 
         for (key, title) in [("trackpadSpeed", "指针灵敏度"), ("trackpadScrollSpeed", "滚动速度")] {
-            let label = textLabel(title, 16, .medium)
+            let label = textLabel(title, 16, .medium, ThemePalette.text)
             let slider = UISlider()
             slider.minimumTrackTintColor = mint
             slider.minimumValue = 0.5
@@ -113,7 +126,7 @@ final class Preferences: UIViewController {
         stack.addArrangedSubview(toggleRow("左手模式（镜像控制条）", leftToggle))
 
         let loupeToggle = UISwitch()
-        loupeToggle.onTintColor = mint
+        loupeToggle.onTintColor = ThemePalette.accent
         loupeToggle.isOn = prefs.object(forKey: "trackpadLoupe") == nil ? true : prefs.bool(forKey: "trackpadLoupe")
         loupeToggle.accessibilityIdentifier = "trackpadLoupe"
         loupeToggle.addAction(UIAction { [weak self, weak loupeToggle] _ in
@@ -122,15 +135,19 @@ final class Preferences: UIViewController {
         }, for: .valueChanged)
         stack.addArrangedSubview(toggleRow("长按拖动时显示放大镜", loupeToggle))
 
-        stack.addArrangedSubview(textLabel("操作提示", 18, .semibold, mint))
+        stack.addArrangedSubview(textLabel("操作提示", 18, .semibold, ThemePalette.accent))
         let tips = textLabel(
-            "实时桌面默认使用触控板：单指在画面上或底部触控区滑动移动指针，慢速精细微调，快速滑动自动加速；松手立即停止，无惯性。\n轻点一次左击，快速双击发送恰好两次左击（单击会等待双击失败）；长按约 0.38 秒后拖动相当于按住左键拖动，松开、取消、中断或移出画面时自动释放左键。\n触控板与直接触摸均支持：双指轻点右击一次（不再打开菜单）；双指平行滑动按主轴消歧滚动横向/纵向滚轮（按速度缩放、无惯性）；双指捏合以焦点缩放本地视图且不发出滚轮；三指拖动平移已缩放视图。控制器触摸、键盘与黑边区域不会触发点击或滚动。\n右侧小手柄可展开紧凑控制条（约 40% 宽度、4 秒无操作自动收起），玻璃 L / R 按住后拖动可拖放或框选；右侧 ↕ 按住后上下移动可变速滚动，拉回起点减速停止，越过起点反向。\n竖屏且画面下方留有大块黑边时，底部会自动显示独立的石墨色点阵触控板，宽 L / R 在下方、细滚动条在右侧，不会覆盖真实画面；在可见桌面上轻点仍会在该位置直接点击。\n通过悬浮鼠标按钮或菜单可切换到“直接触摸”：绝对定位，点按、双击、双指右击、长按拖动、双指滚动、捏合缩放与三指平移手势与触控板一致，并保持缩放/平移/裁剪映射。\n“锁定显示模式”（仅当前会话、默认关闭，可从悬浮菜单开启与退出）：冻结本地缩放/平移并改用绝对触控；单指点击左键，单指静止长按抬起右键，长按后移动左键拖动，单指或双指平行滑动滚动应用内容，双指捏合通过成对 Ctrl+滚轮（keyDown 224、wheel、keyUp）缩放远端应用内容，三指上推 Win+Tab、三指下推 Win+D、四指左右滑动 Win+Ctrl+左/右方向键。退出后恢复之前的触控板或直接触摸模式，关闭/切换会话时复位。Windows 是否响应取决于系统与应用支持，建议横屏；悬浮菜单或首页“设置 > 手势帮助”可打开带矢量示意图的手势帮助（常规操作 / 锁定显示）。普通模式与锁定模式不同：普通模式的捏合/三指拖动只改变本地视图，不会发送 Windows 组合键。\n紧凑/完整屏幕键盘按下时高亮并轻微缩小（遵循减弱动态效果），每次真实按下有一次轻触感反馈，仅在抬起于按键内时发送按键。\n长按拖动放大镜只显示真实渲染画面像素并自动限制在可见桌面内，离开或松开即清除；WebRTC 画面暂不提供实时像素捕获时不会显示占位图。\n设置会保存在本机；指针大小固定为小型桌面箭头，不随控制条缩放。",
-            14, .regular, .lightGray)
+            "触控板：单指滑动移动指针，轻点左击，双击两次左击；长按约 0.38 秒后拖动为左键拖动。控制器点阵可同步拖动指针与控制器，竖屏底部留黑边时会显示独立点阵区域。\n手势：双指轻点右击，双指平行滑动滚动，双指捏合缩放本地视图，三指拖动平移；控制器触摸、键盘与黑边不会误触。\n悬浮栏可切换「相对（触控板）/绝对（直接触摸）」与锁定显示，并打开「更多操作」；普通与锁定手势、Windows 手势与限制请看「手势帮助」。\n外观可选跟随系统、白天或黑夜；画质、分辨率与 EDID 可在原生桌面的「更多操作 → 会话设置」中调整。设置仅保存在本机，指针大小固定。",
+            14, .regular, ThemePalette.secondaryText)
         stack.addArrangedSubview(tips)
     }
 
+    deinit { NotificationCenter.default.removeObserver(self) }
+    @objc private func themeChanged(_ notification: Notification) {
+        themePicker.selectedSegmentIndex = ThemeManager.current.segmentIndex
+    }
     private func toggleRow(_ title: String, _ toggle: UISwitch) -> UIStackView {
-        let row = UIStackView(arrangedSubviews: [textLabel(title, 16, .medium), UIView(), toggle])
+        let row = UIStackView(arrangedSubviews: [textLabel(title, 16, .medium, ThemePalette.text), UIView(), toggle])
         row.axis = .horizontal
         row.alignment = .center
         return row

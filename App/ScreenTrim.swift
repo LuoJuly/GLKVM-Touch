@@ -55,7 +55,7 @@ final class ScreenTrimView: UIView {
         hintLabel.textColor = .white
         hintLabel.textAlignment = .center
         hintLabel.numberOfLines = 2
-        hintLabel.backgroundColor = ink.withAlphaComponent(0.86)
+        hintLabel.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.86)
         hintLabel.layer.cornerRadius = 12
         hintLabel.layer.cornerCurve = .continuous
         hintLabel.clipsToBounds = true
@@ -93,7 +93,7 @@ final class ScreenTrimView: UIView {
         style.cornerStyle = .medium
         if filled {
             style.baseBackgroundColor = mint
-            style.baseForegroundColor = ink
+            style.baseForegroundColor = .white
         } else {
             style.baseBackgroundColor = mint.withAlphaComponent(0.24)
             style.baseForegroundColor = .white

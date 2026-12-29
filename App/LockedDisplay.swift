@@ -364,13 +364,67 @@ enum GestureHelpMode: Equatable {
     case normal, locked
 }
 
-enum GestureDiagram {
-    case tap, doubleTap, twoFingerTap, move, scroll, pinch, threePan, holdDrag
-    case lockedTap, lockedRight, lockedScroll, lockedZoom, lockedDrag, threeUp, threeDown, fourHorizontal
+enum GestureMotif: Equatable {
+    case tap, doubleTap, hold, drag, move, scroll, pinch, pan, up, down, horizontal
+}
+
+struct GestureDiagram: Equatable {
+    let cell: Int
+    let fingers: [Int]
+    let motif: GestureMotif
+}
+
+enum GestureHandAtlas {
+    static let cellSize: CGFloat = 512
+    static let fingerPoints: [[CGPoint]] = [
+        [CGPoint(x: 252, y: 65)],
+        [CGPoint(x: 221, y: 73), CGPoint(x: 278, y: 71)],
+        [CGPoint(x: 191, y: 76), CGPoint(x: 250, y: 61), CGPoint(x: 296, y: 80)],
+        [CGPoint(x: 205, y: 84), CGPoint(x: 258, y: 64), CGPoint(x: 305, y: 85), CGPoint(x: 347, y: 132)],
+        [CGPoint(x: 100, y: 230), CGPoint(x: 272, y: 66)],
+        [CGPoint(x: 132, y: 76)]
+    ]
+    private static var cache: [Int: UIImage] = [:]
+
+    static func croppedImage(index: Int) -> UIImage? {
+        guard (0..<6).contains(index) else { return nil }
+        if let cached = cache[index] { return cached }
+        let bundles = [Bundle.main, Bundle(for: GestureIllustrationView.self)]
+        var url: URL?
+        for bundle in bundles {
+            if let found = bundle.url(forResource: "GestureHands", withExtension: "png") {
+                url = found
+                break
+            }
+        }
+        let sourceImage = url.flatMap { UIImage(contentsOfFile: $0.path) } ?? UIImage(named: "GestureHands")
+        guard let image = sourceImage, let cg = image.cgImage else { return nil }
+        let col = index % 3
+        let row = index / 3
+        let rect = CGRect(x: CGFloat(col) * cellSize, y: CGFloat(row) * cellSize,
+                          width: cellSize, height: cellSize)
+        guard let cropped = cg.cropping(to: rect) else { return nil }
+        let result = UIImage(cgImage: cropped, scale: image.scale, orientation: .up)
+        cache[index] = result
+        return result
+    }
+
+    static func fingertips(for cell: Int) -> [CGPoint] {
+        guard fingerPoints.indices.contains(cell) else { return [] }
+        return fingerPoints[cell]
+    }
 }
 
 final class GestureIllustrationView: UIView {
+    static let drawingInset: CGFloat = 5
     let diagram: GestureDiagram
+
+    static func imageRect(in bounds: CGSize) -> CGRect {
+        let side = min(94, min(bounds.width, bounds.height)) - drawingInset * 2
+        guard side > 8 else { return .zero }
+        return CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2,
+                      width: side, height: side)
+    }
 
     init(diagram: GestureDiagram) {
         self.diagram = diagram
@@ -383,167 +437,106 @@ final class GestureIllustrationView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        let scale = min(bounds.width / 140, bounds.height / 68)
-        guard scale > 0 else { return }
-        context.saveGState()
-        context.translateBy(x: (bounds.width - 140 * scale) / 2,
-                            y: (bounds.height - 68 * scale) / 2)
-        context.scaleBy(x: scale, y: scale)
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
+        let imageRect = Self.imageRect(in: bounds.size)
+        guard imageRect.width > 8 else { return }
+        if let hand = GestureHandAtlas.croppedImage(index: diagram.cell) {
+            hand.draw(in: imageRect)
+        }
+        let blue = UIColor(red: 0.16, green: 0.36, blue: 0.98, alpha: 1)
+        let softBlue = blue.withAlphaComponent(0.28)
+        let points = GestureHandAtlas.fingertips(for: diagram.cell)
+        let mapped: [CGPoint] = diagram.fingers.compactMap { index in
+            guard points.indices.contains(index) else { return nil }
+            let p = points[index]
+            return CGPoint(x: imageRect.minX + p.x / GestureHandAtlas.cellSize * imageRect.width,
+                           y: imageRect.minY + p.y / GestureHandAtlas.cellSize * imageRect.height)
+        }
+        for point in mapped {
+            softBlue.setFill()
+            UIBezierPath(ovalIn: CGRect(x: point.x - 11, y: point.y - 11, width: 22, height: 22)).fill()
+            blue.withAlphaComponent(0.55).setFill()
+            UIBezierPath(ovalIn: CGRect(x: point.x - 6.5, y: point.y - 6.5, width: 13, height: 13)).fill()
+            blue.setFill()
+            UIBezierPath(ovalIn: CGRect(x: point.x - 3.6, y: point.y - 3.6, width: 7.2, height: 7.2)).fill()
+            UIColor.white.setFill()
+            UIBezierPath(ovalIn: CGRect(x: point.x - 1.4, y: point.y - 1.4, width: 2.8, height: 2.8)).fill()
+        }
 
-        let soft = UIColor(white: 0.96, alpha: 0.92)
-        let mid = UIColor(white: 0.78, alpha: 0.82)
-        let accent = UIColor(red: 1.0, green: 0.35, blue: 0.52, alpha: 1)
-        let blue = UIColor(red: 0.45, green: 0.74, blue: 1.0, alpha: 1)
-        let dim = UIColor(white: 0.72, alpha: 0.42)
-
-        func rounded(_ box: CGRect, _ radius: CGFloat, _ color: UIColor) {
-            let path = UIBezierPath(roundedRect: box, cornerRadius: radius)
-            color.setFill()
-            path.fill()
-        }
-        func dot(_ center: CGPoint, _ radius: CGFloat, _ color: UIColor) {
-            color.setFill()
-            UIBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                        width: radius * 2, height: radius * 2)).fill()
-        }
-        func ring(_ center: CGPoint, _ radius: CGFloat, _ width: CGFloat, _ color: UIColor) {
-            color.setStroke()
-            let path = UIBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius,
-                                                   width: radius * 2, height: radius * 2))
-            path.lineWidth = width
-            path.stroke()
-        }
-        func arrow(from start: CGPoint, to end: CGPoint, color: UIColor,
-                   width: CGFloat = 2.2, head: CGFloat = 6) {
-            color.setStroke()
+        func strokeArrow(from start: CGPoint, to end: CGPoint, width: CGFloat = 2.2, head: CGFloat = 5.5) {
+            blue.setStroke()
             let path = UIBezierPath()
             path.move(to: start)
             path.addLine(to: end)
             path.lineWidth = width
             path.stroke()
-            let dx = end.x - start.x
-            let dy = end.y - start.y
+            let dx = end.x - start.x, dy = end.y - start.y
             let length = hypot(dx, dy)
             guard length > 0.01 else { return }
-            let ux = dx / length
-            let uy = dy / length
-            let back = head * 0.86
-            let half = head * 0.5
-            let left = CGPoint(x: end.x - ux * back - uy * half,
-                               y: end.y - uy * back + ux * half)
-            let right = CGPoint(x: end.x - ux * back + uy * half,
-                                y: end.y - uy * back - ux * half)
+            let ux = dx / length, uy = dy / length
+            let back = head * 0.86, half = head * 0.5
             let cap = UIBezierPath()
-            cap.move(to: left)
+            cap.move(to: CGPoint(x: end.x - ux * back - uy * half, y: end.y - uy * back + ux * half))
             cap.addLine(to: end)
-            cap.addLine(to: right)
+            cap.addLine(to: CGPoint(x: end.x - ux * back + uy * half, y: end.y - uy * back - ux * half))
             cap.lineWidth = width
             cap.stroke()
         }
-        func doubleArrow(from start: CGPoint, to end: CGPoint, color: UIColor) {
-            arrow(from: start, to: end, color: color)
-            arrow(from: end, to: start, color: color)
+        func doubleArrow(_ a: CGPoint, _ b: CGPoint, width: CGFloat = 2.0) {
+            strokeArrow(from: a, to: b, width: width)
+            strokeArrow(from: b, to: a, width: width)
         }
-        func hand(fingers: [CGFloat], centerX: CGFloat = 74, contacts: Bool = true,
-                  contactsAccent: UIColor? = nil) {
-            let contactColor = contactsAccent ?? accent
-            let palmWidth: CGFloat = fingers.count > 3 ? 40 : 38
-            rounded(CGRect(x: centerX - palmWidth / 2, y: 29, width: palmWidth, height: 27),
-                    12, mid)
-            let thumb = UIBezierPath(roundedRect: CGRect(x: -9, y: -4.5, width: 19, height: 9),
-                                     cornerRadius: 4.5)
-            context.saveGState()
-            context.translateBy(x: centerX - palmWidth / 2 - 2, y: 38)
-            context.rotate(by: -0.62)
-            soft.setFill()
-            thumb.fill()
-            context.restoreGState()
-            for x in fingers {
-                rounded(CGRect(x: x - 5.5, y: 10, width: 11, height: 27), 5.5, soft)
-                if contacts {
-                    ring(CGPoint(x: x, y: 11.5), 4.2, 1.8, contactColor)
-                    dot(CGPoint(x: x, y: 11.5), 1.7, soft)
-                }
-            }
+        func ring(_ center: CGPoint, _ radius: CGFloat, _ width: CGFloat) {
+            let edge = width / 2 + 1
+            let maxRadius = min(center.x - edge, bounds.width - center.x - edge,
+                                center.y - edge, bounds.height - center.y - edge)
+            let r = min(radius, maxRadius)
+            guard r > 1 else { return }
+            blue.setStroke()
+            let path = UIBezierPath(ovalIn: CGRect(x: center.x - r, y: center.y - r,
+                                                   width: r * 2, height: r * 2))
+            path.lineWidth = width
+            path.stroke()
         }
-
-        switch diagram {
-        case .tap, .lockedTap:
-            hand(fingers: [74])
-            ring(CGPoint(x: 74, y: 11.5), 7.5, 2.0, accent)
-            dot(CGPoint(x: 74, y: 11.5), 2.4, soft)
-            arrow(from: CGPoint(x: 104, y: 24), to: CGPoint(x: 124, y: 24), color: blue)
+        let r = imageRect
+        switch diagram.motif {
+        case .tap:
+            if let p = mapped.first { ring(p, 12, 2.2) }
         case .doubleTap:
-            hand(fingers: [70])
-            ring(CGPoint(x: 70, y: 11.5), 7.5, 2.0, accent)
-            ring(CGPoint(x: 70, y: 11.5), 3.4, 1.5, accent)
-            dot(CGPoint(x: 70, y: 11.5), 1.4, soft)
-            ring(CGPoint(x: 102, y: 20), 6.5, 1.8, blue)
-            dot(CGPoint(x: 102, y: 20), 2.0, blue)
-            arrow(from: CGPoint(x: 110, y: 36), to: CGPoint(x: 124, y: 50), color: dim, width: 1.6)
-        case .twoFingerTap:
-            hand(fingers: [62, 86])
-            ring(CGPoint(x: 62, y: 11.5), 6.2, 1.8, accent)
-            ring(CGPoint(x: 86, y: 11.5), 6.2, 1.8, accent)
-            dot(CGPoint(x: 62, y: 11.5), 2.0, soft)
-            dot(CGPoint(x: 86, y: 11.5), 2.0, soft)
-            doubleArrow(from: CGPoint(x: 108, y: 34), to: CGPoint(x: 128, y: 34), color: blue)
-        case .holdDrag, .lockedDrag:
-            hand(fingers: [72])
-            ring(CGPoint(x: 72, y: 11.5), 9.5, 2.4, accent)
-            dot(CGPoint(x: 72, y: 11.5), 2.2, soft)
-            arrow(from: CGPoint(x: 94, y: 34), to: CGPoint(x: 128, y: 34), color: accent)
-            arrow(from: CGPoint(x: 94, y: 46), to: CGPoint(x: 118, y: 46), color: dim, width: 1.6)
-        case .lockedRight:
-            hand(fingers: [74])
-            ring(CGPoint(x: 74, y: 11.5), 9.0, 2.4, accent)
-            ring(CGPoint(x: 74, y: 11.5), 5.0, 1.4, accent)
-            dot(CGPoint(x: 74, y: 11.5), 1.8, soft)
-            dot(CGPoint(x: 104, y: 22), 4.2, accent)
-            dot(CGPoint(x: 114, y: 22), 2.4, soft)
+            if let p = mapped.first {
+                ring(p, 12, 2.0)
+                ring(CGPoint(x: p.x + 11, y: p.y + 8), 5.5, 1.8)
+            }
+        case .hold:
+            if let p = mapped.first {
+                ring(p, 13.5, 2.8)
+                ring(p, 9, 1.4)
+            }
+        case .drag:
+            if let p = mapped.first { ring(p, 11, 2.2) }
+            strokeArrow(from: CGPoint(x: r.midX - 8, y: r.maxY - 8),
+                        to: CGPoint(x: r.maxX - 4, y: r.maxY - 8), width: 2.4)
         case .move:
-            hand(fingers: [74], contacts: false)
-            dot(CGPoint(x: 74, y: 11.5), 3.0, blue)
-            doubleArrow(from: CGPoint(x: 104, y: 34), to: CGPoint(x: 128, y: 34), color: blue)
-            doubleArrow(from: CGPoint(x: 116, y: 18), to: CGPoint(x: 116, y: 52), color: blue)
-            dot(CGPoint(x: 24, y: 42), 2.0, dim)
-            dot(CGPoint(x: 32, y: 42), 2.0, dim)
-        case .scroll, .lockedScroll:
-            hand(fingers: [62, 86])
-            doubleArrow(from: CGPoint(x: 108, y: 14), to: CGPoint(x: 108, y: 52), color: accent)
-            arrow(from: CGPoint(x: 120, y: 34), to: CGPoint(x: 132, y: 34), color: blue, width: 1.8)
-            arrow(from: CGPoint(x: 132, y: 46), to: CGPoint(x: 120, y: 46), color: blue, width: 1.8)
-        case .pinch, .lockedZoom:
-            hand(fingers: [54, 92], contacts: false)
-            ring(CGPoint(x: 54, y: 11.5), 5.0, 1.8, accent)
-            ring(CGPoint(x: 92, y: 11.5), 5.0, 1.8, accent)
-            arrow(from: CGPoint(x: 36, y: 30), to: CGPoint(x: 52, y: 30), color: accent)
-            arrow(from: CGPoint(x: 110, y: 30), to: CGPoint(x: 94, y: 30), color: accent)
-            arrow(from: CGPoint(x: 36, y: 48), to: CGPoint(x: 54, y: 48), color: blue, width: 1.8)
-            arrow(from: CGPoint(x: 110, y: 48), to: CGPoint(x: 92, y: 48), color: blue, width: 1.8)
-        case .threePan:
-            hand(fingers: [56, 72, 88])
-            doubleArrow(from: CGPoint(x: 112, y: 14), to: CGPoint(x: 112, y: 52), color: accent)
-            doubleArrow(from: CGPoint(x: 100, y: 34), to: CGPoint(x: 126, y: 34), color: blue)
-            arrow(from: CGPoint(x: 24, y: 48), to: CGPoint(x: 24, y: 22), color: blue, width: 1.8)
-        case .threeUp:
-            hand(fingers: [56, 72, 88])
-            arrow(from: CGPoint(x: 112, y: 54), to: CGPoint(x: 112, y: 12), color: accent, width: 2.8, head: 8)
-            arrow(from: CGPoint(x: 24, y: 48), to: CGPoint(x: 24, y: 26), color: blue, width: 1.8)
-        case .threeDown:
-            hand(fingers: [56, 72, 88])
-            arrow(from: CGPoint(x: 112, y: 12), to: CGPoint(x: 112, y: 54), color: accent, width: 2.8, head: 8)
-            arrow(from: CGPoint(x: 24, y: 20), to: CGPoint(x: 24, y: 42), color: blue, width: 1.8)
-        case .fourHorizontal:
-            hand(fingers: [48, 61, 74, 87], centerX: 68)
-            doubleArrow(from: CGPoint(x: 104, y: 34), to: CGPoint(x: 130, y: 34), color: accent)
-            arrow(from: CGPoint(x: 118, y: 14), to: CGPoint(x: 130, y: 22), color: blue, width: 1.8)
-            arrow(from: CGPoint(x: 118, y: 54), to: CGPoint(x: 130, y: 46), color: blue, width: 1.8)
+            doubleArrow(CGPoint(x: r.maxX - 22, y: r.minY + 11), CGPoint(x: r.maxX - 4, y: r.minY + 11), width: 2.0)
+            doubleArrow(CGPoint(x: r.maxX - 13, y: r.minY + 2), CGPoint(x: r.maxX - 13, y: r.minY + 20), width: 2.0)
+        case .scroll:
+            doubleArrow(CGPoint(x: r.maxX - 11, y: r.minY + 16), CGPoint(x: r.maxX - 11, y: r.maxY - 16), width: 2.2)
+            strokeArrow(from: CGPoint(x: r.minX + 5, y: r.maxY - 7), to: CGPoint(x: r.minX + 23, y: r.maxY - 7), width: 1.9)
+        case .pinch:
+            strokeArrow(from: CGPoint(x: r.minX + 4, y: r.midY), to: CGPoint(x: r.minX + 24, y: r.midY), width: 2.2)
+            strokeArrow(from: CGPoint(x: r.maxX - 4, y: r.midY), to: CGPoint(x: r.maxX - 24, y: r.midY), width: 2.2)
+        case .pan:
+            doubleArrow(CGPoint(x: r.midX - 20, y: r.maxY - 6), CGPoint(x: r.midX + 20, y: r.maxY - 6), width: 2.0)
+            doubleArrow(CGPoint(x: r.maxX - 9, y: r.minY + 12), CGPoint(x: r.maxX - 9, y: r.minY + 42), width: 2.0)
+            strokeArrow(from: CGPoint(x: r.minX + 7, y: r.midY + 6), to: CGPoint(x: r.minX + 7, y: r.midY - 16), width: 1.8)
+        case .up:
+            strokeArrow(from: CGPoint(x: r.maxX - 10, y: r.maxY - 12), to: CGPoint(x: r.maxX - 10, y: r.minY + 6),
+                        width: 2.8, head: 7)
+        case .down:
+            strokeArrow(from: CGPoint(x: r.maxX - 10, y: r.minY + 12), to: CGPoint(x: r.maxX - 10, y: r.maxY - 6),
+                        width: 2.8, head: 7)
+        case .horizontal:
+            doubleArrow(CGPoint(x: r.minX + 5, y: r.maxY - 8), CGPoint(x: r.maxX - 5, y: r.maxY - 8), width: 2.4)
         }
-        context.restoreGState()
     }
 }
 
@@ -554,7 +547,6 @@ final class LockedGestureGuideController: UIViewController {
         let hint: String
         let diagram: GestureDiagram
     }
-    private let pink = UIColor(red: 1.0, green: 0.35, blue: 0.52, alpha: 1)
     private let modeControl = UISegmentedControl(items: ["常规操作", "锁定显示"])
     private let noteLabel = UILabel()
     private let gridStack = UIStackView()
@@ -562,24 +554,24 @@ final class LockedGestureGuideController: UIViewController {
     private var currentMode: GestureHelpMode
 
     private let normalCards: [Card] = [
-        Card(title: "鼠标左键", gesture: "单指轻点", hint: "轻点", diagram: .tap),
-        Card(title: "鼠标双击", gesture: "快速轻点两次", hint: "两次左击", diagram: .doubleTap),
-        Card(title: "鼠标右键", gesture: "双指轻点", hint: "按钮 2", diagram: .twoFingerTap),
-        Card(title: "按住拖动", gesture: "单指长按后移动", hint: "约 0.38 秒", diagram: .holdDrag),
-        Card(title: "指针移动", gesture: "单指滑动", hint: "相对移动", diagram: .move),
-        Card(title: "滚轮滚动", gesture: "双指平行滑动", hint: "上下 / 左右", diagram: .scroll),
-        Card(title: "缩放视图", gesture: "双指捏合或张开", hint: "仅本地视图", diagram: .pinch),
-        Card(title: "平移视图", gesture: "三指拖动", hint: "仅本地视图", diagram: .threePan)
+        Card(title: "鼠标左键", gesture: "单指轻点", hint: "轻点", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .tap)),
+        Card(title: "鼠标双击", gesture: "快速轻点两次", hint: "两次左击", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .doubleTap)),
+        Card(title: "鼠标右键", gesture: "双指轻点", hint: "按钮 2", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .tap)),
+        Card(title: "按住拖动", gesture: "单指长按后移动", hint: "约 0.38 秒", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .drag)),
+        Card(title: "指针移动", gesture: "单指滑动", hint: "相对移动", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .move)),
+        Card(title: "滚轮滚动", gesture: "双指平行滑动", hint: "上下 / 左右", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .scroll)),
+        Card(title: "缩放视图", gesture: "双指捏合或张开", hint: "仅本地视图", diagram: GestureDiagram(cell: 4, fingers: [0, 1], motif: .pinch)),
+        Card(title: "平移视图", gesture: "三指拖动", hint: "仅本地视图", diagram: GestureDiagram(cell: 2, fingers: [0, 1, 2], motif: .pan))
     ]
     private let lockedCards: [Card] = [
-        Card(title: "鼠标左键", gesture: "单指点击", hint: "轻点", diagram: .lockedTap),
-        Card(title: "鼠标右键", gesture: "单指长按", hint: "长按后抬起", diagram: .lockedRight),
-        Card(title: "应用内容滚动", gesture: "单指滑动或双指滑动", hint: "上下 / 左右", diagram: .lockedScroll),
-        Card(title: "缩放应用内容", gesture: "双指捏合或张开", hint: "Ctrl + 滚轮", diagram: .lockedZoom),
-        Card(title: "多选与拖动", gesture: "单指按住移动", hint: "按住拖动", diagram: .lockedDrag),
-        Card(title: "展开所有应用", gesture: "三指上推", hint: "Win + Tab", diagram: .threeUp),
-        Card(title: "显示桌面", gesture: "三指下推", hint: "Win + D", diagram: .threeDown),
-        Card(title: "切换虚拟桌面", gesture: "四指左右滑动", hint: "四指左 / 右", diagram: .fourHorizontal)
+        Card(title: "鼠标左键", gesture: "单指点击", hint: "轻点", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .tap)),
+        Card(title: "鼠标右键", gesture: "单指长按", hint: "长按后抬起", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .hold)),
+        Card(title: "应用内容滚动", gesture: "单指滑动或双指滑动", hint: "上下 / 左右", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .scroll)),
+        Card(title: "缩放应用内容", gesture: "双指捏合或张开", hint: "Ctrl + 滚轮", diagram: GestureDiagram(cell: 4, fingers: [0, 1], motif: .pinch)),
+        Card(title: "多选与拖动", gesture: "单指按住移动", hint: "按住拖动", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .drag)),
+        Card(title: "展开所有应用", gesture: "三指上推", hint: "Win + Tab", diagram: GestureDiagram(cell: 2, fingers: [0, 1, 2], motif: .up)),
+        Card(title: "显示桌面", gesture: "三指下推", hint: "Win + D", diagram: GestureDiagram(cell: 2, fingers: [0, 1, 2], motif: .down)),
+        Card(title: "切换虚拟桌面", gesture: "四指左右滑动", hint: "四指左 / 右", diagram: GestureDiagram(cell: 3, fingers: [0, 1, 2, 3], motif: .horizontal))
     ]
 
     init(mode: GestureHelpMode = .normal) {
@@ -590,8 +582,7 @@ final class LockedGestureGuideController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = .dark
-        view.backgroundColor = UIColor(red: 0.045, green: 0.05, blue: 0.065, alpha: 1)
+        view.backgroundColor = ThemePalette.background
         scroll.alwaysBounceVertical = true
         scroll.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scroll)
@@ -616,17 +607,17 @@ final class LockedGestureGuideController: UIViewController {
         ])
         let title = UILabel()
         title.text = "手势帮助"
-        title.font = .systemFont(ofSize: 20, weight: .bold)
-        title.textColor = .white
+        title.font = .systemFont(ofSize: 22, weight: .bold)
+        title.textColor = ThemePalette.text
         title.textAlignment = .center
         let close = UIButton(type: .system)
         close.setImage(UIImage(systemName: "xmark",
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
-        close.tintColor = .white
-        close.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-        close.layer.cornerRadius = 17
-        close.widthAnchor.constraint(equalToConstant: 34).isActive = true
-        close.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        close.tintColor = ThemePalette.secondaryText
+        close.backgroundColor = ThemePalette.field
+        close.layer.cornerRadius = 18
+        close.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        close.heightAnchor.constraint(equalToConstant: 36).isActive = true
         close.accessibilityIdentifier = "lockedGuideClose"
         close.accessibilityLabel = "关闭手势帮助"
         close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
@@ -647,16 +638,16 @@ final class LockedGestureGuideController: UIViewController {
         modeControl.selectedSegmentIndex = currentMode == .locked ? 1 : 0
         modeControl.accessibilityIdentifier = "gestureHelpMode"
         modeControl.accessibilityLabel = "手势模式"
-        modeControl.selectedSegmentTintColor = UIColor.white.withAlphaComponent(0.20)
-        modeControl.backgroundColor = UIColor.white.withAlphaComponent(0.08)
+        modeControl.selectedSegmentTintColor = ThemePalette.accent
+        modeControl.backgroundColor = ThemePalette.field
         modeControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 13, weight: .medium),
-                                            .foregroundColor: UIColor.white.withAlphaComponent(0.68)], for: .normal)
+                                            .foregroundColor: ThemePalette.text], for: .normal)
         modeControl.setTitleTextAttributes([.font: UIFont.systemFont(ofSize: 13, weight: .semibold),
                                             .foregroundColor: UIColor.white], for: .selected)
         modeControl.addAction(UIAction { [weak self] _ in self?.modeChanged() }, for: .valueChanged)
         stack.addArrangedSubview(modeControl)
         noteLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        noteLabel.textColor = UIColor.white.withAlphaComponent(0.56)
+        noteLabel.textColor = ThemePalette.secondaryText
         noteLabel.numberOfLines = 0
         noteLabel.textAlignment = .center
         stack.addArrangedSubview(noteLabel)
@@ -664,6 +655,25 @@ final class LockedGestureGuideController: UIViewController {
         gridStack.spacing = 10
         gridStack.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(gridStack)
+        rebuildCards()
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged(_:)),
+                                               name: .appThemeChanged, object: nil)
+    }
+    deinit { NotificationCenter.default.removeObserver(self) }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded, let previousTraitCollection,
+              previousTraitCollection.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
+        themeChanged(Notification(name: .appThemeChanged))
+    }
+    @objc private func themeChanged(_ notification: Notification) {
+        guard isViewLoaded else { return }
+        view.backgroundColor = ThemePalette.background
+        modeControl.selectedSegmentTintColor = ThemePalette.accent
+        modeControl.backgroundColor = ThemePalette.field
+        modeControl.setTitleTextAttributes([.foregroundColor: ThemePalette.text], for: .normal)
+        modeControl.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+        noteLabel.textColor = ThemePalette.secondaryText
         rebuildCards()
     }
 
@@ -693,7 +703,7 @@ final class LockedGestureGuideController: UIViewController {
                     index += 1
                 } else {
                     let spacer = UIView()
-                    spacer.heightAnchor.constraint(equalToConstant: 168).isActive = true
+                    spacer.heightAnchor.constraint(equalToConstant: 170).isActive = true
                     row.addArrangedSubview(spacer)
                 }
             }
@@ -703,25 +713,23 @@ final class LockedGestureGuideController: UIViewController {
 
     private func makeCard(_ item: Card, locked: Bool, index: Int) -> UIView {
         let card = UIView()
-        card.backgroundColor = UIColor(red: 0.09, green: 0.095, blue: 0.115, alpha: 1)
+        card.backgroundColor = ThemePalette.card
         card.layer.cornerRadius = 16
         card.layer.cornerCurve = .continuous
         card.layer.borderWidth = 0.7
-        card.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+        card.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
         card.translatesAutoresizingMaskIntoConstraints = false
-        card.heightAnchor.constraint(equalToConstant: 168).isActive = true
+        card.heightAnchor.constraint(equalToConstant: 170).isActive = true
         card.isAccessibilityElement = true
         card.accessibilityIdentifier = locked ? "lockedGuideCard\(index)" : "gestureGuideCard\(index)"
-        card.accessibilityLabel = "\(item.title)，\(item.gesture)，\(item.hint)"
+        card.accessibilityLabel = "\(item.title)，\(item.gesture)"
+        card.accessibilityHint = item.hint
 
-        let accent = UIView()
-        accent.backgroundColor = pink
-        accent.layer.cornerRadius = 1.5
-        accent.translatesAutoresizingMaskIntoConstraints = false
         let titleLabel = UILabel()
         titleLabel.text = item.title
-        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.textColor = ThemePalette.text
+        titleLabel.textAlignment = .center
         titleLabel.numberOfLines = 1
         titleLabel.adjustsFontSizeToFitWidth = true
         titleLabel.minimumScaleFactor = 0.78
@@ -729,48 +737,32 @@ final class LockedGestureGuideController: UIViewController {
         let illustration = GestureIllustrationView(diagram: item.diagram)
         illustration.translatesAutoresizingMaskIntoConstraints = false
         illustration.accessibilityIdentifier = "gestureDiagram-\(index)"
-        let hintLabel = UILabel()
-        hintLabel.text = item.hint
-        hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        hintLabel.textColor = UIColor.white.withAlphaComponent(0.58)
-        hintLabel.textAlignment = .center
-        hintLabel.numberOfLines = 1
-        hintLabel.adjustsFontSizeToFitWidth = true
-        hintLabel.minimumScaleFactor = 0.72
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        let gestureLabel = UILabel()
-        gestureLabel.text = item.gesture
-        gestureLabel.font = .systemFont(ofSize: 12, weight: .regular)
-        gestureLabel.textColor = UIColor.white.withAlphaComponent(0.70)
-        gestureLabel.textAlignment = .center
-        gestureLabel.numberOfLines = 2
-        gestureLabel.adjustsFontSizeToFitWidth = true
-        gestureLabel.minimumScaleFactor = 0.75
-        gestureLabel.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(accent)
+        let caption = UILabel()
+        caption.text = item.gesture
+        caption.font = .systemFont(ofSize: 13, weight: .medium)
+        caption.textColor = ThemePalette.secondaryText
+        caption.textAlignment = .center
+        caption.numberOfLines = 1
+        caption.adjustsFontSizeToFitWidth = true
+        caption.minimumScaleFactor = 0.72
+        caption.translatesAutoresizingMaskIntoConstraints = false
         card.addSubview(titleLabel)
         card.addSubview(illustration)
-        card.addSubview(hintLabel)
-        card.addSubview(gestureLabel)
+        card.addSubview(caption)
         NSLayoutConstraint.activate([
-            accent.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
-            accent.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-            accent.widthAnchor.constraint(equalToConstant: 3),
-            accent.heightAnchor.constraint(equalToConstant: 16),
-            titleLabel.leadingAnchor.constraint(equalTo: accent.trailingAnchor, constant: 8),
-            titleLabel.centerYAnchor.constraint(equalTo: accent.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -10),
-            illustration.topAnchor.constraint(equalTo: accent.bottomAnchor, constant: 6),
-            illustration.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            illustration.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
-            illustration.heightAnchor.constraint(equalToConstant: 64),
-            hintLabel.topAnchor.constraint(equalTo: illustration.bottomAnchor, constant: 2),
-            hintLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            hintLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
-            gestureLabel.topAnchor.constraint(equalTo: hintLabel.bottomAnchor, constant: 2),
-            gestureLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
-            gestureLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
-            gestureLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10)
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            illustration.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
+            illustration.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            illustration.widthAnchor.constraint(equalToConstant: 94),
+            illustration.heightAnchor.constraint(equalToConstant: 94),
+            illustration.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: 6),
+            illustration.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -6),
+            caption.topAnchor.constraint(equalTo: illustration.bottomAnchor, constant: 6),
+            caption.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 8),
+            caption.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -8),
+            caption.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10)
         ])
         return card
     }

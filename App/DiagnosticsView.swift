@@ -21,8 +21,7 @@ final class DiagnosticsController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = .dark
-        view.backgroundColor = ink
+        view.backgroundColor = ThemePalette.background
         let stack = UIStackView()
         stack.axis = .vertical
         stack.spacing = 12
@@ -38,6 +37,7 @@ final class DiagnosticsController: UIViewController {
         ])
 
         let close = action("xmark.circle.fill", "关闭") { [weak self] in self?.dismiss(animated: true) }
+        close.configuration?.baseForegroundColor = ThemePalette.secondaryText
         close.widthAnchor.constraint(equalToConstant: 44).isActive = true
         close.heightAnchor.constraint(equalToConstant: 44).isActive = true
         close.accessibilityIdentifier = "diagnosticsClose"
@@ -45,7 +45,7 @@ final class DiagnosticsController: UIViewController {
         header.axis = .horizontal
         header.alignment = .center
         stack.addArrangedSubview(header)
-        stack.addArrangedSubview(textLabel("本机脱敏诊断日志，不记录账号、密码、URL、IP、MAC、键值或网页内容，不上传，不参与备份。", 13, .regular, .secondaryLabel))
+        stack.addArrangedSubview(textLabel("本机脱敏诊断日志，不记录账号、密码、URL、IP、MAC、键值或网页内容，不上传，不参与备份。", 13, .regular, ThemePalette.secondaryText))
 
         enabledSwitch.onTintColor = mint
         enabledSwitch.isOn = diagnostics.isEnabled
@@ -68,7 +68,7 @@ final class DiagnosticsController: UIViewController {
         exportButton.accessibilityIdentifier = "diagnosticsExport"
         exportButton.addAction(UIAction { [weak self] _ in self?.exportTapped() }, for: .touchUpInside)
         clearButton.setTitle("清空日志", for: .normal)
-        clearButton.setTitleColor(.systemRed, for: .normal)
+        clearButton.setTitleColor(ThemePalette.danger, for: .normal)
         clearButton.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
         clearButton.accessibilityIdentifier = "diagnosticsClear"
         clearButton.addAction(UIAction { [weak self] _ in self?.clearTapped() }, for: .touchUpInside)
@@ -79,17 +79,18 @@ final class DiagnosticsController: UIViewController {
         stack.addArrangedSubview(buttons)
 
         statusLabel.font = .systemFont(ofSize: 12)
-        statusLabel.textColor = .secondaryLabel
+        statusLabel.textColor = ThemePalette.secondaryText
         statusLabel.numberOfLines = 0
         statusLabel.accessibilityIdentifier = "diagnosticsStatus"
         stack.addArrangedSubview(statusLabel)
 
         textView.isEditable = false
         textView.isSelectable = true
-        textView.backgroundColor = UIColor(white: 0.09, alpha: 1)
-        textView.textColor = UIColor(white: 0.9, alpha: 1)
-        textView.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        textView.layer.cornerRadius = 10
+        textView.backgroundColor = ThemePalette.card
+        textView.textColor = ThemePalette.text
+        textView.layer.cornerRadius = 12
+        textView.layer.borderWidth = 0.7
+        textView.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
         textView.textContainerInset = UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8)
         textView.accessibilityIdentifier = "diagnosticsText"
         textView.accessibilityLabel = "运行日志内容"
@@ -104,6 +105,10 @@ final class DiagnosticsController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         reload()
+    }
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        textView.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
     }
 
     private func reload() {
