@@ -15,7 +15,7 @@ function script(url) {
   let bridge = read('bridge.js').replace('window.webkit.messageHandlers.touchSurface','({postMessage:receive})')
     .replace('false /* allowLocal */','true').replace('false /* allowHID */','true');
   if (local) bridge = bridge.replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');", 'const local = true;');
-  return '(' + controls + ')(' + JSON.stringify(url) + ',' + local + ',function(receive){\n' + bridge + '\n});';
+  return '(' + controls + ')(' + JSON.stringify(url) + ',' + local + ',function(receive,WebSocket){\n' + bridge + '\n});';
 }
 
 (async () => {

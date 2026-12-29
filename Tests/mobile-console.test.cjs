@@ -16,7 +16,7 @@ const bridge = read('App/Resources/bridge.js')
   .replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');",
            'const local = true;');
 const inject = (approved = url) => '(' + controls + '\n)(' + JSON.stringify(approved) +
-  ',true,function(receive){\n' + bridge + '\n});';
+  ',true,function(receive,WebSocket){\n' + bridge + '\n});';
 
 test('practice injection composes the current control and bridge assets', () => {
   assert.match(bridge, /const local = true;/);
@@ -39,7 +39,10 @@ test('Android WebView controls on the intercepted practice page', {
   });
   t.after(() => browser.close());
 
-  async function setup(t, width = 390, height = 790) {
+  async function setup(t, width = 390, height = 790, remote = false) {
+    const target=remote ? 'https://sample.local/' : url;
+    const install=remote ? approved=> '(' + controls + '\n)(' + JSON.stringify(approved || target) +
+      ',false,function(receive,WebSocket){\n' + bridge.replace('const local = true;', 'const local = false;') + '\n});' : inject;
     const page = await browser.newPage({viewport: {width, height}, isMobile: true, hasTouch: true,
       serviceWorkers: 'block'});
     const errors = [];
@@ -50,11 +53,12 @@ test('Android WebView controls on the intercepted practice page', {
     page.on('pageerror', error => errors.push(error.message));
     page.on('websocket', ws => errors.push('Unexpected WebSocket ' + ws.url()));
     await page.route('**/*', route => {
-      if (route.request().url() !== url) {
+      if (route.request().url() !== target) {
         errors.push('Unexpected request ' + route.request().url());
         return route.abort();
       }
-      return route.fulfill({contentType: 'text/html; charset=utf-8', body: practice,
+      const body=remote ? '<meta name="viewport" content="width=device-width"><body style="margin:0"><canvas id="stream-canvas" width="1280" height="720" style="width:100%"></canvas>' : practice;
+      return route.fulfill({contentType: 'text/html; charset=utf-8', body,
         headers: {'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"}});
     });
     await page.addInitScript(() => {
@@ -65,11 +69,45 @@ test('Android WebView controls on the intercepted practice page', {
         return root;
       };
     });
-    await page.goto(url);
-    await page.evaluate(inject(url + '#stale'));
+    if(remote) await page.addInitScript(()=>{
+      // Keep a controllable socket double inside this test page. Both the
+      // resource interceptor and CSP continue to deny live network access.
+      window.sockets=[];
+      window.WebSocket=class TestSocket extends EventTarget {
+        static CONNECTING=0;
+        constructor(url){
+          super();
+          this.url=url;
+          this.readyState=0;
+          this.sent=[];
+          sockets.push(this);
+        }
+        open(){
+          this.readyState=1;
+          this.dispatchEvent(new Event('open'));
+          this.onopen?.();
+        }
+        send(value){this.sent.push(JSON.parse(value));}
+        receive(type){
+          const event=new MessageEvent('message',{data:JSON.stringify({event_type:type})});
+          this.dispatchEvent(event);
+          this.onmessage?.(event);
+        }
+        close(){
+          if(this.readyState===3) return;
+          this.readyState=3;
+          this.dispatchEvent(new Event('close'));
+          this.onclose?.();
+        }
+      };
+      window.originalSocket=window.WebSocket;
+    });
+    await page.goto(target);
+    if(remote==='unsupported') await page.evaluate(()=>{window.WebSocket=undefined;});
+    await page.evaluate(install(target + '#stale'));
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 0);
-    await page.evaluate(inject());
-    await page.evaluate(inject());
+    await page.evaluate(install());
+    await page.evaluate(install());
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 1);
     await page.waitForFunction(() => window.controls?.host.style.display === 'block', null, {timeout: 3000});
     await page.evaluate(() => {
@@ -119,6 +157,60 @@ test('Android WebView controls on the intercepted practice page', {
       await tap('z');
       assert.deepEqual(await log(), [{op:'keys', codes:['KeyZ']}]);
     }
+  });
+
+  await t.test('missing WebSocket support still exposes webpage controls',async t=>{
+    const {page,tap}=await setup(t,390,790,'unsupported');
+    await tap('连接状态');
+    await tap('重新连接输入');
+    assert.equal(await page.evaluate(()=>controls.querySelector('.info span[data-state=fallback]').textContent),'网页事件');
+    assert.equal(await page.evaluate(()=>sockets.length),0);
+  });
+
+  await t.test('live status follows the HID handshake, fallback and in-place retry', async t=>{
+    const {page,tap}=await setup(t,390,790,true);
+    const rows=()=>page.evaluate(()=>[...controls.querySelectorAll('.info span')].map(el=>el.textContent));
+    assert.equal(await page.evaluate(()=>WebSocket===originalSocket),true);
+    assert.deepEqual(await page.evaluate(()=>sockets.map(s=>s.url)),['wss://sample.local/api/ws?stream=false']);
+    await tap('连接状态');
+    assert.deepEqual(await rows(),['1280 × 720','正在连接','—','sample.local']);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('loop');});
+    assert.deepEqual((await rows()).slice(1,3),['WebSocket','—']);
+    await page.evaluate(()=>sockets[0].receive('pong'));
+    assert.match((await rows())[2],/^\d+ ms$/);
+    await page.evaluate(()=>{
+      const ping=JSON.stringify({event_type:'ping',event:{}});
+      sockets[0].send(ping);
+      sockets[0].receive('loop');
+      sockets[0].send(ping);
+    });
+    assert.equal((await rows())[2],'—');
+    await page.evaluate(()=>sockets[0].close());
+    assert.deepEqual((await rows()).slice(1,3),['网页事件','—']);
+    await tap('重新连接输入');
+    assert.equal((await rows())[1],'正在连接');
+    await page.evaluate(()=>{sockets[1].open();sockets[1].receive('pong');});
+    assert.equal((await rows())[1],'WebSocket');
+    await tap('关闭');
+    await page.touchscreen.tap(80,70);
+    await tap('远程键盘'); await tap('a');
+    assert.deepEqual(await page.evaluate(()=>sockets[1].sent.filter(p=>['key','mouse_button'].includes(p.event_type))
+      .map(p=>[p.event.key||p.event.button,p.event.state])),[['left',true],['left',false],['KeyA',true],['KeyA',false]]);
+    assert.equal(await page.evaluate(()=>sockets.length),2);
+  });
+
+  await t.test('a stalled WebSocket upgrade times out, network recovery skips delays, full webpage pauses the bridge',async t=>{
+    const {page,tap}=await setup(t,390,790,true);
+    await tap('连接状态');
+    await page.waitForFunction(()=>sockets[0].readyState===3,null,{timeout:10000});
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    assert.equal(await page.evaluate(()=>sockets.length),2);
+    await page.evaluate(()=>{sockets[1].open();sockets[1].receive('pong');window.dispatchEvent(new Event('online'));});
+    await tap('关闭');await tap('更多操作');await tap('显示完整网页');
+    await page.waitForTimeout(1350);
+    assert.deepEqual(await page.evaluate(()=>sockets.map(s=>s.readyState)),[3,3]);
+    await tap('返回触控');
+    assert.deepEqual(await page.evaluate(()=>sockets.map(s=>s.readyState)),[3,3,0]);
   });
 
   await t.test('modifier, long-press digit, shortcut and arrow tabs release their keys', async t => {

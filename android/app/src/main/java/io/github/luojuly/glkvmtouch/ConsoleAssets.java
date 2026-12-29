@@ -46,7 +46,7 @@ final class ConsoleAssets {
         String approved = JSONObject.quote(url).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
         return "(function(){if(window!==top || location.href!==" + approved +
                 " || document.readyState!=='complete')return false;\n(" + controls + "\n)(" +
-                approved + "," + localPractice + ",function(receive){\n" +
+                approved + "," + localPractice + ",function(receive,WebSocket){\n" +
                 adapt(bridge, localPractice) + "\n});return true;})()";
     }
 }

@@ -49,7 +49,14 @@ function installConsole(approvedURL, practice, installBridge) {
     .panel>button,.setting {margin-top:6px;justify-content:flex-start;padding:0 12px;width:100%;gap:12px;min-height:46px}
     .setting {padding:12px 4px 0;display:flex;align-items:center}
     input {width:50%;accent-color:#ddd;flex:1}
-    .info {display:flex;justify-content:space-between;min-height:35px;align-items:center;color:#c9ccd5}
+    .info {display:flex;justify-content:space-between;min-height:36px;align-items:center;
+       gap:12px;color:#c9ccd5;padding:3px 6px;white-space:nowrap}
+    .info span {font-variant-numeric:tabular-nums;white-space:normal;overflow-wrap:anywhere;text-align:right}
+    .info span[data-state=connected] {color:#8be5be}
+    .info span[data-state=fallback] {color:#ffd397}
+    .panel>button.retry {justify-content:center;min-height:42px;background:#ffffff18}
+    .panel>button.retry:disabled {opacity:.6}
+    .panel p {padding-inline:6px}
     p {color:#b9bfcb;line-height:1.55;font-size:13px;margin:8px 0}
     .pad {position:absolute;display:flex;flex-direction:column;gap:5px;align-items:center;--white:rgba(255,255,255,.74)}
     .pad>div {display:flex;align-items:center;padding:5px;border-radius:26px;background:var(--white);
@@ -109,6 +116,7 @@ function installConsole(approvedURL, practice, installBridge) {
     wheel:'M6 8a6 6 0 0 1 12 0v8a6 6 0 0 1-12 0z M10 9h4 M10 12h4 M10 15h4',
     center:'M12 2v5 M12 17v5 M2 12h5 M17 12h5 M12 4a8 8 0 1 1-.01 0',
     settings:'M3 7h4 M11 7h10 M3 17h10 M17 17h4 M7 5h4v4H7z M13 15h4v4h-4z',
+    retry:'M20 11a8 8 0 1 0-2 7 M20 5v6h-6',
     page:'M2 4h20v16H2z M2 9h20', help:'M12 2a10 10 0 1 1-.01 0 M9 9a3 3 0 1 1 4 3l-1 2 M12 17v.2'
   };
   function icon(el, name) {
@@ -150,7 +158,7 @@ function installConsole(approvedURL, practice, installBridge) {
   const panel = make('div',root,'panel');
   const keyboard = make('div',root,'keyboard');
   const pad = make('div',root,'pad');
-  const resume = button(root,'返回触控',()=>{raw=false;send('show');layout();},'mouse');
+  const resume = button(root,'返回触控',()=>{raw=false;restartInput();layout();},'mouse');
   resume.className = 'return';
   panel.hidden = pad.hidden = keyboard.hidden = resume.hidden = true;
   const lock = button(topTools,'锁定触控',()=>{
@@ -474,7 +482,83 @@ function installConsole(approvedURL, practice, installBridge) {
     }
   }
   drawKeys();
+  // Scoped to the injected HID bridge. The device's own video, login and
+  // signalling sockets always use the original window.WebSocket.
+  let activeSocket=null, rtt=null, pageActive=true, refreshStatus=null;
+  const InputSocket = typeof window.WebSocket !== 'function' ? undefined : class extends window.WebSocket {
+    constructor(url) {
+      if(raw || !pageActive || practice || !sessionReady) throw new Error('Input inactive');
+      super(url);
+      activeSocket=this;
+      // The shared bridge has a pong deadline once open. Also bound the
+      // transport handshake so a stalled upgrade cannot block all retries.
+      const deadline=setTimeout(()=>{
+        if(this.readyState===InputSocket.CONNECTING) this.close();
+      },8000);
+      this.addEventListener('open',()=>clearTimeout(deadline),{once:true});
+      this.addEventListener('close',()=>{
+        clearTimeout(deadline);
+        if(activeSocket===this) activeSocket=null;
+      },{once:true});
+      this.addEventListener('message',event=>{
+        if(this!==activeSocket || this.pingAt==null || typeof event.data!=='string') return;
+        let packet;
+        try { packet=JSON.parse(event.data); } catch { return; }
+        // A "loop" event can signal a ready channel but isn't an echoed ping.
+        if(packet?.event_type!=='pong') return;
+        rtt=Math.round(performance.now()-this.pingAt);
+        this.pingAt=null;
+        refreshStatus?.();
+      });
+    }
+    send(data) {
+      if(data==='{"event_type":"ping","event":{}}') {
+        // A loop-only heartbeat must not leave an old latency on screen.
+        if(this===activeSocket && this.pingAt!=null) {
+          rtt=null;
+          refreshStatus?.();
+        }
+        this.pingAt=performance.now();
+      }
+      super.send(data);
+    }
+  };
+  function restartInput() {
+    if(!sessionReady || raw || !pageActive || document.hidden || practice) return;
+    cancelGesture();
+    releaseButton();
+    closeKeyboard();
+    send('hide');
+    send('show');
+    layout();
+  }
+  function showStatus() {
+    const row=label=>make('span',make('div',panel,'info',label));
+    const pixels=row('画面分辨率');
+    const route=row('输入通道');
+    const latency=practice?null:row('输入往返');
+    row('会话').textContent=practice?'练习模式':location.host;
+    const hint=make('p',panel);
+    const retry=button(panel,'重新连接输入',restartInput,'retry',true);
+    retry.className='retry';
+    refreshStatus=()=>{
+      if(panel.hidden || !pixels.isConnected) return;
+      pixels.textContent=resolution?.width && resolution.height ? resolution.width+' × '+resolution.height:'—';
+      const live=channel==='connected', pending=channel==='connecting';
+      route.textContent=practice?'本地练习':live?'WebSocket':pending?'正在连接':'网页事件';
+      route.dataset.state=practice?'practice':live?'connected':pending?'pending':'fallback';
+      if(latency) latency.textContent=live && rtt!=null ? rtt+' ms':'—';
+      hint.hidden=practice;
+      hint.textContent=live?'往返时间仅反映键鼠通道，不含视频延迟。':
+        pending?'正在连接键鼠通道，期间仍可尝试网页输入。':
+        '键鼠通道未连接，已切换到网页事件。重连不会刷新画面。';
+      retry.hidden=practice || live;
+      retry.disabled=pending;
+    };
+    refreshStatus();
+  }
   function openPanel(title) {
+    refreshStatus=null;
     closeKeyboard();
     layout();
     panel.replaceChildren();
@@ -496,10 +580,7 @@ function installConsole(approvedURL, practice, installBridge) {
         layout();
       });
     } else if(title==='连接状态') {
-      const rows=[['画面分辨率',resolution?resolution.width+' × '+resolution.height:'—'],
-        ['输入通道',practice?'本地练习':channel==='connected'?'WebSocket':'网页事件'],
-        ['会话',practice?'练习模式':location.host]];
-      for(const [k,v] of rows) make('span',make('div',panel,'info',k),null,v);
+      showStatus();
     } else {
       if(title==='触控设置') {
         if(!locked && pad.hidden) item('mouse',direct?'直接触摸 · 切换为触控板':'触控板 · 切换为直接触摸',()=>{
@@ -529,6 +610,10 @@ function installConsole(approvedURL, practice, installBridge) {
   function reset() {
     cancelGesture();releaseButton();
     sessionReady=false;
+    refreshStatus=null;
+    channel=null;
+    rtt=null;
+    activeSocket=null;
     clearTimeout(foldTimer);
     pad.hidden=panel.hidden=true;
     closeKeyboard();
@@ -536,20 +621,30 @@ function installConsole(approvedURL, practice, installBridge) {
   }
   addEventListener('resize',layout);
   addEventListener('blur',()=>{cancelGesture();releaseButton();closeKeyboard();layout();});
-  addEventListener('pagehide',reset);
+  addEventListener('pagehide',()=>{pageActive=false;reset();});
+  addEventListener('pageshow',e=>{if(e.persisted) pageActive=true;});
+  addEventListener('online',()=>{
+    if(channel!=='connected' && channel!=='connecting') restartInput();
+  });
   installBridge(message=>{
-    if(message.hidStatus!==undefined) {channel=message.hidStatus;return;}
+    if(!pageActive) return;
+    if(message.hidStatus!==undefined) {
+      channel=message.hidStatus;
+      if(channel!=='connected') rtt=null;
+      refreshStatus?.();
+      return;
+    }
     if(message.ready===false) {reset();return;}
     if(!message.ready || !message.bounds) return;
     id=message.id;bounds=message.bounds;resolution=message.source;
+    refreshStatus?.();
     host.style.display='block';
     if(!sessionReady) {
       sessionReady=true;
       scheduleFold();
-      send('native');
-      send('show');
+      if(!raw) { send('native');send('show'); }
       x=bounds.x+bounds.width/2;y=bounds.y+bounds.height/2;
     }
     layout();
-  });
+  },InputSocket);
 }
