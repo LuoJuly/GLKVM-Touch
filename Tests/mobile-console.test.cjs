@@ -16,7 +16,7 @@ const bridge = read('App/Resources/bridge.js')
   .replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');",
            'const local = true;');
 const inject = (approved = url) => '(' + controls + '\n)(' + JSON.stringify(approved) +
-  ',true,function(receive,WebSocket){\n' + bridge + '\n});';
+  ',true,function(receive,WebSocket,KeyboardEvent){\n' + bridge + '\n});';
 
 test('practice injection composes the current control and bridge assets', () => {
   assert.match(bridge, /const local = true;/);
@@ -42,7 +42,7 @@ test('Android WebView controls on the intercepted practice page', {
   async function setup(t, width = 390, height = 790, remote = false) {
     const target=remote ? 'https://sample.local/' : url;
     const install=remote ? approved=> '(' + controls + '\n)(' + JSON.stringify(approved || target) +
-      ',false,function(receive,WebSocket){\n' + bridge.replace('const local = true;', 'const local = false;') + '\n});' : inject;
+      ',false,function(receive,WebSocket,KeyboardEvent){\n' + bridge.replace('const local = true;', 'const local = false;') + '\n});' : inject;
     const page = await browser.newPage({viewport: {width, height}, isMobile: true, hasTouch: true,
       serviceWorkers: 'block'});
     const errors = [];
@@ -229,6 +229,49 @@ test('Android WebView controls on the intercepted practice page', {
     await tap('数字'); await tap('0');
     assert.deepEqual((await log()).map(c => c.codes), [['ControlLeft','KeyC'], ['KeyB'], ['ShiftLeft','Digit2'],
       ['ControlLeft','AltLeft','Delete'], ['ArrowLeft'], ['Digit0']]);
+  });
+
+  await t.test('US punctuation and shifted digits have printable fallback keys and keep the letter layout height',async t=>{
+    const {page,tap,log}=await setup(t,320,568);
+    await tap('远程键盘');
+    const height=()=>page.evaluate(()=>controls.querySelector('.keyboard').offsetHeight);
+    const pcHeight=await height();
+    await tap('符号');
+    assert.ok(Math.abs((await height())-pcHeight)<=1);
+    await page.evaluate(()=>{
+      window.typed=[];
+      document.addEventListener('keydown',e=>{if(e.key!=='Shift') typed.push(e.key);});
+    });
+    const normal="1234567890\x60-=\\[];',./", shifted='!@#$%^&*()~_+|{}:"<>?';
+    for(const ch of normal) {
+      await tap(ch);
+      await tap('Shift'); await tap(ch);
+    }
+    const expected=[...normal].flatMap((ch,i)=>[ch,shifted[i]]);
+    assert.deepEqual(await page.evaluate(()=>typed),expected);
+    assert.equal((await log()).length,expected.length);
+    await page.setViewportSize({width:790,height:340});
+    await tap('Ctrl'); await tap('Shift'); await tap(']');
+    await tap('/');
+    assert.deepEqual((await log()).map(c=>c.codes),[['ControlLeft','ShiftLeft','BracketRight'],['Slash']]);
+  });
+
+  await t.test('symbol hold previews before release, slide off cancels and HID releases in reverse order',async t=>{
+    const {page,tap,touch,center,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await tap('远程键盘'); await tap('符号');
+    const preview=async()=>{
+      await touch('Start',await center(';'));
+      await page.waitForFunction(()=>controls.querySelector('[aria-label=";"]').firstChild.nodeValue===':',null,{timeout:1500});
+    };
+    await preview();
+    assert.deepEqual(await log(),[]);
+    await touch('Move',await center('/')); await touch('End');
+    assert.deepEqual(await log(),[]);
+    await preview(); await touch('End');
+    assert.deepEqual(await log(),[{op:'keys',codes:['ShiftLeft','Semicolon']}]);
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='key')
+      .map(m=>[m.event.key,m.event.state])),[['ShiftLeft',true],['Semicolon',true],['Semicolon',false],['ShiftLeft',false]]);
   });
 
   await t.test('a cancelled long press restores the digit and sends no hidden shortcut', async t => {

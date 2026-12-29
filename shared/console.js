@@ -83,13 +83,17 @@ function installConsole(approvedURL, practice, installBridge) {
        background:#202124;padding:0 6px max(5px,env(safe-area-inset-bottom));--gap:4px;
        --height:clamp(30px,4.7vh,52px);max-height:100%;overflow:auto;overscroll-behavior:contain}
     .row,.tabs {display:flex;gap:var(--gap);margin-top:4px;justify-content:center}
-    .tabs button {flex:1;background:none;color:#bbb}
+    .tabs button {flex:1;min-width:0;white-space:nowrap;font-size:clamp(12px,3.5vw,14px);background:none;color:#bbb}
     .tabs button.active {background:none!important;color:white;box-shadow:inset 0 -2px #b4bafa;border-radius:0}
     .tabs button:last-child {flex:0 0 40px}
-    .row button {border-radius:6px;flex:1;min-width:0;position:relative;background:#393b40;
+    .row button {border-radius:6px;flex:1;min-width:0;position:relative;background:#393b40;touch-action:pan-y;
        min-height:var(--height);font-size:clamp(12px,3.3vw,16px)}
     .row.letters button {flex:0 0 calc((100% - 36px)/10)}
     .row small {position:absolute;right:4px;top:1px;font-size:10px;color:#ccc}
+    .row.symbols button {font:600 19px ui-monospace,monospace}
+    .row.symbols small {top:2px;right:6px;font-size:13px}
+    .row button.preview {background:#d2d6e4!important;color:#111}
+    .row button.preview small {color:#424750}
     .row .space {flex:2.5}
     .keyboard .tabs {background:#202124;position:sticky;top:0;z-index:1}
     .keyboard[data-rows="5"] .row button {min-height:calc((var(--height)*6 + 4px)/5)}
@@ -419,6 +423,20 @@ function installConsole(approvedURL, practice, installBridge) {
   extra.lastChild.className='wheel';
   button(pad,'关闭鼠标',hidePad,'close').className='dismiss';
 
+  // US physical key positions, shared by the keycaps, HID chords and DOM fallback.
+  const digits=[...'1234567890'].map((n,i)=>[n,'!@#$%^&*()'[i],'Digit'+n]);
+  const punctuation=[
+    ['\x60','~','Backquote'],['-','_','Minus'],['=','+','Equal'],['\\','|','Backslash'],
+    ['[','{','BracketLeft'],[']','}','BracketRight'],[';',':','Semicolon'],["'",'"','Quote'],
+    [',','<','Comma'],['.','>','Period'],['/','?','Slash']
+  ];
+  const printable=new Map([...digits,...punctuation].map(pair=>[pair[2],pair]));
+  // The bridge receives this constructor locally. Leave the site's keyboard
+  // events alone and keep event.code unchanged for physical-key listeners.
+  function InputKeyEvent(type,init) {
+    const pair=printable.get(init.code);
+    return new window.KeyboardEvent(type,pair ? {...init,key:pair[init.shiftKey?1:0]} : init);
+  }
   const modifiers=new Set();
   let cancelHold=()=>{};
   function closeKeyboard() {
@@ -433,13 +451,56 @@ function installConsole(approvedURL, practice, installBridge) {
     modifiers.clear();
     keyboard.querySelectorAll('.row button.active').forEach(el=>el.classList.remove('active'));
   }
+  function dualKey(parent,[label,symbol,code]) {
+    const b=button(parent,label,e=>{
+      // TalkBack and keyboard activation may arrive without a pointer sequence.
+      if(!e.detail && !e.pointerType && b.isConnected && !keyboard.hidden) key(code);
+    });
+    const hint=make('small',b,null,symbol);
+    b.setAttribute('aria-description','长按输入 '+symbol);
+    let owner=null, held=false;
+    function inside(e) {
+      const r=b.getBoundingClientRect();
+      return e.clientX>=r.left && e.clientX<r.right && e.clientY>=r.top && e.clientY<r.bottom;
+    }
+    b.onpointerdown=e=>{
+      if(!e.isPrimary || e.button!==0) return;
+      cancelHold();
+      owner=e.pointerId;
+      b.setPointerCapture(owner);
+      const timer=setTimeout(()=>{
+        held=true;
+        b.classList.add('preview');
+        b.firstChild.nodeValue=symbol;
+        hint.textContent=label;
+      },430);
+      cancelHold=()=>{
+        clearTimeout(timer);
+        owner=null;
+        held=false;
+        b.classList.remove('preview');
+        b.firstChild.nodeValue=label;
+        hint.textContent=symbol;
+        cancelHold=()=>{};
+      };
+    };
+    b.onpointermove=e=>{if(owner===e.pointerId && !inside(e)) cancelHold();};
+    b.onpointercancel=b.onlostpointercapture=e=>{if(owner===e.pointerId) cancelHold();};
+    b.onpointerup=e=>{
+      if(owner!==e.pointerId) return;
+      const shifted=held;
+      cancelHold();
+      if(inside(e) && b.isConnected && !keyboard.hidden) key(code,shifted);
+    };
+    b.oncontextmenu=e=>e.preventDefault();
+  }
   function drawKeys(tab=0) {
     cancelHold();
-    keyboard.dataset.rows=tab===1 || tab===2 ? '5':'6';
+    keyboard.dataset.rows=tab===0 || tab===3 ? '6':'5';
     keyboard.replaceChildren();
     modifiers.clear();
     const tabs=make('div',keyboard,'tabs');
-    ['PC','快捷键','数字','功能键'].forEach((title,i)=>{
+    ['PC','快捷键','数字','功能键','符号'].forEach((title,i)=>{
       button(tabs,title,()=>{drawKeys(i);layout();}).classList.toggle('active',i===tab);
     });
     button(tabs,'收起键盘',()=>{closeKeyboard();layout();},'close');
@@ -456,36 +517,19 @@ function installConsole(approvedURL, practice, installBridge) {
         if(label==='空格') b.className='space';
       }
     };
-    if(tab===0) {
+    if(tab===0 || tab===4) {
       fixed([['Esc','Escape'],['Ctrl','ControlLeft'],['Shift','ShiftLeft'],['Alt','AltLeft'],['Win','MetaLeft'],['⌫','Backspace']]);
       const numbers=row();
-      [...'1234567890'].forEach((n,i)=>{
-        let held=false;
-        const symbol='!@#$%^&*()'[i];
-        const b=button(numbers,n,()=>{
-          if(b.isConnected && !keyboard.hidden) key('Digit'+n,held);
-          cancelHold();
-        });
-        const hint=make('small',b,null,symbol);
-        b.onpointerdown=()=>{
-          cancelHold();
-          const timer=setTimeout(()=>{
-            held=true;
-            b.firstChild.nodeValue=symbol;
-            hint.textContent=n;
-          },430);
-          cancelHold=()=>{
-            clearTimeout(timer);
-            held=false;
-            b.firstChild.nodeValue=n;
-            hint.textContent=symbol;
-            cancelHold=()=>{};
-          };
-        };
-        b.onpointerleave=e=>{if(e.buttons) cancelHold();};
-        b.onpointercancel=()=>cancelHold();
-        b.oncontextmenu=e=>e.preventDefault();
-      });
+      digits.forEach(pair=>dualKey(numbers,pair));
+      if(tab===4) {
+        for(const group of [punctuation.slice(0,6),punctuation.slice(6)]) {
+          const r=row();
+          r.classList.add('symbols');
+          group.forEach(pair=>dualKey(r,pair));
+        }
+        fixed([['Tab','Tab'],['←','ArrowLeft'],['空格','Space'],['→','ArrowRight'],['回车','Enter']]);
+        return;
+      }
       for(const letters of ['qwertyuiop','asdfghjkl','zxcvbnm']) {
         const r=row();
         r.classList.add('letters');
@@ -635,7 +679,7 @@ function installConsole(approvedURL, practice, installBridge) {
       } else {
         make('p',panel,null,'轻点桌面直接点击，长按或双指轻点右击。双指上下滑动滚屏。');
         make('p',panel,null,'在触控板模式下滑动移动指针，轻点在指针处点击。虚拟鼠标可用九点区移动，展开后长按 L 拖动。');
-        make('p',panel,null,'键盘数字长按输入上方符号。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
+        make('p',panel,null,'「符号」页提供美式键盘标点。长按数字或标点预览右上角符号，松开输入，滑出取消。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
       }
       item('more','返回更多操作',()=>openPanel('更多操作'));
     }
@@ -681,5 +725,5 @@ function installConsole(approvedURL, practice, installBridge) {
       x=bounds.x+bounds.width/2;y=bounds.y+bounds.height/2;
     }
     layout();
-  },InputSocket);
+  },InputSocket,InputKeyEvent);
 }

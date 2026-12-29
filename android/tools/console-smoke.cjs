@@ -15,7 +15,7 @@ function script(url) {
   let bridge = read('bridge.js').replace('window.webkit.messageHandlers.touchSurface','({postMessage:receive})')
     .replace('false /* allowLocal */','true').replace('false /* allowHID */','true');
   if (local) bridge = bridge.replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');", 'const local = true;');
-  return '(' + controls + ')(' + JSON.stringify(url) + ',' + local + ',function(receive,WebSocket){\n' + bridge + '\n});';
+  return '(' + controls + ')(' + JSON.stringify(url) + ',' + local + ',function(receive,WebSocket,KeyboardEvent){\n' + bridge + '\n});';
 }
 
 (async () => {
@@ -75,6 +75,8 @@ function script(url) {
     await page.setViewportSize({width: 790, height: 340});
     await tap('a');
     assert.match(await page.locator('body').getAttribute('data-result'), /a/i);
+    await tap('符号'); await tap('Shift'); await tap('/');
+    assert.equal(await page.locator('body').getAttribute('data-result'), 'Shift + ?');
     assert.deepEqual(errors, []);
     assert.deepEqual(sockets, []);
     console.log('Passed: origin, login, offline practice, click, right click, portrait and landscape keyboard.');
