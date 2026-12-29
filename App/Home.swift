@@ -197,10 +197,11 @@ final class Home: UIView {
         style.title = title
         style.subtitle = subtitle
         style.titlePadding = 6
-        style.image = UIImage(systemName:symbol, withConfiguration:UIImage.SymbolConfiguration(pointSize:26))?.withTintColor(blue,renderingMode:.alwaysOriginal)
+        // SF Symbols with the same point size have different intrinsic widths.
+        let iconSide: CGFloat = 26
+        let leading: CGFloat = 18
         style.baseForegroundColor = ThemePalette.text
-        style.imagePadding = 18
-        style.contentInsets = NSDirectionalEdgeInsets(top:14,leading:18,bottom:14,trailing:14)
+        style.contentInsets = NSDirectionalEdgeInsets(top:14,leading:leading + iconSide + 18,bottom:14,trailing:14)
         style.titleAlignment = .leading
         style.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
             var output = input; output.foregroundColor = ThemePalette.secondaryText
@@ -209,7 +210,22 @@ final class Home: UIView {
         }
         let item = UIButton(configuration:style,primaryAction:UIAction { _ in handler() })
         item.contentHorizontalAlignment = .leading
-        item.heightAnchor.constraint(greaterThanOrEqualToConstant:76).isActive = true
+        let configuration = UIImage.SymbolConfiguration(pointSize: iconSide)
+        let image = UIImage(systemName: symbol, withConfiguration: configuration)
+        let icon = UIImageView(image: image?.withAlignmentRectInsets(.zero))
+        icon.accessibilityIdentifier = "settingsCardIcon"
+        icon.isAccessibilityElement = false
+        icon.contentMode = .scaleAspectFit
+        icon.tintColor = blue
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        item.addSubview(icon)
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: item.leadingAnchor, constant: leading),
+            icon.centerYAnchor.constraint(equalTo: item.centerYAnchor),
+            icon.widthAnchor.constraint(equalToConstant: iconSide),
+            icon.heightAnchor.constraint(equalToConstant: iconSide),
+            item.heightAnchor.constraint(greaterThanOrEqualToConstant: 76)
+        ])
         stack.addArrangedSubview(item)
     }
     private func render(_ tab:Int) {

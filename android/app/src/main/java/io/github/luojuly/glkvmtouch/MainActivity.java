@@ -242,7 +242,12 @@ public final class MainActivity extends Activity {
         scroll.addView(content, MATCH_PARENT, WRAP_CONTENT);
         content.setPadding(dp(20), dp(12), dp(20), dp(12));
         add(content, label("连接桌面后，可在「更多操作 → 触控设置」调整指针、滚动和防误触。", 14, sub, false), 0);
-        add(content, button("☕  请我喝杯咖啡", ink, paper, this::showCoffee), 18);
+        Button coffee = button("请我喝杯咖啡", ink, paper, this::showCoffee);
+        coffee.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_coffee, 0, 0, 0);
+        coffee.setCompoundDrawableTintList(ColorStateList.valueOf(ink));
+        coffee.setCompoundDrawablePadding(dp(12));
+        coffee.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        add(content, coffee, 18);
         new AlertDialog.Builder(this).setTitle("设置").setView(scroll)
                 .setPositiveButton("完成", null).show();
     }

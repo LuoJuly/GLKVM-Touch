@@ -15,6 +15,10 @@ GLKVM Touch is an unofficial GLKVM client for phones and tablets. Control a remo
 
 *iOS interface illustration showing local connection, desktop controls in light mode and the PC keyboard in dark mode, from left to right.*
 
+![Tap a folder directly, slide to move the pointer in trackpad mode, or expand the virtual mouse to use the buttons and wheel](docs/controls.en.png)
+
+*Android controls on a sample desktop. Circles mark touch points and the dotted arrow shows a swipe. Direct touch is the default. Select trackpad in More → Touch Settings or tap the mouse icon to open the virtual mouse.*
+
 ## Quick start
 
 ### Android preview

@@ -8,6 +8,30 @@ final class HomeFeedbackTests: XCTestCase {
         view.subviews.flatMap { [$0] + descendants(of: $0) }
     }
 
+    func testCoffeeAndOtherSettingsUseTheSameIconColumn() throws {
+        let home = Home()
+        home.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let settings = try XCTUnwrap(descendants(of: home).compactMap { $0 as? UIButton }
+            .first { $0.accessibilityLabel == "设置" })
+        settings.sendActions(for: .touchUpInside)
+        home.layoutIfNeeded()
+        let cards = descendants(of: home).compactMap { $0 as? UIButton }.filter { $0.configuration?.subtitle != nil }
+        let coffee = try XCTUnwrap(cards.first { $0.configuration?.title == "请我喝杯咖啡" })
+        XCTAssertGreaterThanOrEqual(cards.count, 7)
+        for card in cards {
+            let icon = try XCTUnwrap(card.subviews.first { $0.accessibilityIdentifier == "settingsCardIcon" } as? UIImageView)
+            XCTAssertNotNil(icon.image)
+            XCTAssertEqual(icon.contentMode, .scaleAspectFit)
+            XCTAssertEqual(icon.bounds.size, CGSize(width: 26, height: 26))
+            XCTAssertEqual(card.configuration?.contentInsets.leading, coffee.configuration?.contentInsets.leading)
+            XCTAssertGreaterThanOrEqual(card.bounds.height, 76)
+        }
+        var opened = false
+        home.coffee = { opened = true }
+        coffee.sendActions(for: .touchUpInside)
+        XCTAssertTrue(opened)
+    }
+
     func testLocalFavoritesAndLastConnectionRequireSavedIdentityAndReadyFrame() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
