@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">GLKVM Touch</string>
+    <color name="icon_background">#100E0E</color>
+    <color name="system_bar">#F4F6FA</color>
+    <bool name="light_bars">true</bool>
+    <style name="Base.GLKVMTouch" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F4F6FA</item>
+        <item name="android:statusBarColor">#F4F6FA</item>
+        <item name="android:navigationBarColor">#191E29</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:colorAccent">#5665DB</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="Theme.GLKVMTouch" parent="Base.GLKVMTouch"/>
+</resources>

@@ -1,0 +1,303 @@
+// Optional Chromium tests. Run with node --test Tests/mobile-console.test.cjs
+// and Playwright on NODE_PATH. Set CHROME_CHANNEL=msedge to use installed Edge.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+const url = 'https://appassets.androidplatform.net/practice.html';
+const controls = read('shared/console.js');
+const practice = read('App/Resources/practice.html');
+// Mirror ConsoleAssets.adapt for the practice page only. No Android build or live account required.
+const bridge = read('App/Resources/bridge.js')
+  .replace('window.webkit.messageHandlers.touchSurface', '({postMessage:receive})')
+  .replace('false /* allowLocal */', 'true')
+  .replace('false /* allowHID */', 'true')
+  .replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');",
+           'const local = true;');
+const inject = (approved = url) => '(' + controls + '\n)(' + JSON.stringify(approved) +
+  ',true,function(receive){\n' + bridge + '\n});';
+
+test('practice injection composes the current control and bridge assets', () => {
+  assert.match(bridge, /const local = true;/);
+  assert.doesNotMatch(bridge, /window\.webkit\.messageHandlers|\/\* allow(?:Local|HID) \*\//);
+  assert.doesNotThrow(() => new Function(inject()));
+});
+
+let chromium;
+try { ({ chromium } = require('playwright')); }
+catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND' || process.env.CHROME_CHANNEL) throw error;
+}
+
+test('Android WebView controls on the intercepted practice page', {
+  skip: chromium ? false : 'Playwright is optional. Add it to NODE_PATH to run mobile interaction tests.'
+}, async t => {
+  const browser = await chromium.launch({
+    channel: process.env.CHROME_CHANNEL || undefined, headless: true,
+    args: ['--disable-background-networking', '--disable-component-update', '--host-resolver-rules=MAP * ~NOTFOUND']
+  });
+  t.after(() => browser.close());
+
+  async function setup(t, width = 390, height = 790) {
+    const page = await browser.newPage({viewport: {width, height}, isMobile: true, hasTouch: true,
+      serviceWorkers: 'block'});
+    const errors = [];
+    t.after(async () => {
+      await page.close();
+      assert.deepEqual(errors, []);
+    });
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('websocket', ws => errors.push('Unexpected WebSocket ' + ws.url()));
+    await page.route('**/*', route => {
+      if (route.request().url() !== url) {
+        errors.push('Unexpected request ' + route.request().url());
+        return route.abort();
+      }
+      return route.fulfill({contentType: 'text/html; charset=utf-8', body: practice,
+        headers: {'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"}});
+    });
+    await page.addInitScript(() => {
+      const attach = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function(options) {
+        const root = attach.call(this, options);
+        if (this.id === 'glkvm-touch-ui') window.controls = root;
+        return root;
+      };
+    });
+    await page.goto(url);
+    await page.evaluate(inject(url + '#stale'));
+    assert.equal(await page.locator('#glkvm-touch-ui').count(), 0);
+    await page.evaluate(inject());
+    await page.evaluate(inject());
+    assert.equal(await page.locator('#glkvm-touch-ui').count(), 1);
+    await page.waitForFunction(() => window.controls?.host.style.display === 'block', null, {timeout: 3000});
+    await page.evaluate(() => {
+      const send = window.touchInput;
+      window.commands = [];
+      window.touchInput = (id, cmd) => { window.commands.push(cmd); return send(id, cmd); };
+    });
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, ...points) => client.send('Input.dispatchTouchEvent', {
+      type: 'touch' + type, touchPoints: points.map(([x, y, r = 4], id) =>
+        ({x, y, radiusX: r, radiusY: r, id, force: 0.7}))
+    });
+    const center = name => page.evaluate(label => {
+      const root = window.controls;
+      const el = [...root.querySelectorAll('button')].find(b => b.getAttribute('aria-label') === label && b.offsetWidth);
+      if (!el) throw Error('Missing button ' + label);
+      const rect = el.getBoundingClientRect();
+      const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+      if (!el.contains(root.elementFromPoint(x, y))) throw Error('Covered button ' + label);
+      return [x, y];
+    }, name);
+    return {
+      page, center, touch, tap: async name => page.touchscreen.tap(...await center(name)),
+      log: () => page.evaluate(() => window.commands.splice(0)),
+      result: () => page.evaluate(() => document.body.dataset.result)
+    };
+  }
+
+  await t.test('all 26 letter keys have equal geometry and clear tap targets after rotation', async t => {
+    const {page, tap, log} = await setup(t);
+    await tap('远程键盘');
+    for (const [width, height] of [[390, 790], [320, 568], [790, 340], [1024, 768]]) {
+      await page.setViewportSize({width, height});
+      const rows = await page.evaluate(() => [...window.controls.querySelectorAll('.row.letters')].map(row =>
+        [...row.children].map(b => {
+          const r = b.getBoundingClientRect();
+          return {width: r.width, height: r.height, label: b.textContent, hit: b.contains(
+            window.controls.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))};
+        })));
+      assert.deepEqual(rows.map(row => row.map(k => k.label).join('')), ['qwertyuiop', 'asdfghjkl', 'zxcvbnm']);
+      const first = rows[0][0];
+      assert.ok(first.width > 20 && first.height >= 30);
+      for (const key of rows.flat()) {
+        assert.ok(key.hit, 'Occluded ' + key.label + ' at ' + width + '×' + height);
+        assert.ok(Math.abs(key.width - first.width) < 0.5 && Math.abs(key.height - first.height) < 0.5);
+      }
+      await tap('z');
+      assert.deepEqual(await log(), [{op:'keys', codes:['KeyZ']}]);
+    }
+  });
+
+  await t.test('modifier, long-press digit, shortcut and arrow tabs release their keys', async t => {
+    const {tap, center, touch, page, log, result} = await setup(t);
+    await tap('远程键盘');
+    await tap('Ctrl'); await tap('c');
+    assert.equal(await result(), 'Ctrl + c');
+    await tap('b');
+    await touch('Start', await center('2'));
+    await page.waitForFunction(() => window.controls.querySelector('[aria-label="2"]').firstChild.nodeValue === '@',
+      null, {timeout: 2000});
+    assert.equal(await page.evaluate(() => window.commands.length), 2);
+    await touch('End');
+    await tap('快捷键'); await tap('Ctrl+Alt+Del');
+    await tap('功能键'); await tap('←');
+    await tap('数字'); await tap('0');
+    assert.deepEqual((await log()).map(c => c.codes), [['ControlLeft','KeyC'], ['KeyB'], ['ShiftLeft','Digit2'],
+      ['ControlLeft','AltLeft','Delete'], ['ArrowLeft'], ['Digit0']]);
+  });
+
+  await t.test('a cancelled long press restores the digit and sends no hidden shortcut', async t => {
+    const {page, tap, touch, center, log} = await setup(t);
+    await tap('远程键盘');
+    await touch('Start', await center('1'));
+    await page.waitForFunction(() => window.controls.querySelector('[aria-label="1"]').firstChild.nodeValue === '!',
+      null, {timeout: 2000});
+    await touch('Cancel');
+    assert.deepEqual(await log(), []);
+    assert.equal(await page.evaluate(() => window.controls.querySelector('[aria-label="1"]').firstChild.nodeValue), '1');
+    await tap('1');
+    assert.deepEqual(await log(), [{op:'keys', codes:['Digit1']}]);
+  });
+
+  await t.test('closing the keyboard from its side button clears uncommitted modifiers', async t => {
+    const {tap, log} = await setup(t);
+    await tap('远程键盘'); await tap('Ctrl');
+    await tap('远程键盘'); await tap('远程键盘'); await tap('a');
+    assert.deepEqual(await log(), [{op:'keys', codes:['KeyA']}]);
+    await tap('Alt'); await tap('更多操作'); await tap('关闭');
+    await tap('远程键盘'); await tap('b');
+    assert.deepEqual(await log(), [{op:'keys', codes:['KeyB']}]);
+  });
+
+  await t.test('leaving the page cancels an uncommitted long-press digit', async t => {
+    const {page, tap, touch, center, log} = await setup(t);
+    await tap('远程键盘');
+    await touch('Start', await center('3'));
+    await page.evaluate(() => dispatchEvent(new Event('pagehide')));
+    await page.waitForTimeout(525);
+    // A synthetic pagehide leaves this document alive, so the practice bridge may rescan it.
+    assert.deepEqual((await log()).filter(c => c.op === 'keys'), []);
+    assert.equal(await page.evaluate(() => window.controls.querySelector('.keyboard').hidden), true);
+  });
+
+  await t.test('keyboard and expanded mouse do not block letter keys on a short landscape screen', async t => {
+    const {page, tap, center, log, result} = await setup(t, 790, 340);
+    await tap('虚拟鼠标'); await tap('展开鼠标'); await tap('远程键盘');
+    const blocked = await page.evaluate(() => [...window.controls.querySelectorAll('.row.letters button')]
+      .filter(el => {
+        const r = el.getBoundingClientRect();
+        return !el.contains(window.controls.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }).map(b => b.textContent));
+    assert.deepEqual(blocked, []);
+    for (const name of ['o', 'p', 'm']) await tap(name);
+    assert.deepEqual((await log()).map(c => c.codes), [['KeyO'],['KeyP'],['KeyM']]);
+    for (const name of ['L', '滚轮', '移动指针', '关闭鼠标']) await center(name);
+    assert.equal(await page.evaluate(() => {
+      const wheel = window.controls.querySelector('.wheel');
+      const ink = getComputedStyle(wheel.querySelector('path')).stroke;
+      return ink === getComputedStyle(wheel).color && ink !== 'rgb(255, 255, 255)';
+    }), true);
+    await tap('R');
+    assert.equal(await result(), '右键成功');
+  });
+
+  await t.test('more actions stay accessible with expanded mouse', async t => {
+    const {tap, log} = await setup(t);
+    await tap('虚拟鼠标'); await tap('展开鼠标'); await tap('更多操作');
+    await tap('指针复位');
+    assert.deepEqual(await log(), [{op:'point', x:0.5, y:0.5}]);
+  });
+
+  await t.test('toolbar, locking and trackpad move independently of direct tap position', async t => {
+    const {page, tap, touch, log} = await setup(t);
+    await tap('收起工具栏');
+    assert.equal(await page.evaluate(() => window.controls.querySelector('.rail div:last-child button').hidden), true);
+    await tap('展开工具栏');
+    await tap('锁定触控');
+    assert.equal(await page.evaluate(() => window.controls.querySelector('[aria-label="虚拟鼠标"]').hidden), true);
+    await tap('解锁触控');
+    await tap('更多操作'); await tap('触控设置'); await tap('直接触摸 · 切换为触控板'); await tap('关闭');
+    assert.equal(await page.evaluate(() => window.controls.querySelector('.arrow').hidden), false);
+    await touch('Start', [93,240]); await touch('Move', [128,250]); await touch('End');
+    const points = (await log()).filter(c => c.op === 'point');
+    assert.ok(Math.abs(points.at(-1).x * 390 - 230) < 1);
+    await page.touchscreen.tap(85, 205);
+    assert.deepEqual((await log()).map(c => c.op), ['down','up']);
+  });
+
+  await t.test('the desktop remains interactive above the PC keyboard', async t => {
+    const {page, tap, touch, log, result} = await setup(t);
+    await tap('远程键盘');
+    await page.touchscreen.tap(115, 180);
+    assert.deepEqual((await log()).map(c => c.op), ['point','down','up']);
+    await touch('Start', [94, 316]); await touch('Move', [158, 316]);
+    await touch('Move', [273, 316]); await touch('End');
+    assert.match(await result(), /拖放成功/);
+    assert.equal(await page.locator('body').getAttribute('data-held'), 'false');
+  });
+
+  await t.test('palm, edge contact and three fingers do not emit a click, a fresh tap does', async t => {
+    const {page, touch, log} = await setup(t);
+    await touch('Start', [140, 255, 49]); await touch('End');
+    await touch('Start', [6, 270, 35]); await touch('End');
+    await touch('Start', [80, 260], [150, 260], [210, 260]); await touch('End');
+    assert.deepEqual(await log(), []);
+    await page.touchscreen.tap(115, 250);
+    assert.deepEqual((await log()).map(c => c.op), ['point','down','up']);
+    assert.equal(await page.locator('body').getAttribute('data-clicks'), '1');
+  });
+
+  await t.test('two-finger tap right-clicks once, scrolling does not click', async t => {
+    const {touch, result, log} = await setup(t);
+    await touch('Start', [90, 300], [180, 300]); await touch('End');
+    assert.equal(await result(), '右键成功');
+    assert.deepEqual((await log()).filter(c => c.op === 'down'), [{op:'down', button:2}]);
+    await touch('Start', [90, 300], [180, 300]);
+    await touch('Move', [90, 345], [180, 345]); await touch('End');
+    const commands = await log();
+    assert.ok(commands.some(c => c.op === 'wheel' && c.y < 0));
+    assert.ok(!commands.some(c => c.op === 'down'));
+  });
+
+  await t.test('opposing finger movements do not cause scrolling or a click', async t => {
+    const {touch, log} = await setup(t);
+    await touch('Start',[125,310],[180,370]);
+    await touch('Move',[115,270],[196,410]);
+    await touch('End');
+    assert.deepEqual(await log(),[]);
+  });
+
+  await t.test('lock and mouse drag along the right rail without activating or obscuring the keyboard', async t => {
+    const {page, center, touch, tap, log} = await setup(t);
+    const [x,y] = await center('虚拟鼠标');
+    await touch('Start',[x,y]); await touch('Move',[x-90,y+220]); await touch('End');
+    await page.waitForTimeout(190);
+    const [newX,newY]=await center('虚拟鼠标');
+    assert.equal(x,newX);
+    assert.ok(newY>y+170);
+    assert.equal(await page.evaluate(()=>window.controls.querySelector('.pad').hidden),true);
+    await tap('远程键盘');
+    await page.waitForTimeout(190);
+    assert.ok((await center('虚拟鼠标'))[1] < (await center('远程键盘'))[1]-42);
+    await tap('锁定触控');
+    await center('解锁触控');
+    assert.deepEqual(await log(),[]);
+  });
+
+  await t.test('expanded mouse, direct desktop tap, held drag, wheel, cancellation and teardown', async t => {
+    const {page, tap, center, touch, log, result} = await setup(t);
+    await tap('虚拟鼠标');
+    assert.equal(await page.evaluate(() => window.controls.querySelector('.buttons').hidden), true);
+    await tap('展开鼠标');
+    await page.touchscreen.tap(77, 250);
+    assert.deepEqual((await log()).map(c => c.op), ['point','down','up']);
+    const [gx, gy] = await center('移动指针');
+    await touch('Start', [gx,gy]); await touch('Move', [gx+27,gy+12]); await touch('End');
+    const pointer = (await log()).at(-1);
+    assert.ok(Math.abs(pointer.x * 390 - 104) < 1 && Math.abs(pointer.y * 790 - 262) < 1);
+    const [x, y] = await center('L');
+    await touch('Start', [x,y]); await touch('Move', [x+34,y]); await touch('Cancel');
+    assert.deepEqual((await log()).map(c => c.op), ['down','point','up']);
+    const [wx, wy] = await center('滚轮');
+    await touch('Start', [wx,wy]); await touch('Move', [wx,wy+32]); await touch('End');
+    assert.deepEqual(await log(), [{op:'wheel',x:0,y:240}]);
+    assert.match(await result(), /滚轮/);
+    await touch('Start', await center('R'));
+    await page.evaluate(() => dispatchEvent(new Event('pagehide')));
+    assert.deepEqual(await log(), [{op:'down', button:2},{op:'up'}]);
+    assert.equal(await page.evaluate(() => window.controls.host.style.display), 'none');
+  });
+});

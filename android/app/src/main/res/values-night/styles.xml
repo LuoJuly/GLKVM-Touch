@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="system_bar">#10141D</color>
+    <bool name="light_bars">false</bool>
+    <style name="Base.GLKVMTouch" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/system_bar</item>
+        <item name="android:statusBarColor">@color/system_bar</item>
+        <item name="android:navigationBarColor">@color/system_bar</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#A7B4FF</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

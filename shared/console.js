@@ -1,0 +1,555 @@
+function installConsole(approvedURL, practice, installBridge) {
+  'use strict';
+  // No Java objects are exposed to the page. A navigation between the native
+  // allowlist check and evaluateJavascript must never inherit the prior grant.
+  if (window !== top || location.href !== approvedURL || location.protocol !== 'https:' ||
+      practice !== (location.hostname === 'appassets.androidplatform.net') ||
+      document.getElementById('glkvm-touch-ui')) return;
+
+  const host = document.createElement('div');
+  host.id = 'glkvm-touch-ui';
+  host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:none';
+  const root = host.attachShadow({mode:'closed'});
+  document.documentElement.appendChild(host);
+  const make = (tag, parent, cls, label) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (label) el.textContent = label;
+    parent.appendChild(el);
+    return el;
+  };
+  const style = make('style',root);
+  style.textContent = `
+    * {box-sizing:border-box;user-select:none;-webkit-tap-highlight-color:transparent;
+       font:500 14px system-ui,sans-serif;color:#fff;letter-spacing:0}
+    [hidden] {display:none!important}
+    button {border:0;background:#ffffff0d;padding:0;border-radius:11px;min-height:40px;
+       display:flex;align-items:center;justify-content:center;gap:7px;pointer-events:auto;touch-action:manipulation}
+    button:active,button.active {background:#ffffff35!important}
+    svg {width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+    .touch {position:absolute;pointer-events:auto;touch-action:none;overflow:hidden}
+    .arrow {width:10px;height:16px;position:absolute;pointer-events:none;filter:drop-shadow(0 0 .7px white);
+       background:black;clip-path:polygon(0 0,100% 62%,57% 65%,82% 95%,66% 100%,40% 69%,0 90%)}
+    .rail {position:absolute;right:8px;top:12px;bottom:12px;display:flex;gap:8px;flex-direction:column;
+       justify-content:space-between}
+    .rail div {display:flex;gap:8px;flex-direction:column}
+    .rail .dock {touch-action:none;align-self:flex-end}
+    .rail .dock button {touch-action:none}
+    .rail .moving {transition:none;opacity:.82}
+    .rail .dock:not(.moving) {transition:transform .16s ease-out}
+    @media(prefers-reduced-motion:reduce){.rail .dock {transition:none!important}}
+    .rail button,.return {width:42px;height:42px;border-radius:50%;border:1px solid #ffffff2b;
+       background:#131720bf;box-shadow:0 2px 7px #0001}
+    .return {position:absolute;right:9px;bottom:12px}
+    .panel {position:absolute;right:60px;top:50%;transform:translateY(-50%);width:min(274px,calc(100% - 68px));
+       max-height:90%;overflow:auto;pointer-events:auto;padding:12px;
+       background:#191d27ee;box-shadow:0 5px 25px #0003;border:1px solid #ffffff24;border-radius:22px}
+    header {display:flex;align-items:center;justify-content:space-between;font-size:17px;font-weight:650}
+    header button {width:40px;background:none}
+    .panel>button,.setting {margin-top:6px;justify-content:flex-start;padding:0 12px;width:100%;gap:12px;min-height:46px}
+    .setting {padding:12px 4px 0;display:flex;align-items:center}
+    input {width:50%;accent-color:#ddd;flex:1}
+    .info {display:flex;justify-content:space-between;min-height:35px;align-items:center;color:#c9ccd5}
+    p {color:#b9bfcb;line-height:1.55;font-size:13px;margin:8px 0}
+    .pad {position:absolute;display:flex;flex-direction:column;gap:5px;align-items:center;--white:rgba(255,255,255,.74)}
+    .pad>div {display:flex;align-items:center;padding:5px;border-radius:26px;background:var(--white);
+       border:1px solid #0003;box-shadow:0 3px 12px #0001}
+    .pad button {width:44px;height:44px;color:#262932;touch-action:none;font-size:16px;font-weight:650}
+    .pad .grip {border:1px solid #0002;width:56px;height:56px;border-radius:20px;
+       background:radial-gradient(circle,#474d59 1.5px,transparent 1.7px) center/9px 9px; background-clip:content-box;padding:14px}
+    .pad .dismiss {position:absolute;right:-4px;top:-24px;border-radius:50%;background:#3336;
+       min-height:0;width:22px;height:22px;color:white}
+    .pad svg,.pad path {color:inherit}
+    .pad .dismiss svg {width:15px}
+    .pad .dismiss::after {content:"";position:absolute;inset:-9px}
+    .panel {z-index:4}
+    .keyboard {z-index:3}
+    .rail {z-index:2}
+    .panel header {padding-left:6px}
+    .panel>button svg {color:#c7cbd7}
+    .panel>button path {color:inherit}
+    .panel>button:hover {background:#ffffff16}
+    .row.letters button {font-size:16px}
+    .pad .buttons button {border:1px solid #0002}
+    .pad .wheel {margin-left:4px;width:56px}
+    .keyboard {position:absolute;bottom:0;left:0;right:0;pointer-events:auto;
+       background:#202124;padding:0 6px max(5px,env(safe-area-inset-bottom));--gap:4px;
+       --height:clamp(30px,4.7vh,52px);max-height:100%;overflow:auto;overscroll-behavior:contain}
+    .row,.tabs {display:flex;gap:var(--gap);margin-top:4px;justify-content:center}
+    .tabs button {flex:1;background:none;color:#bbb}
+    .tabs button.active {background:none!important;color:white;box-shadow:inset 0 -2px #b4bafa;border-radius:0}
+    .tabs button:last-child {flex:0 0 40px}
+    .row button {border-radius:6px;flex:1;min-width:0;position:relative;background:#393b40;
+       min-height:var(--height);font-size:clamp(12px,3.3vw,16px)}
+    .row.letters button {flex:0 0 calc((100% - 36px)/10)}
+    .row small {position:absolute;right:4px;top:1px;font-size:10px;color:#ccc}
+    .row .space {flex:2.5}
+    .keyboard .tabs {background:#202124;position:sticky;top:0;z-index:1}
+    .keyboard[data-rows="5"] .row button {min-height:calc((var(--height)*6 + 4px)/5)}
+    @media (orientation:portrait) and (max-height:610px){
+      .rail div:not(.dock) {flex-direction:row-reverse}
+      .rail div.dock {flex-direction:row-reverse}
+    }
+    .row button.active {color:#111;background:#d2d6e4!important}
+    @media (max-height:500px) and (orientation:landscape) {
+      .keyboard {width:min(66%,530px);left:0;--height:30px}
+      .row {margin-top:3px}
+      .rail div {flex-direction:row-reverse}
+      .panel {max-height:calc(100% - 115px)}
+    }`;
+
+  const icons = {
+    mouse:'M6 8a6 6 0 0 1 12 0v8a6 6 0 0 1-12 0z M6 10h12 M12 2v8',
+    lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3',
+    unlock:'M3 10h13v11H3z M12 10V7a4 4 0 0 1 8 0v1',
+    keyboard:'M2 5h20v14H2z M6 9h.2 M10 9h.2 M14 9h.2 M18 9h.2 M6 12h.2 M10 12h.2 M14 12h.2 M18 12h.2 M8 15h8',
+    status:'M2 8q10-9 20 0 M5 12q7-6 14 0 M9 16q3-3 6 0 M12 20v.2',
+    more:'M5 12v.2 M12 12v.2 M19 12v.2',
+    close:'M5 5l14 14 M19 5L5 19', down:'M5 9l7 7 7-7', up:'M5 15l7-7 7 7',
+    wheel:'M6 8a6 6 0 0 1 12 0v8a6 6 0 0 1-12 0z M10 9h4 M10 12h4 M10 15h4',
+    center:'M12 2v5 M12 17v5 M2 12h5 M17 12h5 M12 4a8 8 0 1 1-.01 0',
+    settings:'M3 7h4 M11 7h10 M3 17h10 M17 17h4 M7 5h4v4H7z M13 15h4v4h-4z',
+    page:'M2 4h20v16H2z M2 9h20', help:'M12 2a10 10 0 1 1-.01 0 M9 9a3 3 0 1 1 4 3l-1 2 M12 17v.2'
+  };
+  function icon(el, name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');
+    const path = document.createElementNS(svg.namespaceURI,'path');
+    path.setAttribute('d',icons[name]);
+    if (name === 'more') path.style.strokeWidth = '4';
+    svg.appendChild(path);
+    el.prepend(svg);
+  }
+  function button(parent, title, fn, symbol, visible = false) {
+    const b = make('button',parent,null,!symbol || visible ? title : null);
+    b.type = 'button';
+    b.setAttribute('aria-label',title);
+    if (symbol) icon(b,symbol);
+    if (fn) b.addEventListener('click',fn);
+    return b;
+  }
+  function changeIcon(b, name, label) {
+    b.replaceChildren();
+    b.setAttribute('aria-label',label);
+    icon(b,name);
+  }
+  const clamp = (n, min, max) => Math.max(min,Math.min(max,n));
+  let id, bounds, resolution, channel, direct = true, protect = true, locked = false, raw = false;
+  let x = .5, y = .5, gain = 1, sessionReady = false;
+  const send = (op, payload) => { if (id) window.touchInput(id, {op, ...payload}); };
+  const touch = make('div',root,'touch');
+  const arrow = make('div',touch,'arrow');
+  const rail = make('div',root,'rail');
+  const topTools = make('div',rail,'dock'), bottomTools = make('div',rail);
+  // Keep tool taps inside the shadow tree. Only the bridge should dispatch
+  // synthetic mouse and keyboard events to the remote desktop.
+  for (const event of ['pointerdown','pointerup','pointermove','touchstart','touchend','touchmove',
+    'click','dblclick','mousedown','mouseup','mousemove','contextmenu','wheel']) {
+    root.addEventListener(event,e=>e.stopPropagation());
+  }
+  const panel = make('div',root,'panel');
+  const keyboard = make('div',root,'keyboard');
+  const pad = make('div',root,'pad');
+  const resume = button(root,'返回触控',()=>{raw=false;send('show');layout();},'mouse');
+  resume.className = 'return';
+  panel.hidden = pad.hidden = keyboard.hidden = resume.hidden = true;
+  const lock = button(topTools,'锁定触控',()=>{
+    cancelGesture();
+    locked = !locked;
+    hidePad();
+    changeIcon(lock,locked?'lock':'unlock',locked?'解锁触控':'锁定触控');
+    layout();
+  },'unlock');
+  const mouse = button(topTools,'虚拟鼠标',()=>{
+    panel.hidden = true;
+    pad.hidden = false;
+    extra.hidden = true;
+    changeIcon(fold,'down','展开鼠标');
+    layout();
+  },'mouse');
+  button(bottomTools,'远程键盘',()=>{
+    panel.hidden=true;
+    if(keyboard.hidden) keyboard.hidden=false;
+    else closeKeyboard();
+    layout();
+  },'keyboard');
+  button(bottomTools,'连接状态',()=>openPanel('连接状态'),'status');
+  button(bottomTools,'更多操作',()=>openPanel('更多操作'),'more');
+  const compact = button(bottomTools,'收起工具栏',()=>{
+    const folded = !bottomTools.firstChild.hidden;
+    for(const child of bottomTools.children) if(child !== compact) child.hidden=folded;
+    changeIcon(compact,folded?'up':'close',folded?'展开工具栏':'收起工具栏');
+    layout();
+  },'close');
+  // Drag the two right-edge tools together. Only the vertical position changes.
+  let dockDrag=null, blockDockClick=false;
+  const dockOffset=practice?[.19,.22]:[0,0];
+  function positionDock() {
+    const index=innerWidth>innerHeight?1:0;
+    const room=Math.max(0,rail.offsetHeight-bottomTools.offsetHeight-topTools.offsetHeight-8);
+    topTools.style.transform='translateY('+Math.round(dockOffset[index]*room)+'px)';
+    return room;
+  }
+  topTools.onpointerdown=e=>{
+    if(dockDrag) return;
+    blockDockClick=false;
+    const button=e.target.closest('button');
+    if(!button) return;
+    button.setPointerCapture(e.pointerId);
+    dockDrag={id:e.pointerId,x:e.clientX,y:e.clientY,start:topTools.getBoundingClientRect().top-rail.getBoundingClientRect().top};
+  };
+  topTools.onpointermove=e=>{
+    if(!dockDrag || dockDrag.id!==e.pointerId) return;
+    const delta=e.clientY-dockDrag.y;
+    if(!blockDockClick && Math.hypot(e.clientX-dockDrag.x,delta)<7) return;
+    blockDockClick=true;
+    topTools.classList.add('moving');
+    const room=positionDock();
+    if(room>0) dockOffset[innerWidth>innerHeight?1:0]=clamp((dockDrag.start+delta)/room,0,1);
+    positionDock();
+  };
+  topTools.onpointerup=topTools.onpointercancel=topTools.onlostpointercapture=e=>{
+    if(dockDrag && dockDrag.id===e.pointerId) {
+      dockDrag=null;
+      topTools.classList.remove('moving');
+    }
+  };
+  topTools.addEventListener('click',e=>{
+    if(blockDockClick && e.detail!==0) {e.preventDefault();e.stopImmediatePropagation();}
+    blockDockClick=false;
+  },true);
+
+  let autoFold=false, foldTimer;
+  function scheduleFold() {
+    clearTimeout(foldTimer);
+    if(!autoFold || compact!==bottomTools.lastChild || bottomTools.firstChild.hidden || !sessionReady) return;
+    foldTimer=setTimeout(()=>{
+      if(!panel.hidden || !keyboard.hidden || dockDrag || rail.querySelector(':active')) scheduleFold();
+      else if(!bottomTools.firstChild.hidden) compact.click();
+    },6000);
+  }
+  rail.addEventListener('click',scheduleFold);
+  function layout() {
+    if (!bounds) return;
+    touch.hidden = rail.hidden = raw;
+    resume.hidden = !raw;
+    mouse.hidden = locked || !pad.hidden;
+    const sideKeys=!keyboard.hidden && innerHeight<=500 && innerWidth>innerHeight;
+    if(!keyboard.hidden && innerHeight-keyboard.offsetHeight<115 && !sideKeys) {
+      rail.style.visibility='hidden';
+    } else rail.style.visibility='visible';
+    const offset = keyboard.hidden || sideKeys ? 0 : keyboard.offsetHeight;
+    rail.style.bottom = (12+offset)+'px';
+    Object.assign(touch.style,{left:bounds.x*innerWidth+'px',top:bounds.y*innerHeight+'px',
+      width:bounds.width*innerWidth+'px',height:bounds.height*innerHeight+'px'});
+    arrow.hidden = (direct || locked) && pad.hidden;
+    arrow.style.left = (x-bounds.x)*innerWidth+'px';
+    arrow.style.top = (y-bounds.y)*innerHeight+'px';
+    if(!pad.hidden) {
+      const minX=sideKeys ? keyboard.offsetWidth+8 : 4;
+      const maxX=innerWidth-pad.offsetWidth-(sideKeys?12:56);
+      const minY=sideKeys?85:30;
+      const maxY=innerHeight-pad.offsetHeight-offset-(sideKeys?62:12);
+      pad.style.visibility=(maxX<minX || maxY<minY || !panel.hidden) ? 'hidden' : 'visible';
+      mouse.hidden=locked || pad.style.visibility==='visible';
+      pad.style.left = clamp(x*innerWidth+12,minX,maxX)+'px';
+      pad.style.top = clamp(y*innerHeight+17,minY,maxY)+'px';
+    }
+    positionDock();
+  }
+  function point(nx,ny) {
+    x=clamp(nx,bounds.x,bounds.x+bounds.width);
+    y=clamp(ny,bounds.y,bounds.y+bounds.height);
+    send('point',{x,y});
+    layout();
+  }
+  function move(dx,dy) {point(x+dx*gain/innerWidth,y+dy*gain/innerHeight);}
+  function click(b) {send('down',{button:b});send('up');}
+  function hidePad() {pad.hidden=true;releaseButton();layout();}
+
+  const fingers = new Map();
+  let ignored=false, dragging=false, scrolling=false, scroll=0;
+  function cancelGesture() {
+    if(dragging) send('up');
+    dragging=scrolling=ignored=false;
+    fingers.clear();
+    scroll=0;
+  }
+  function wheel(dy) {
+    scroll+=dy;
+    const ticks = Math.trunc(scroll/14);
+    if(ticks) {send('wheel',{x:0,y:120*ticks}); scroll-=ticks*14;}
+  }
+  touch.onpointerdown = e => {
+    e.preventDefault();
+    if(!panel.hidden) {panel.hidden=true;layout();return;}
+    if(heldButton!==null) return;
+    touch.setPointerCapture(e.pointerId);
+    const edge = Math.min(e.clientX,innerWidth-e.clientX,e.clientY,innerHeight-e.clientY);
+    if (protect && e.pointerType==='touch' && Math.max(e.width,e.height)>=(edge<10?60:88)) ignored=true;
+    if(fingers.size>=2 || dragging || scrolling) ignored=true;
+    fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,t:e.timeStamp,button:e.button});
+  };
+  touch.onpointermove = e => {
+    const f=fingers.get(e.pointerId);
+    if(!f || ignored) return;
+    const dx=e.clientX-f.px, dy=e.clientY-f.py;
+    f.px=e.clientX;f.py=e.clientY;
+    const dist=Math.hypot(e.clientX-f.x,e.clientY-f.y);
+    if(fingers.size===2) {
+      const [a,b]=fingers.values();
+      const first=a.py-a.y, second=b.py-b.y;
+      if(!scrolling) {
+        // Both fingers must move together. Pinching and staggered contacts
+        // must not send wheel ticks or a right click on release.
+        if (Math.max(Math.abs(first),Math.abs(second),dist)>7) {
+          if(first*second<0 && Math.min(Math.abs(first),Math.abs(second))>3) ignored=true;
+          if(first*second>0 && Math.abs(first+second)>14) {
+            scrolling=true;
+            wheel(-(first+second)/2);
+          }
+        }
+      } else wheel(-dy/2);
+    } else if(!scrolling && (dragging || dist>(protect?9:5))) {
+      const absolute=(direct || locked) && pad.hidden;
+      if(!dragging) {
+        if(absolute) {
+          point(f.x/innerWidth,f.y/innerHeight);
+          send('down',{button:0});
+        } else move(f.px-f.x,f.py-f.y);
+        dragging=true;
+      } else if(!absolute) move(dx,dy);
+      if(absolute) point(f.px/innerWidth,f.py/innerHeight);
+    }
+  };
+  touch.onpointerup = e => {
+    const f=fingers.get(e.pointerId);
+    if(!f) return;
+    if(!ignored && !scrolling && !dragging) {
+      const second=fingers.size===2;
+      const stable=[...fingers.values()].every(p=>Math.hypot(p.px-p.x,p.py-p.y)<=(second?7:9)) &&
+        Math.hypot(e.clientX-f.x,e.clientY-f.y)<=(second?7:9);
+      if(stable) {
+        const long=e.timeStamp-f.t>550;
+        if(direct || locked || !pad.hidden) point(f.x/innerWidth,f.y/innerHeight);
+        click(second || long || f.button===2 ? 2 : 0);
+      }
+      ignored=true;
+    }
+    fingers.delete(e.pointerId);
+    if(!fingers.size) cancelGesture();
+  };
+  touch.onpointercancel=cancelGesture;
+  touch.onlostpointercapture=e=>{if(fingers.has(e.pointerId)) cancelGesture();};
+  touch.oncontextmenu=e=>e.preventDefault();
+  touch.onwheel=e=>{e.preventDefault();send('wheel',{x:Math.sign(e.deltaX)*120,y:Math.sign(e.deltaY)*120});};
+  const head=make('div',pad);
+  const grip=button(head,'移动指针',null);
+  grip.className='grip';grip.textContent='';
+  const fold=button(head,'展开鼠标',()=>{
+    extra.hidden=!extra.hidden;
+    changeIcon(fold,extra.hidden?'down':'up',extra.hidden?'展开鼠标':'收起鼠标');
+    layout();
+  },'down');
+  const extra=make('div',pad,'buttons');
+  let heldButton=null;
+  function releaseButton() {if(heldButton!==null) send('up');heldButton=null;}
+  function capture(b, begin, delta, end) {
+    let pointer=null,ox,oy;
+    b.onpointerdown=e=>{
+      if(pointer!==null || fingers.size) return;
+      pointer=e.pointerId;ox=e.clientX;oy=e.clientY;
+      b.setPointerCapture(pointer);
+      begin();
+    };
+    b.onpointermove=e=>{
+      if(e.pointerId!==pointer) return;
+      delta(e.clientX-ox,e.clientY-oy);ox=e.clientX;oy=e.clientY;
+    };
+    b.onlostpointercapture=b.onpointerup=b.onpointercancel=e=>{
+      if(pointer!==e.pointerId) return;
+      pointer=null;end();
+    };
+  }
+  capture(grip,()=>{},move,()=>{});
+  for(const [label,b] of [['L',0],['R',2]]) {
+    capture(button(extra,label,null),()=>{releaseButton();heldButton=b;send('down',{button:b});},move,
+      ()=>{if(heldButton===b)releaseButton();});
+  }
+  capture(button(extra,'滚轮',null,'wheel'),()=>{scroll=0;},(_,dy)=>wheel(dy),()=>{scroll=0;});
+  extra.lastChild.className='wheel';
+  button(pad,'关闭鼠标',hidePad,'close').className='dismiss';
+
+  const modifiers=new Set();
+  let cancelHold=()=>{};
+  function closeKeyboard() {
+    keyboard.hidden=true;
+    drawKeys();
+  }
+  function key(code, shifted=false) {
+    const codes=new Set(modifiers);
+    if(shifted) codes.add('ShiftLeft');
+    codes.add(code);
+    send('keys',{codes:[...codes]});
+    modifiers.clear();
+    keyboard.querySelectorAll('.row button.active').forEach(el=>el.classList.remove('active'));
+  }
+  function drawKeys(tab=0) {
+    cancelHold();
+    keyboard.dataset.rows=tab===1 || tab===2 ? '5':'6';
+    keyboard.replaceChildren();
+    modifiers.clear();
+    const tabs=make('div',keyboard,'tabs');
+    ['PC','快捷键','数字','功能键'].forEach((title,i)=>{
+      button(tabs,title,()=>{drawKeys(i);layout();}).classList.toggle('active',i===tab);
+    });
+    button(tabs,'收起键盘',()=>{closeKeyboard();layout();},'close');
+    const row=()=>make('div',keyboard,'row');
+    const fixed=(entries)=>{
+      const r=row();
+      for(const [label,code] of entries) {
+        const b=button(r,label,()=>{
+          if(code.endsWith('Left') && !code.startsWith('Arrow')) {
+            if(modifiers.has(code)) modifiers.delete(code);else modifiers.add(code);
+            b.classList.toggle('active',modifiers.has(code));
+          } else key(code);
+        });
+        if(label==='空格') b.className='space';
+      }
+    };
+    if(tab===0) {
+      fixed([['Esc','Escape'],['Ctrl','ControlLeft'],['Shift','ShiftLeft'],['Alt','AltLeft'],['Win','MetaLeft'],['⌫','Backspace']]);
+      const numbers=row();
+      [...'1234567890'].forEach((n,i)=>{
+        let held=false;
+        const symbol='!@#$%^&*()'[i];
+        const b=button(numbers,n,()=>{
+          if(b.isConnected && !keyboard.hidden) key('Digit'+n,held);
+          cancelHold();
+        });
+        const hint=make('small',b,null,symbol);
+        b.onpointerdown=()=>{
+          cancelHold();
+          const timer=setTimeout(()=>{
+            held=true;
+            b.firstChild.nodeValue=symbol;
+            hint.textContent=n;
+          },430);
+          cancelHold=()=>{
+            clearTimeout(timer);
+            held=false;
+            b.firstChild.nodeValue=n;
+            hint.textContent=symbol;
+            cancelHold=()=>{};
+          };
+        };
+        b.onpointerleave=e=>{if(e.buttons) cancelHold();};
+        b.onpointercancel=()=>cancelHold();
+        b.oncontextmenu=e=>e.preventDefault();
+      });
+      for(const letters of ['qwertyuiop','asdfghjkl','zxcvbnm']) {
+        const r=row();
+        r.classList.add('letters');
+        for(const ch of letters) button(r,ch,()=>key('Key'+ch.toUpperCase()));
+      }
+      fixed([['Tab','Tab'],['Caps','CapsLock'],['空格','Space'],['菜单','ContextMenu'],['回车','Enter']]);
+    } else if(tab===1) {
+      const chords=['Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+S','Alt+F4','Ctrl+W','Win+D',
+                    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Win+R'];
+      const codes={Ctrl:'ControlLeft',Win:'MetaLeft',Alt:'AltLeft',Shift:'ShiftLeft',Del:'Delete'};
+      let r;
+      chords.forEach((chord,i)=>{
+        if(i%3===0) r=row();
+        button(r,chord,()=>send('keys',{codes:chord.split('+').map(c=>codes[c] || (c.length===1?'Key'+c:c))}));
+      });
+    } else if(tab===2) {
+      for(const group of ['789','456','123']) fixed([...group].map(n=>[n,'Digit'+n]));
+      fixed([['.','Period'],['0','Digit0'],['⌫','Backspace']]);
+      fixed([['-','Minus'],['空格','Space'],['回车','Enter']]);
+    } else {
+      for(let i=1;i<=12;i+=4) fixed([i,i+1,i+2,i+3].map(n=>['F'+n,'F'+n]));
+      fixed([['Home','Home'],['End','End'],['PgUp','PageUp'],['PgDn','PageDown']]);
+      fixed([['Ins','Insert'],['Del','Delete'],['↑','ArrowUp'],['Enter','Enter']]);
+      fixed([['Esc','Escape'],['←','ArrowLeft'],['↓','ArrowDown'],['→','ArrowRight']]);
+    }
+  }
+  drawKeys();
+  function openPanel(title) {
+    closeKeyboard();
+    layout();
+    panel.replaceChildren();
+    panel.hidden=false;
+    const heading=make('header',panel,null,title);
+    layout();
+    button(heading,'关闭',()=>{panel.hidden=true;layout();},'close');
+    const item=(name,label,fn)=>button(panel,label,fn,name,true);
+    const toggle=(name,label,on,fn)=>item(name,label+' · '+(on?'已开启':'已关闭'),()=>{fn();openPanel(title);});
+    if(title==='更多操作') {
+      item('settings','触控设置',()=>openPanel('触控设置'));
+      item('help','手势帮助',()=>openPanel('手势帮助'));
+      item('center','指针复位',()=>{panel.hidden=true;point(bounds.x+bounds.width/2,bounds.y+bounds.height/2);});
+      if(!practice) item('page','显示完整网页',()=>{
+        panel.hidden=pad.hidden=true;
+        cancelGesture();releaseButton();
+        raw=true;
+        send('hide');
+        layout();
+      });
+    } else if(title==='连接状态') {
+      const rows=[['画面分辨率',resolution?resolution.width+' × '+resolution.height:'—'],
+        ['输入通道',practice?'本地练习':channel==='connected'?'WebSocket':'网页事件'],
+        ['会话',practice?'练习模式':location.host]];
+      for(const [k,v] of rows) make('span',make('div',panel,'info',k),null,v);
+    } else {
+      if(title==='触控设置') {
+        if(!locked && pad.hidden) item('mouse',direct?'直接触摸 · 切换为触控板':'触控板 · 切换为直接触摸',()=>{
+          direct=!direct;layout();openPanel(title);
+        });
+        else make('p',panel,null,'请先解锁并关闭虚拟鼠标，再切换触控方式。');
+        toggle('settings','防误触',protect,()=>{protect=!protect;});
+        toggle('down','工具栏 6 秒后收起',autoFold,()=>{autoFold=!autoFold;scheduleFold();});
+        const opacity=make('input',make('label',panel,'setting','鼠标不透明度'));
+        opacity.type='range';opacity.min='.3';opacity.max='1';opacity.step='.01';
+        opacity.value=pad.dataset.opacity || '.74';
+        opacity.oninput=()=>{
+          pad.dataset.opacity=opacity.value;
+          pad.style.setProperty('--white','rgba(255,255,255,'+opacity.value+')');
+        };
+        const speed=make('input',make('label',panel,'setting','指针速度'));
+        speed.type='range'; speed.min='.35';speed.max='2.2';speed.step='.05';speed.value=String(gain);
+        speed.oninput=()=>{gain=Number(speed.value);};
+      } else {
+        make('p',panel,null,'轻点桌面直接点击，长按或双指轻点右击。双指上下滑动滚屏。');
+        make('p',panel,null,'在触控板模式下滑动移动指针，轻点在指针处点击。虚拟鼠标可用九点区移动，展开后长按 L 拖动。');
+        make('p',panel,null,'键盘数字长按输入上方符号。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
+      }
+      item('more','返回更多操作',()=>openPanel('更多操作'));
+    }
+  }
+  function reset() {
+    cancelGesture();releaseButton();
+    sessionReady=false;
+    clearTimeout(foldTimer);
+    pad.hidden=panel.hidden=true;
+    closeKeyboard();
+    host.style.display='none';
+  }
+  addEventListener('resize',layout);
+  addEventListener('blur',()=>{cancelGesture();releaseButton();closeKeyboard();layout();});
+  addEventListener('pagehide',reset);
+  installBridge(message=>{
+    if(message.hidStatus!==undefined) {channel=message.hidStatus;return;}
+    if(message.ready===false) {reset();return;}
+    if(!message.ready || !message.bounds) return;
+    id=message.id;bounds=message.bounds;resolution=message.source;
+    host.style.display='block';
+    if(!sessionReady) {
+      sessionReady=true;
+      scheduleFold();
+      send('native');
+      send('show');
+      x=bounds.x+bounds.width/2;y=bounds.y+bounds.height/2;
+    }
+    layout();
+  });
+}

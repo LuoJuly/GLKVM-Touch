@@ -1,0 +1,386 @@
+package io.github.luojuly.glkvmtouch;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.PopupMenu;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+
+import java.io.IOException;
+import java.util.List;
+
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+
+public final class MainActivity extends Activity {
+    int paper, card, ink, sub, tint;
+    private FrameLayout root;
+    private ScrollView home;
+    private LinearLayout recent;
+    private EditText field;
+    private SharedPreferences devices;
+    private final RecentDevices history = new RecentDevices();
+    private ConsoleAssets assets;
+    private SessionView session;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        root = new FrameLayout(this);
+        applyPalette();
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                android.graphics.Insets edge = insets.getInsets(WindowInsets.Type.systemBars() |
+                        WindowInsets.Type.ime() | WindowInsets.Type.displayCutout());
+                view.setPadding(edge.left, edge.top, edge.right, edge.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
+        setContentView(root);
+        devices = getSharedPreferences("local-devices", MODE_PRIVATE);
+        restoreRecent();
+        renderHome();
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
+        }
+    }
+
+    private void applyPalette() {
+        boolean dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        paper = dark ? 0xff10141d : 0xfff4f6fa;
+        card = dark ? 0xff1a202b : 0xffffffff;
+        ink = dark ? 0xfff2f5fa : 0xff191e29;
+        sub = dark ? 0xffaab4c5 : 0xff646c7c;
+        tint = dark ? 0xffa7b4ff : 0xff5665db;
+        root.setBackgroundColor(paper);
+    }
+
+    @Override public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        int previous = paper;
+        applyPalette();
+        if (previous == paper) return;
+        // Reinflate the home palette without replacing a connected WebView.
+        if (Build.VERSION.SDK_INT >= 29) getTheme().rebase();
+        String address = field.getText().toString();
+        root.removeView(home);
+        renderHome();
+        field.setText(address);
+        if (session != null) home.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= 30) {
+            int icons = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            android.view.WindowInsetsController controller = root.getWindowInsetsController();
+            if (controller != null) controller.setSystemBarsAppearance(paper == 0xff10141d ? 0 : icons, icons);
+        }
+    }
+
+    int dp(float amount) { return Math.round(amount * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable surface(int background, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(background);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
+    TextView label(String text, int size, int color, boolean bold) {
+        TextView label = new TextView(this);
+        label.setText(text);
+        label.setTextSize(size);
+        label.setTextColor(color);
+        label.setIncludeFontPadding(false);
+        if (bold) label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setGravity(Gravity.CENTER_VERTICAL);
+        return label;
+    }
+
+    Button button(String text, int fg, int bg, Runnable action) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setTextSize(15);
+        button.setAllCaps(false);
+        button.setTextColor(fg);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setPadding(dp(10), dp(8), dp(10), dp(8));
+        button.setStateListAnimator(null);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x205665db), surface(bg, 13), null));
+        button.setOnClickListener(v -> action.run());
+        return button;
+    }
+
+    private LinearLayout column() {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        return block;
+    }
+
+    private void add(LinearLayout block, View child, int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        p.topMargin = dp(top);
+        block.addView(child, p);
+    }
+
+    private void renderHome() {
+        home = new ScrollView(this);
+        home.setFillViewport(true);
+        home.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        LinearLayout shell = column();
+        shell.setGravity(Gravity.CENTER_HORIZONTAL);
+        home.addView(shell, MATCH_PARENT, WRAP_CONTENT);
+        LinearLayout body = column();
+        shell.addView(body, MATCH_PARENT, WRAP_CONTENT);
+        shell.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int width = Math.min(dp(620), Math.max(0, r - l - dp(32)));
+            if (body.getLayoutParams().width != width) {
+                body.getLayoutParams().width = width;
+                body.requestLayout();
+            }
+        });
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.glkvm_touch);
+        icon.setBackground(surface(card, 13));
+        icon.setClipToOutline(true);
+        header.addView(icon, dp(46), dp(46));
+        TextView title = label("GLKVM Touch", 25, ink, true);
+        title.setPadding(dp(12), 0, 0, 0);
+        header.addView(title);
+        add(body, header, 24);
+
+        LinearLayout local = column();
+        local.setPadding(dp(16), dp(18), dp(16), dp(16));
+        local.setBackground(surface(card, 18));
+        add(local, label("局域网连接", 18, ink, true), 0);
+        add(local, label("连接同一网络下的设备，请使用受信任的 HTTPS 证书。", 13, sub, false), 8);
+        field = new EditText(this);
+        field.setHint("内网 IP 或 .local 主机名，可带端口");
+        field.setTextSize(15);
+        field.setTextColor(ink);
+        field.setHintTextColor(sub);
+        field.setSingleLine(true);
+        field.setMaxLines(1);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI |
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        field.setImeOptions(EditorInfo.IME_ACTION_GO);
+        field.setOnEditorActionListener((v, action, event) -> {
+            if (action != EditorInfo.IME_ACTION_GO) return false;
+            openLocal();
+            return true;
+        });
+        field.setPadding(dp(12), dp(12), dp(12), dp(12));
+        field.setBackground(surface(paper, 12));
+        field.setMinHeight(dp(50));
+        add(local, field, 16);
+        add(local, button("保存并连接", card, ink, this::openLocal), 12);
+        add(body, local, 22);
+
+        LinearLayout quick = new LinearLayout(this);
+        quick.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams cloud = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
+        cloud.rightMargin = dp(6);
+        quick.addView(button("云端连接", tint, card, () -> open(PageScope.cloud())), cloud);
+        LinearLayout.LayoutParams practice = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
+        practice.leftMargin = dp(6);
+        quick.addView(button("鼠标练习", ink, card, () -> open(PageScope.practice())), practice);
+        add(body, quick, 12);
+
+        add(body, label("最近设备", 17, ink, true), 24);
+        recent = column();
+        add(body, recent, 4);
+        updateRecent();
+        TextView note = label("GLKVM Touch  ·  非官方客户端", 12, sub, false);
+        note.setGravity(Gravity.CENTER);
+        note.setPadding(0, dp(26), 0, dp(24));
+        add(body, note, 0);
+        root.addView(home);
+    }
+
+    private void restoreRecent() {
+        try {
+            JSONArray json = new JSONArray(devices.getString("recent-v2", devices.getString("origins", "[]")));
+            for (int i = 0; i < json.length(); i++) {
+                JSONArray item = json.optJSONArray(i);
+                if (item == null) history.restore(json.optString(i), "", false);
+                else history.restore(item.optString(0), item.optString(1), item.optBoolean(2));
+            }
+        } catch (org.json.JSONException | ClassCastException ignored) { /* Ignore invalid local entries. */ }
+    }
+
+    private void saveRecent() {
+        JSONArray data = new JSONArray();
+        for (RecentDevices.Entry item : history.chronological()) {
+            data.put(new JSONArray().put(item.url).put(item.alias).put(item.pinned));
+        }
+        devices.edit().putString("recent-v2", data.toString()).remove("origins").apply();
+        updateRecent();
+    }
+
+    private void updateRecent() {
+        recent.removeAllViews();
+        List<RecentDevices.Entry> entries = history.displayed();
+        if (entries.isEmpty()) add(recent, label("保存后可在这里一键连接。", 14, sub, false), 8);
+        for (RecentDevices.Entry item : entries) {
+            LinearLayout row = new LinearLayout(this);
+            row.setBackground(surface(card, 14));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout connect = column();
+            connect.setMinimumHeight(dp(56));
+            connect.setGravity(Gravity.CENTER_VERTICAL);
+            connect.setBackground(new RippleDrawable(ColorStateList.valueOf(0x205665db), surface(card, 14), null));
+            connect.setOnClickListener(v -> open(PageScope.local(item.url)));
+            connect.setPadding(dp(16), dp(10), dp(4), dp(10));
+            TextView title = label((item.pinned ? "★  " : "") + item.title(), 15, item.pinned ? tint : ink, true);
+            title.setSingleLine();
+            title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            add(connect, title, 0);
+            if (!item.alias.isEmpty()) {
+                TextView address = label(item.address(), 12, sub, false);
+                address.setSingleLine();
+                address.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                add(connect, address, 4);
+            }
+            connect.setContentDescription("连接 " + item.title() + (item.alias.isEmpty() ? "" : "，" + item.address()));
+            row.addView(connect, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+            Button menu = button("•••", sub, card, () -> {});
+            menu.setContentDescription("管理 " + item.title());
+            menu.setOnClickListener(v -> showMenu(menu, item));
+            connect.setOnLongClickListener(v -> { showMenu(menu, item); return true; });
+            row.addView(menu, dp(52), dp(52));
+            add(recent, row, 8);
+        }
+    }
+
+    private void showMenu(View anchor, RecentDevices.Entry item) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add(item.pinned ? "取消置顶" : "置顶").setOnMenuItemClickListener(action -> {
+            history.update(item.url, item.alias, !item.pinned);
+            saveRecent();
+            return true;
+        });
+        menu.getMenu().add("重命名").setOnMenuItemClickListener(action -> {
+            EditText input = new EditText(this);
+            input.setSingleLine();
+            input.setText(item.alias);
+            input.setHint("名称选填，最多 24 字");
+            input.setSelection(input.length());
+            input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            LinearLayout box = column();
+            box.setPadding(dp(20), dp(8), dp(20), 0);
+            box.addView(input);
+            new AlertDialog.Builder(this).setTitle("重命名设备").setMessage(item.address()).setView(box)
+                    .setNegativeButton("取消", null).setPositiveButton("保存", (dialog, which) -> {
+                        history.update(item.url, input.getText().toString(), item.pinned);
+                        saveRecent();
+                    }).show();
+            return true;
+        });
+        menu.getMenu().add("移除").setOnMenuItemClickListener(action -> {
+            new AlertDialog.Builder(this).setTitle("移除最近设备？").setMessage(item.address())
+                    .setNegativeButton("取消", null).setPositiveButton("移除", (dialog, which) -> {
+                        history.remove(item.url);
+                        saveRecent();
+                    }).show();
+            return true;
+        });
+        menu.show();
+    }
+
+    private void openLocal() {
+        PageScope target = PageScope.local(field.getText().toString());
+        if (target == null) {
+            field.setError("请输入内网 IPv4 或 .local 主机名。请勿填写密码、路径或查询参数。");
+            field.requestFocus();
+        } else {
+            field.setError(null);
+            open(target);
+        }
+    }
+
+    private void open(PageScope target) {
+        if (target == null || session != null) return;
+        if (assets == null) {
+            try { assets = new ConsoleAssets(getAssets()); }
+            catch (IOException e) {
+                new AlertDialog.Builder(this).setMessage("应用资源不完整，请重新安装。")
+                        .setPositiveButton("确定", null).show();
+                return;
+            }
+        }
+        if (target.mode == PageScope.Mode.LOCAL) {
+            if (history.visit(target)) saveRecent();
+            else Toast.makeText(this, "10 台设备均已置顶，本次仅连接。", Toast.LENGTH_LONG).show();
+        }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(root.getWindowToken(), 0);
+        field.clearFocus();
+        home.setVisibility(View.GONE);
+        session = new SessionView(this, target, assets);
+        root.addView(session.container);
+        session.start();
+    }
+
+    void exitSession() {
+        if (session == null) return;
+        SessionView old = session;
+        session = null;
+        root.removeView(old.container);
+        old.dispose();
+        home.setVisibility(View.VISIBLE);
+    }
+
+    void retry(PageScope target) {
+        exitSession();
+        open(target);
+    }
+
+    void back() {
+        if (session == null) { finish(); return; }
+        if (!session.navigateBack()) exitSession();
+    }
+
+    // API 33+ uses the platform OnBackInvokedDispatcher registered in onCreate.
+    // This fallback handles legacy Android builds without a predictive back API.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() { back(); }
+    @Override protected void onPause() {
+        if (session != null) session.pause();
+        super.onPause();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if (session != null) session.resume();
+    }
+    @Override protected void onDestroy() {
+        exitSession();
+        super.onDestroy();
+    }
+}

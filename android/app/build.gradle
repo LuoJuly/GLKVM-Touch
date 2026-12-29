@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Import only the reviewed web assets, never the whole iOS resources folder.
+def repository = rootProject.projectDir.parentFile
+def sharedAssets = layout.buildDirectory.dir('generated/glkvm')
+def bundleDesktop = tasks.register('bundleDesktop', Sync) {
+    into sharedAssets
+    from(new File(repository, 'App/Resources')) {
+        include 'bridge.js', 'practice.html'
+        into 'assets'
+    }
+    from(new File(repository, 'shared')) {
+        include 'console.js'
+        into 'assets'
+    }
+    from(new File(repository, 'App/Resources/Assets.xcassets/AppIcon.appiconset/Icon.png')) {
+        into 'res/drawable-nodpi'
+        rename { 'glkvm_touch.png' }
+    }
+    doLast {
+        for (name in ['bridge.js', 'practice.html', 'console.js']) {
+            if (!new File(destinationDir, "assets/$name").isFile()) {
+                throw new GradleException("Missing desktop asset: $name")
+            }
+        }
+    }
+}
+
+android {
+    namespace = 'io.github.luojuly.glkvmtouch'
+    compileSdk = 36
+    defaultConfig {
+        applicationId = 'io.github.luojuly.glkvmtouch'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir(sharedAssets.get().dir('assets').asFile)
+    sourceSets.main.res.srcDir(sharedAssets.get().dir('res').asFile)
+}
+
+tasks.named('preBuild').configure { dependsOn bundleDesktop }
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
