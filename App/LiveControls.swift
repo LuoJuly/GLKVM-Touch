@@ -9,25 +9,24 @@ final class CircleIconButton: UIButton {
         backgroundColor = .clear
         clipsToBounds = false
         visual.isUserInteractionEnabled = false
-        visual.backgroundColor = ThemePalette.card.withAlphaComponent(0.94)
+        visual.backgroundColor = UIColor.black.withAlphaComponent(0.48)
         visual.layer.cornerCurve = .circular
         visual.layer.borderWidth = 0.7
-        visual.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        visual.layer.borderColor = UIColor.white.withAlphaComponent(0.23).cgColor
         addSubview(visual)
         icon.contentMode = .scaleAspectFit
+        icon.layer.shadowColor = UIColor.black.cgColor
+        icon.layer.shadowOpacity = 0.48
+        icon.layer.shadowRadius = 1.5
+        icon.layer.shadowOffset = CGSize(width: 0, height: 1)
         icon.isUserInteractionEnabled = false
         visual.addSubview(icon)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        visual.backgroundColor = ThemePalette.card.withAlphaComponent(0.94)
-        visual.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
-    }
     override var isHighlighted: Bool {
-        didSet { visual.alpha = isHighlighted ? 0.68 : 1 }
+        didSet { visual.backgroundColor = UIColor.black.withAlphaComponent(isHighlighted ? 0.72 : 0.48) }
     }
-    func setSymbol(_ name: String, tint: UIColor, pointSize: CGFloat = 16, weight: UIImage.SymbolWeight = .medium) {
+    func setSymbol(_ name: String, tint: UIColor = .white, pointSize: CGFloat = 16, weight: UIImage.SymbolWeight = .medium) {
         icon.image = UIImage(systemName: name,
                              withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
         icon.tintColor = tint
@@ -38,9 +37,107 @@ final class CircleIconButton: UIButton {
         visual.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2,
                               width: side, height: side)
         visual.layer.cornerRadius = side / 2
-        let glyph = side * 0.44
+        let glyph = side * 0.5
         icon.frame = CGRect(x: (side - glyph) / 2, y: (side - glyph) / 2,
                             width: glyph, height: glyph)
+    }
+}
+
+final class PointerTools: UIView {
+    var onMouse: (() -> Void)?
+    var onLock: (() -> Void)?
+    private let mouseButton = CircleIconButton()
+    private let lockButton = CircleIconButton()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        lockButton.accessibilityIdentifier = "liveFloatingLock"
+        mouseButton.accessibilityIdentifier = "liveFloatingMouse"
+        mouseButton.accessibilityLabel = "展开虚拟鼠标"
+        mouseButton.setSymbol("computermouse", pointSize: 19)
+        mouseButton.addAction(UIAction { [weak self] _ in self?.onMouse?() }, for: .touchUpInside)
+        lockButton.addAction(UIAction { [weak self] _ in self?.onLock?() }, for: .touchUpInside)
+        for button in [lockButton, mouseButton] {
+            button.accessibilityHint = "拖动可调整本次会话的位置"
+            let drag = UIPanGestureRecognizer(target: self, action: #selector(moveTool(_:)))
+            drag.maximumNumberOfTouches = 1
+            drag.cancelsTouchesInView = true
+            button.addGestureRecognizer(drag)
+            addSubview(button)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var onMove: (() -> Void)?
+    private var lockPosition: CGPoint?
+    private var mousePosition: CGPoint?
+    private var dragStart = CGPoint.zero
+    private var reserved = CGRect.zero
+    var occupied: [CGRect] {
+        mouseButton.isHidden ? [lockButton.frame] : [lockButton.frame, mouseButton.frame]
+    }
+
+    func resetPositions() {
+        lockPosition = nil
+        mousePosition = nil
+    }
+
+    func place(in area: CGRect, locked: Bool, mouseVisible: Bool, avoiding menu: CGRect) {
+        frame = area
+        reserved = menu.offsetBy(dx: -area.minX, dy: -area.minY)
+        lockButton.setSymbol(locked ? "lock.fill" : "lock.open",
+                             tint: locked ? UIColor(rgb: 0xA9C8FF) : .white, pointSize: 18)
+        lockButton.accessibilityLabel = "显示锁定"
+        lockButton.accessibilityValue = locked ? "已锁定" : "已解锁"
+        lockButton.accessibilityHint = locked ? "轻点解锁，拖动调整位置" : "轻点锁定，拖动调整位置"
+        mouseButton.isHidden = mouseVisible
+        // Resolve from session coordinates on each resize. A keyboard or toolbar
+        // can displace a button temporarily without overwriting its saved spot.
+        func center(_ position: CGPoint?, fallback: CGPoint) -> CGPoint {
+            guard let position else { return fallback }
+            return CGPoint(x: position.x * bounds.width, y: position.y * bounds.height)
+        }
+        let top = CGPoint(x: bounds.maxX - 28, y: 28)
+        let second = bounds.height >= 158 ? CGPoint(x: top.x, y: 80) : CGPoint(x: top.x - 52, y: 28)
+        lockButton.bounds.size = CGSize(width: 44, height: 44)
+        mouseButton.bounds.size = lockButton.bounds.size
+        lockButton.center = availableCenter(center(lockPosition, fallback: top), avoiding: [reserved])
+        mouseButton.center = availableCenter(center(mousePosition, fallback: second), avoiding: [reserved, lockButton.frame])
+    }
+
+    private func availableCenter(_ desired: CGPoint, avoiding obstacles: [CGRect]) -> CGPoint {
+        let edges = obstacles.map { $0.insetBy(dx: -26, dy: -26) }
+        let xs = [desired.x, 28, bounds.maxX - 28] + edges.flatMap { [$0.minX, $0.maxX] }
+        let ys = [desired.y, 28, bounds.maxY - 28] + edges.flatMap { [$0.minY, $0.maxY] }
+        var result = CGPoint(x: 28, y: 28)
+        var distance = CGFloat.greatestFiniteMagnitude
+        for x in xs {
+            for y in ys {
+                let p = CGPoint(x: max(28, min(bounds.maxX - 28, x)), y: max(28, min(bounds.maxY - 28, y)))
+                if edges.contains(where: { $0.insetBy(dx: 0.1, dy: 0.1).contains(p) }) { continue }
+                let d = hypot(p.x - desired.x, p.y - desired.y)
+                if d < distance { distance = d; result = p }
+            }
+        }
+        return result
+    }
+
+    @objc private func moveTool(_ drag: UIPanGestureRecognizer) {
+        guard let button = drag.view as? CircleIconButton, bounds.width > 0, bounds.height > 0 else { return }
+        if drag.state == .began { dragStart = button.center }
+        let delta = drag.translation(in: self)
+        let other = button === lockButton ? mouseButton : lockButton
+        let obstacles = other.isHidden ? [reserved] : [reserved, other.frame]
+        let target = CGPoint(x: dragStart.x + delta.x, y: dragStart.y + delta.y)
+        button.center = availableCenter(target, avoiding: obstacles)
+        let normalized = CGPoint(x: button.center.x / bounds.width, y: button.center.y / bounds.height)
+        if button === lockButton { lockPosition = normalized } else { mousePosition = normalized }
+        onMove?()
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        occupied.contains { $0.contains(point) }
     }
 }
 
@@ -58,21 +155,18 @@ final class LiveFloatingControl: UIView {
         }
     }
     var onKeyboard: (() -> Void)?
-    var onMouse: (() -> Void)?
-    var onLock: (() -> Void)?
     var onMore: (() -> Void)?
     var onExpansionChanged: ((Bool) -> Void)?
     private(set) var isExpanded = false
     private let toggleButton = CircleIconButton()
     private let keyboardButton = CircleIconButton()
-    private let mouseButton = CircleIconButton()
-    private let lockButton = CircleIconButton()
     private let moreButton = CircleIconButton()
-    private var autoCollapse: Timer?
+    var onTouchMode: (() -> Void)?
+    private let touchButton = CircleIconButton()
     private let statusButton = CircleIconButton()
     private let sessionButton = CircleIconButton()
     private var actionButtons: [CircleIconButton] {
-        var actions = [keyboardButton, mouseButton, lockButton, statusButton]
+        var actions = [keyboardButton, touchButton, statusButton]
         if sessionAvailable { actions.append(sessionButton) }
         return actions + [moreButton]
     }
@@ -96,30 +190,24 @@ final class LiveFloatingControl: UIView {
         toggleButton.accessibilityLabel = "展开更多操作"
         keyboardButton.accessibilityIdentifier = "liveFloatingKeyboard"
         keyboardButton.accessibilityLabel = "远程键盘"
-        mouseButton.accessibilityIdentifier = "liveFloatingMouse"
-        mouseButton.accessibilityLabel = "切换到绝对（直接触摸）"
-        lockButton.accessibilityIdentifier = "liveFloatingLock"
-        lockButton.accessibilityLabel = "锁定显示模式"
+        touchButton.accessibilityIdentifier = "liveFloatingTouch"
+        touchButton.setSymbol("hand.tap.fill", pointSize: 18)
+        touchButton.addAction(UIAction { [weak self] _ in self?.onTouchMode?() }, for: .touchUpInside)
         statusButton.accessibilityIdentifier = "liveFloatingStatus"
         statusButton.accessibilityLabel = "连接状态"
-        statusButton.setSymbol("wifi", tint: ThemePalette.text)
+        statusButton.setSymbol("wifi")
         sessionButton.accessibilityIdentifier = "liveFloatingSession"
         sessionButton.accessibilityLabel = "会话设置"
-        sessionButton.setSymbol("display", tint: ThemePalette.text)
+        sessionButton.setSymbol("display")
         moreButton.accessibilityIdentifier = "liveFloatingMore"
         moreButton.accessibilityLabel = "更多操作"
-        toggleButton.setSymbol("slider.horizontal.3", tint: ThemePalette.accent, pointSize: 16, weight: .semibold)
-        keyboardButton.setSymbol("keyboard", tint: ThemePalette.text, pointSize: 18, weight: .medium)
-        mouseButton.setSymbol("hand.tap.fill", tint: ThemePalette.text, pointSize: 18, weight: .medium)
-        lockButton.setSymbol("lock.fill", tint: ThemePalette.text, pointSize: 17, weight: .medium)
-        moreButton.setSymbol("ellipsis", tint: ThemePalette.text, pointSize: 20, weight: .semibold)
+        keyboardButton.setSymbol("keyboard", pointSize: 18, weight: .medium)
+        moreButton.setSymbol("ellipsis", pointSize: 20, weight: .semibold)
         toggleButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.setExpanded(!self.isExpanded, animated: true)
         }, for: .touchUpInside)
         keyboardButton.addAction(UIAction { [weak self] _ in self?.onKeyboard?() }, for: .touchUpInside)
-        mouseButton.addAction(UIAction { [weak self] _ in self?.onMouse?() }, for: .touchUpInside)
-        lockButton.addAction(UIAction { [weak self] _ in self?.onLock?() }, for: .touchUpInside)
         moreButton.addAction(UIAction { [weak self] _ in self?.onMore?() }, for: .touchUpInside)
         statusButton.addAction(UIAction { [weak self] _ in self?.onStatus?() }, for: .touchUpInside)
         sessionButton.addAction(UIAction { [weak self] _ in self?.onSession?() }, for: .touchUpInside)
@@ -129,18 +217,12 @@ final class LiveFloatingControl: UIView {
             button.isHidden = true
             button.isUserInteractionEnabled = false
         }
+        setExpanded(true, animated: false)
     }
     required init?(coder: NSCoder) { fatalError() }
-    deinit { autoCollapse?.invalidate() }
-
     func setExpanded(_ expanded: Bool, animated: Bool) {
-        if isExpanded == expanded {
-            if expanded { scheduleAutoCollapse() }
-            return
-        }
+        guard isExpanded != expanded else { return }
         isExpanded = expanded
-        invalidateAutoCollapse()
-        if expanded { scheduleAutoCollapse() }
         updateToggleAppearance()
         let motion = animated && !UIAccessibility.isReduceMotionEnabled
         actionButtons.forEach {
@@ -177,61 +259,16 @@ final class LiveFloatingControl: UIView {
             }
         }
     }
-    func deactivate() {
-        invalidateAutoCollapse()
-        guard isExpanded else { return }
-        isExpanded = false
-        updateToggleAppearance()
-        actionButtons.forEach {
-            $0.isHidden = true
-            $0.isUserInteractionEnabled = false
-            $0.alpha = 0
-            $0.transform = .identity
-        }
-    }
-    func setDirectTouch(_ direct: Bool, locked: Bool = false, hardware: Bool = false) {
-        if hardware {
-            mouseButton.accessibilityLabel = "退出外接键鼠模式，恢复触控板"
-            mouseButton.accessibilityValue = "当前：外接键鼠"
-        } else if locked {
-            mouseButton.accessibilityLabel = "绝对（直接触摸，已锁定）"
-            mouseButton.accessibilityValue = "当前：绝对（直接触摸）"
-        } else {
-            mouseButton.accessibilityLabel = direct ? "切换到相对（触控板）" : "切换到绝对（直接触摸）"
-            mouseButton.accessibilityValue = direct ? "当前：绝对（直接触摸）" : "当前：相对（触控板）"
-        }
-        lockButton.setSymbol(locked ? "lock.open.fill" : "lock.fill",
-                             tint: locked ? ThemePalette.accent : ThemePalette.text,
-                             pointSize: 17, weight: .medium)
-        lockButton.accessibilityLabel = locked ? "退出锁定显示模式" : "锁定显示模式"
-        lockButton.accessibilityValue = locked ? "已锁定" : "未锁定"
+    func setTouchMode(direct: Bool, locked: Bool, hardware: Bool) {
+        touchButton.accessibilityLabel = hardware ? "退出外接键鼠模式，恢复触控板"
+            : (locked ? "直接触摸，已锁定" : (direct ? "切换到触控板" : "切换到直接触摸"))
+        touchButton.accessibilityValue = hardware ? "外接键鼠" : (direct ? "直接触摸" : "触控板")
     }
     private func updateToggleAppearance() {
         toggleButton.setSymbol(isExpanded ? "xmark" : "slider.horizontal.3",
-                               tint: isExpanded ? ThemePalette.text : ThemePalette.accent,
+                               tint: isExpanded ? .white : UIColor(rgb: 0xA9C8FF),
                                pointSize: 16, weight: .semibold)
         toggleButton.accessibilityLabel = isExpanded ? "收起更多操作" : "展开更多操作"
-    }
-    private func scheduleAutoCollapse() {
-        invalidateAutoCollapse()
-        guard isExpanded, window != nil else { return }
-        let timer = Timer(timeInterval: 4, repeats: false) { [weak self] _ in
-            self?.setExpanded(false, animated: true)
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        autoCollapse = timer
-    }
-    private func invalidateAutoCollapse() {
-        autoCollapse?.invalidate()
-        autoCollapse = nil
-    }
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil {
-            deactivate()
-        } else if isExpanded {
-            scheduleAutoCollapse()
-        }
     }
     private func visibleButtons() -> [CircleIconButton] {
         ([toggleButton] + actionButtons).filter {

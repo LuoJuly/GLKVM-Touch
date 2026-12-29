@@ -693,7 +693,7 @@ final class LockedGestureGuideController: UIViewController {
         guard isViewLoaded else { return }
         gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if currentMode == .mouse {
-            noteLabel.text = "在触控板模式下，轻点箭头展开鼠标按键。"
+            noteLabel.text = "点鼠标图标展开，点 × 收回侧边。锁和鼠标图标可分别拖动。"
             gridStack.addArrangedSubview(MouseGuideView(leftHanded: UserDefaults.standard.bool(forKey: "trackpadLeftHanded")))
             return
         }

@@ -65,6 +65,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     let cursor = NativeCursorView()
     let hardware = Hardware(frame:.zero)
     let floating = LiveFloatingControl()
+    let pointerTools = PointerTools()
+    private var restoreDirectAfterMouse = false
     private var capturing = false
     private var nativeModeSent: Bool?
     let home = Home()
@@ -148,43 +150,24 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         message.isHidden = true
         message.isUserInteractionEnabled = false
         loader.color = mint
-        floating.onKeyboard = { [weak self] in
-            guard let self else { return }
-            self.floating.setExpanded(false, animated: true)
-            self.keyboard()
-        }
-        floating.onMouse = { [weak self] in
-            guard let self else { return }
-            self.floating.setExpanded(false, animated: true)
-            self.toggleDirectTouch()
-        }
+        floating.onKeyboard = { [weak self] in self?.keyboard() }
+        floating.onTouchMode = { [weak self] in self?.toggleDirectTouch() }
+        pointerTools.onMouse = { [weak self] in self?.openVirtualMouse() }
+        pointerTools.onMove = { [weak self] in self?.layoutTrackpad() }
+        trackpad.onDock = { [weak self] in self?.dockVirtualMouse() }
+        trackpad.setControllerVisible(false)
         floating.onStatus = { [weak self] in
             guard let self, self.presentedViewController == nil else { return }
-            self.floating.setExpanded(false, animated: true)
             self.showStatus()
         }
-        floating.onSession = { [weak self] in
-            self?.floating.setExpanded(false, animated: true)
-            self?.showSessionSettings()
-        }
-        floating.onMore = { [weak self] in
-            guard let self else { return }
-            self.floating.setExpanded(false, animated: true)
-            self.showMenu()
-        }
-        floating.onLock = { [weak self] in
-            guard let self else { return }
-            self.floating.setExpanded(false, animated: true)
-            self.toggleLockedDisplay()
-        }
+        floating.onSession = { [weak self] in self?.showSessionSettings() }
+        floating.onMore = { [weak self] in self?.showMenu() }
+        pointerTools.onLock = { [weak self] in self?.toggleLockedDisplay() }
         floating.onExpansionChanged = { [weak self] _ in self?.layoutFloating(animated: true) }
-        [hardware, trackpad, cursor, exit, menu, floating, mouseFeedback, message, loader].forEach(view.addSubview)
+        [hardware, trackpad, cursor, exit, menu, pointerTools, floating, mouseFeedback, message, loader].forEach(view.addSubview)
         hardware.send = { [weak self] c in
             guard let self else { return }
             self.externalInputEvents += 1
-            if c.op == "down" || c.op == "wheel" {
-                self.floating.setExpanded(false, animated: true)
-            }
             self.console?.send(c)
         }
         trackpad.mouseFeedback = { [weak self] action in self?.indicateMouse(action) }
@@ -205,9 +188,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             self?.directTapFromTrackpad(at: point, count: count)
         }
         trackpad.onRightClick = { [weak self] in self?.rightClickCurrent() }
-        trackpad.onWheelBegan = { [weak self] in
-            self?.floating.setExpanded(false, animated: true)
-        }
         trackpad.onWheel = { [weak self] x, y in self?.scrollBy(x: x, y: y) }
         trackpad.onWheelEnded = {}
         trackpad.onPinchBegan = { [weak self] point in
@@ -275,6 +255,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let location = touch.location(in: view)
         if let keys = embeddedKeys, keys.view.frame.contains(location) { return false }
         if !floating.isHidden, floating.frame.contains(location) { return false }
+        if !pointerTools.isHidden, pointerTools.point(inside: pointerTools.convert(location, from: view), with: nil) { return false }
         if gestureRecognizer === twoFingerMenuGesture {
             return capturing
         }
@@ -444,6 +425,9 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         clampPointer()
         let desktopLocal = trackpad.convert(visibleDesktopRect, from: view)
         var avoid: [CGRect] = []
+        if !pointerTools.isHidden {
+            avoid += pointerTools.occupied.map { trackpad.convert($0, from: pointerTools) }
+        }
         if !floating.isHidden, floating.bounds.width > 1 {
             let size = expandedFloatingSize
             let expandedRect = CGRect(x: floating.frame.maxX - size.width, y: floating.frame.maxY - size.height,
@@ -461,8 +445,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     private func layoutFloating(animated: Bool = false) {
         guard console?.isDesktopActive == true, trimView == nil, contentFrame.width > 1, contentFrame.height > 1 else {
-            floating.deactivate()
             floating.isHidden = true
+            pointerTools.isHidden = true
             return
         }
         floating.isHidden = false
@@ -470,36 +454,15 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let area = contentFrame
         let margin: CGFloat = 6
         floating.sessionAvailable = console?.isNativeTransport == true
+        floating.setTouchMode(direct: directTouch, locked: lockedDisplay, hardware: capturing)
         let size = floating.isExpanded ? expandedFloatingSize : CGSize(width: 44, height: 44)
         let width = size.width
         let height = size.height
         let x = area.maxX - margin - width
-        let minY = area.minY + 4
-        let maxY = max(minY, area.maxY - margin - height)
-        var y = maxY
-        let occupied = trackpad.occupiedControlFrame
-        if !trackpad.isHidden, occupied.width > 1, occupied.height > 1 {
-            let controlRect = trackpad.convert(occupied, to: view).insetBy(dx: -2, dy: -2)
-            func overlaps(_ candidateY: CGFloat) -> Bool {
-                CGRect(x: x, y: candidateY, width: width, height: height).intersects(controlRect)
-            }
-            if overlaps(y) {
-                let above = controlRect.minY - margin - height
-                let below = controlRect.maxY + margin
-                if above >= minY, above <= maxY, !overlaps(above) {
-                    y = above
-                } else if below >= minY, below <= maxY, !overlaps(below) {
-                    y = below
-                } else {
-                    var candidate = maxY
-                    while candidate >= minY {
-                        if !overlaps(candidate) { y = candidate; break }
-                        candidate -= 10
-                    }
-                }
-            }
-        }
-        let target = CGRect(x: x, y: y, width: width, height: height)
+        let target = CGRect(x: x, y: area.maxY - margin - height, width: width, height: height)
+        pointerTools.isHidden = false
+        pointerTools.place(in: area, locked: lockedDisplay,
+                           mouseVisible: !trackpad.isHidden && trackpad.controllerVisible, avoiding: target)
         if animated, !UIAccessibility.isReduceMotionEnabled, floating.frame != target {
             UIView.animate(withDuration: 0.18, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {
@@ -545,7 +508,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private func trackpadButton(_ button: Int, down: Bool) {
         guard trimView == nil, let console, console.ready, !console.loading else { return }
         if down {
-            floating.setExpanded(false, animated: true)
             syncPointerMove(force: true)
             console.send(Command(op: "down", button: button))
         } else {
@@ -558,7 +520,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private func clickCurrent(count: Int) {
         guard !lockedDisplay, trimView == nil, let console, console.ready, !console.loading,
               !capturing else { return }
-        floating.setExpanded(false, animated: true)
         syncPointerMove(force: true)
         let taps = max(1, min(2, count))
         for _ in 0..<taps {
@@ -569,7 +530,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private func rightClickCurrent() {
         guard !lockedDisplay, trimView == nil, let console, console.ready, !console.loading,
               !capturing else { return }
-        floating.setExpanded(false, animated: true)
         syncPointerMove(force: true)
         console.send(Command(op: "down", button: 2))
         console.send(Command(op: "up", button: 2))
@@ -721,7 +681,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     }
     private func applyDirectPointer(_ target: DirectPointerTarget) -> Console {
         pointer = target.pointer
-        floating.setExpanded(false, animated: true)
         lastPreview = nil
         layoutTrackpad()
         layoutFloating()
@@ -821,6 +780,7 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let rootPoint = lockedSurface.convert(surfacePoint, to: view)
         if let keys = embeddedKeys, keys.view.frame.contains(rootPoint) { return nil }
         if !floating.isHidden, floating.frame.contains(rootPoint) { return nil }
+        if !pointerTools.isHidden, pointerTools.point(inside: pointerTools.convert(rootPoint, from: view), with: nil) { return nil }
         let containerPoint = site.container.convert(rootPoint, from: view)
         guard let layout = site.desktopPresentation, layout.contains(containerPoint) else { return nil }
         let size = site.container.bounds.size
@@ -841,7 +801,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let bounds = pointerBounds
         pointer = CGPoint(x: min(bounds.maxX, max(bounds.minX, normalized.x)),
                           y: min(bounds.maxY, max(bounds.minY, normalized.y)))
-        floating.setExpanded(false, animated: true)
         lastPreview = nil
         layoutTrackpad()
         layoutFloating()
@@ -938,7 +897,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
               let site = console, site.isDesktopActive, site.ready, !site.loading,
               !capturing, trimView == nil else { return }
         let codes = swipe == .up ? ["MetaLeft", "Tab"] : ["MetaLeft", "KeyD"]
-        floating.setExpanded(false, animated: true)
         site.send(Command(op: "keys", codes: codes))
     }
     private func lockedFourSwipe(_ swipe: LockedFourFingerSwipe) {
@@ -946,7 +904,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
               let site = console, site.isDesktopActive, site.ready, !site.loading,
               !capturing, trimView == nil else { return }
         let key = swipe == .left ? "ArrowLeft" : "ArrowRight"
-        floating.setExpanded(false, animated: true)
         site.send(Command(op: "keys", codes: ["MetaLeft", "ControlLeft", key]))
     }
     func suspend() {
@@ -1023,13 +980,16 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         trackpad.leftHanded = prefs.bool(forKey: "trackpadLeftHanded")
         trackpad.loupeEnabled = prefs.bool(forKey: "trackpadLoupe")
         hardware.scrollFactor = trackpad.scrollSpeed
+        if capturing || directTouch || lockedDisplay || !liveDesktop {
+            trackpad.setControllerVisible(false)
+            restoreDirectAfterMouse = false
+        }
         trackpad.isHidden = capturing || directTouch || lockedDisplay || !liveDesktop ||
             console?.ready != true || console?.loading == true
         if trackpad.isHidden {
             trackpad.cancel(fold: true)
             lastPreview = nil
         }
-        floating.setDirectTouch(directTouch, locked: lockedDisplay, hardware: capturing)
         let ready = console?.ready == true && console?.loading == false
         if ready {
             let native = !capturing
@@ -1050,7 +1010,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         if lockedVisible && lockedSurface.frame != contentFrame { lockedSurface.frame = contentFrame }
         console?.send(Command(op: interactive ? "show" : "hide"))
         if console?.ready == true, !trackpad.isHidden { syncPreview(force: false) }
-        if !liveDesktop { floating.deactivate() }
         layoutTrackpad()
         layoutFloating()
         layoutTrackpad()
@@ -1072,6 +1031,10 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         endLockedDisplay(restoreMode: false)
         lockedSurface.removeFromSuperview()
         directTouchBeforeLock = false
+        pointerTools.resetPositions()
+        floating.setExpanded(true, animated: false)
+        trackpad.setControllerVisible(false)
+        restoreDirectAfterMouse = false
         closeKeyboardPanel()
         initialPointerPending = false
         directTouch = false
@@ -1090,9 +1053,30 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         suspend()
         console?.page?.reload()
     }
+    private func openVirtualMouse() {
+        guard let site = console, site.isDesktopActive, site.ready, !site.loading, trimView == nil else { return }
+        guard !lockedDisplay else { toast("请先解锁显示，再使用虚拟鼠标"); return }
+        guard !capturing else { toast("请先退出外接键鼠模式"); return }
+        guard !trackpad.controllerVisible else { return }
+        if contentFrame.height < 145 { closeKeyboardPanel() }
+        restoreDirectAfterMouse = directTouch
+        cancelDirectInteraction()
+        directTouch = false
+        trackpad.setControllerVisible(true)
+        refresh()
+        view.layoutIfNeeded()
+    }
+
+    private func dockVirtualMouse() {
+        trackpad.setControllerVisible(false)
+        directTouch = restoreDirectAfterMouse
+        restoreDirectAfterMouse = false
+        refresh()
+    }
+
     func toggleDirectTouch() {
         guard !lockedDisplay else {
-            toast("锁定显示模式使用绝对触控，请先从菜单退出锁定显示")
+            toast("锁定显示时使用绝对触控，请先点锁图标解锁")
             return
         }
         guard console?.ready == true else { toast("尚未识别到远程画面\n请先登录并打开 RM10 控制台"); return }
@@ -1105,7 +1089,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     func toggleHardware() {
         guard console?.ready == true else { toast("请先打开设备控制画面"); return }
         if closeKeyboardPanel() { view.layoutIfNeeded() }
-        floating.setExpanded(false, animated: true)
         suspend()
         endLockedDisplay(restoreMode: false)
         directTouchBeforeLock = false
@@ -1231,11 +1214,11 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         suspend()
         trackpad.cancel(fold: true)
-        directTouchBeforeLock = directTouch
+        directTouchBeforeLock = directTouch || restoreDirectAfterMouse
         directTouch = true
         lockedDisplay = true
         refresh()
-        toast("已锁定显示：绝对触控与 Windows 手势生效\n本地缩放和平移已冻结，可从菜单查看手势或退出")
+        toast("已锁定显示：绝对触控与 Windows 手势生效\n本地缩放和平移已冻结，点锁图标可解锁")
     }
     func showGestureHelp() {
         guard presentedViewController == nil else { return }
@@ -1306,7 +1289,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         hardware.releaseAll()
         trackpad.cancel(fold: true)
         lockedSurface.cancelAll()
-        floating.setExpanded(false, animated: false)
         present(MoreMenuController(items: menuActions(site: site)), animated: true)
     }
     func centerPointer() {
@@ -1334,8 +1316,8 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         }
         guard let site = console, site.ready, !capturing, trimView == nil else { return }
         if closeKeyboardPanel() { view.layoutIfNeeded() }
-        floating.deactivate()
         floating.isHidden = true
+        pointerTools.isHidden = true
         site.container.frame = contentFrame
         hardware.frame = contentFrame
         trackpad.frame = contentFrame
@@ -1481,7 +1463,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
             return
         }
         if site.isDesktopActive {
-            floating.setExpanded(false, animated: true)
             lockedSurface.cancelAll()
             setKeyboardPanel(visible: embeddedKeys == nil)
             return

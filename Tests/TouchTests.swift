@@ -307,6 +307,8 @@ final class TouchTests: XCTestCase {
         let preview = try await web.takeSnapshot(configuration: nil)
         capture("TrackpadControllerIdle", surface: preview)
 
+        root.trackpad.setControllerVisible(true)
+        root.trackpad.cancel(fold: true)
         let movePad = try XCTUnwrap(findView(ThumbMovePad.self, id: "trackpadMovePad", in: root.trackpad))
         let expandButton = try XCTUnwrap(findView(UIButton.self, id: "trackpadControllerExpand", in: root.trackpad))
         XCTAssertGreaterThanOrEqual(movePad.bounds.width, 48)
@@ -1181,7 +1183,7 @@ final class TouchTests: XCTestCase {
             rail.layoutIfNeeded()
             XCTAssertLessThanOrEqual(rail.frame.height, available.height)
             let buttons = rail.subviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
-            XCTAssertEqual(buttons.count, 7)
+            XCTAssertEqual(buttons.count, 6)
             for button in buttons {
                 XCTAssertTrue(rail.bounds.contains(button.frame))
                 XCTAssertEqual(button.bounds.width, 44)
@@ -1196,7 +1198,7 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(rail.subviews.filter { !$0.isHidden }.count, 1)
     }
 
-    func testLiveFloatingControlAutoCollapseMoreMenuAndAttachments() async throws {
+    func testLiveFloatingControlStaysOpenUntilManuallyCollapsed() async throws {
         let (root, site, web, layout) = try await startLivePracticeDesktop(fullBleed: false)
         defer {
             if let presented = root.presentedViewController { presented.dismiss(animated: false) }
@@ -1205,17 +1207,36 @@ final class TouchTests: XCTestCase {
         }
         let visible = await waitUntil(3) { !root.floating.isHidden }
         XCTAssertTrue(visible)
-        XCTAssertFalse(root.floating.isExpanded)
+        XCTAssertTrue(root.floating.isExpanded)
         let toggle = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingToggle", in: root.floating))
         let keyboardButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingKeyboard", in: root.floating))
-        let lockButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingLock", in: root.floating))
-        let mouseButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: root.floating))
+        let lockButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingLock", in: root.pointerTools))
+        let mouseButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMouse", in: root.pointerTools))
         let moreButton = try XCTUnwrap(findView(UIButton.self, id: "liveFloatingMore", in: root.floating))
-        XCTAssertNotNil(lockButton)
-        XCTAssertEqual(mouseButton.accessibilityLabel, "切换到绝对（直接触摸）")
+        XCTAssertEqual(lockButton.accessibilityValue, "已解锁")
+        XCTAssertEqual(mouseButton.accessibilityLabel, "展开虚拟鼠标")
+        XCTAssertFalse(root.trackpad.controllerVisible)
+        let initialMousePosition = mouseButton.center
+        let initialMenuFrame = root.floating.frame
+        mouseButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(root.trackpad.controllerVisible)
+        XCTAssertTrue(root.trackpad.expanded)
+        XCTAssertTrue(mouseButton.isHidden)
+        let dock = try XCTUnwrap(findView(UIButton.self, id: "trackpadDock", in: root.trackpad))
+        dock.sendActions(for: .touchUpInside)
+        XCTAssertFalse(root.trackpad.controllerVisible)
+        XCTAssertFalse(mouseButton.isHidden)
+        XCTAssertEqual(mouseButton.center, initialMousePosition)
+        XCTAssertEqual(root.floating.frame, initialMenuFrame)
+        lockButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(lockButton.accessibilityValue, "已锁定")
+        lockButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(lockButton.accessibilityValue, "已解锁")
         let togglePoint = toggle.convert(CGPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: root.view)
         let toggleHit = try XCTUnwrap(root.view.hitTest(togglePoint, with: nil))
         XCTAssertTrue(toggleHit.isDescendant(of: root.floating))
+        XCTAssertFalse(keyboardButton.isHidden)
+        root.floating.setExpanded(false, animated: false)
         XCTAssertTrue(keyboardButton.isHidden)
         let usable = root.view.safeAreaLayoutGuide.layoutFrame
         XCTAssertGreaterThan(root.floating.frame.minY, usable.minY)
@@ -1242,7 +1263,7 @@ final class TouchTests: XCTestCase {
         let mousePoint = mouseButton.convert(
             CGPoint(x: mouseButton.bounds.midX, y: mouseButton.bounds.midY), to: root.view)
         let mouseHit = try XCTUnwrap(root.view.hitTest(mousePoint, with: nil))
-        XCTAssertTrue(mouseHit.isDescendant(of: root.floating))
+        XCTAssertTrue(mouseHit.isDescendant(of: root.pointerTools))
         let gapPoint = root.floating.convert(CGPoint(x: root.floating.bounds.midX, y: 47), to: root.view)
         let gapHit = root.view.hitTest(gapPoint, with: nil)
         XCTAssertFalse(gapHit?.isDescendant(of: root.floating) == true)
@@ -1258,38 +1279,18 @@ final class TouchTests: XCTestCase {
         let fresh = await waitSingleClick(web, since: before)
         assertSingleClick(fresh, at: mappedClientPoint(root: root, site: site, layout: layout))
         XCTAssertEqual(root.pointer.x, pointerBeforeTap.x, accuracy: 0.0001)
-        XCTAssertFalse(root.floating.isExpanded)
+        XCTAssertTrue(root.floating.isExpanded)
 
-        toggle.sendActions(for: .touchUpInside)
-        let expandedAgain = await waitUntil(2) {
-            root.floating.isExpanded && !keyboardButton.isHidden && keyboardButton.alpha > 0.9
-        }
-        XCTAssertTrue(expandedAgain)
-        toggle.sendActions(for: .touchUpInside)
-        let collapsedByTap = await waitUntil(2) { !root.floating.isExpanded }
-        XCTAssertTrue(collapsedByTap)
-
-        toggle.sendActions(for: .touchUpInside)
-        let expandedForTimer = await waitUntil(2) {
-            root.floating.isExpanded && !keyboardButton.isHidden && keyboardButton.alpha > 0.9
-        }
-        XCTAssertTrue(expandedForTimer)
-        let autoCollapsed = await waitUntil(6) { !root.floating.isExpanded }
-        XCTAssertTrue(autoCollapsed)
-        XCTAssertFalse(root.trackpad.isHidden)
-
-        toggle.sendActions(for: .touchUpInside)
-        let expandedForMenu = await waitUntil(2) {
-            root.floating.isExpanded && !moreButton.isHidden && moreButton.alpha > 0.9
-        }
-        XCTAssertTrue(expandedForMenu)
+        try await Task.sleep(nanoseconds: 4_300_000_000)
+        XCTAssertTrue(root.floating.isExpanded)
+        XCTAssertFalse(moreButton.isHidden)
         moreButton.sendActions(for: .touchUpInside)
         let menuShown = await waitUntil(3) {
             guard let menu = root.presentedViewController as? MoreMenuController else { return false }
             return !menu.isBeingPresented && menu.view.window != nil
         }
         XCTAssertTrue(menuShown)
-        XCTAssertFalse(root.floating.isExpanded)
+        XCTAssertTrue(root.floating.isExpanded)
         let menu = try XCTUnwrap(root.presentedViewController as? MoreMenuController)
         if let window = root.view.window { captureHierarchy("LiveMoreMenu", view: window) }
         for id in ["tools", "trackpad", "lockedGuide", "reset", "exit"] {
@@ -1312,11 +1313,7 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(dismissed)
 
         let trackpadWasHidden = root.trackpad.isHidden
-        toggle.sendActions(for: .touchUpInside)
-        let expandedForMode = await waitUntil(2) {
-            root.floating.isExpanded && !moreButton.isHidden && moreButton.alpha > 0.9
-        }
-        XCTAssertTrue(expandedForMode)
+        XCTAssertTrue(root.floating.isExpanded)
         moreButton.sendActions(for: .touchUpInside)
         let modeMenuShown = await waitUntil(3) {
             guard let menu = root.presentedViewController as? MoreMenuController else { return false }
@@ -1335,11 +1332,7 @@ final class TouchTests: XCTestCase {
         root.toggleHardware()
         XCTAssertFalse(root.hardware.isHidden)
         XCTAssertTrue(root.trackpad.isHidden)
-        toggle.sendActions(for: .touchUpInside)
-        let expandedForHardware = await waitUntil(2) {
-            root.floating.isExpanded && !moreButton.isHidden && moreButton.alpha > 0.9
-        }
-        XCTAssertTrue(expandedForHardware)
+        XCTAssertTrue(root.floating.isExpanded)
         moreButton.sendActions(for: .touchUpInside)
         let hardwareMenuShown = await waitUntil(3) {
             guard let menu = root.presentedViewController as? MoreMenuController else { return false }
@@ -1350,7 +1343,7 @@ final class TouchTests: XCTestCase {
         XCTAssertNotNil(findView(UIButton.self, id: "liveMore-hardware", in: hardwareMenu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-trackpad", in: hardwareMenu.view))
         XCTAssertNil(findView(UIButton.self, id: "liveMore-logs", in: hardwareMenu.view))
-        XCTAssertEqual(mouseButton.accessibilityValue, "当前：外接键鼠")
+        XCTAssertFalse(root.trackpad.controllerVisible)
         let backdrop = try XCTUnwrap(findView(UIControl.self, id: "liveMoreBackdrop", in: hardwareMenu.view))
         backdrop.sendActions(for: .touchUpInside)
         let hardwareMenuGone = await waitUntil(3) { root.presentedViewController == nil }
@@ -1547,6 +1540,8 @@ final class TouchTests: XCTestCase {
         let container = try XCTUnwrap(root.console?.container).bounds.size
         let center = CGPoint(x: root.pointer.x * container.width,
                              y: root.pointer.y * container.height)
+        root.trackpad.setControllerVisible(true)
+        root.trackpad.cancel(fold: true)
         XCTAssertEqual(root.trackpad.capsuleFrame.midX, center.x + 60, accuracy: 1)
         XCTAssertEqual(root.trackpad.capsuleFrame.midY, center.y + 62, accuracy: 1)
         root.trackpad.leftHanded = true

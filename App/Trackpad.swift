@@ -553,6 +553,17 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let pillBlur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
     private let movePad = ThumbMovePad()
     private let expandButton = UIButton(type: .system)
+    private let dockButton = UIButton(type: .system)
+    var onDock: (() -> Void)?
+    var controllerVisible: Bool { !controller.isHidden }
+
+    func setControllerVisible(_ visible: Bool) {
+        guard visible != controllerVisible else { return }
+        cancel(fold: true)
+        controller.isHidden = !visible
+        if visible { toggleExpanded() }
+        else { layoutController() }
+    }
     private let leftButton = TrackpadControlButton()
     private let rightButton = TrackpadControlButton()
     private let scrollPad = ThumbScrollPad()
@@ -655,6 +666,15 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         expandButton.backgroundColor = .clear
         expandButton.addAction(UIAction { [weak self] _ in self?.toggleExpanded() }, for: .touchUpInside)
         capsule.addSubview(expandButton)
+        dockButton.accessibilityIdentifier = "trackpadDock"
+        dockButton.accessibilityLabel = "收回虚拟鼠标到侧边"
+        dockButton.setImage(UIImage(systemName: "xmark.circle.fill",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 23)), for: .normal)
+        dockButton.tintColor = .white
+        dockButton.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+        dockButton.layer.cornerRadius = 18
+        dockButton.addAction(UIAction { [weak self] _ in self?.onDock?() }, for: .touchUpInside)
+        controller.addSubview(dockButton)
 
         movePad.onDragBegan = { [weak self] in self?.beginPadTouch() }
         movePad.onDrag = { [weak self] delta, timestamp in
@@ -765,12 +785,17 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
 
     func layoutController() {
         guard bounds.width > 1, bounds.height > 1 else { return }
+        guard controllerVisible else {
+            controllerFrame = .zero
+            occupiedControlFrame = .zero
+            layoutLoupeIfNeeded()
+            return
+        }
         let capsuleSize = CGSize(width: 116, height: 72)
         let pillSize = CGSize(width: 184, height: 52)
         let gap: CGFloat = 5
-        let controllerSize = expanded
-            ? CGSize(width: pillSize.width, height: capsuleSize.height + gap + pillSize.height)
-            : capsuleSize
+        let controllerSize = CGSize(width: onDock == nil ? (expanded ? pillSize.width : capsuleSize.width) : 192,
+                                    height: capsuleSize.height + (expanded ? gap + pillSize.height : 0))
         let pointer = pointerLocation?() ?? bounds.center
         let arrowSize = CGSize(width: 12, height: 20)
         let arrowSpacing: CGFloat = 6
@@ -830,6 +855,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         }
         controllerFrame = CGRect(origin: origin, size: controllerSize)
         controller.frame = controllerFrame
+        dockButton.isHidden = onDock == nil
+        dockButton.frame = CGRect(x: leftHanded ? 0 : controllerSize.width - 36, y: 0, width: 36, height: 36)
         let capsuleX = (controllerSize.width - capsuleSize.width) / 2
         capsule.frame = CGRect(x: capsuleX, y: 0, width: capsuleSize.width, height: capsuleSize.height)
         if expanded {
@@ -1105,7 +1132,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     func handleTap(double: Bool, at point: CGPoint? = nil) {
         guard !longPressHeld, !isScrollActive else { return }
         if let point, portraitMargin, visibleDesktopFrame.contains(point),
-           !controllerFrame.contains(point) {
+           (!controllerVisible || !controllerFrame.contains(point)) {
             onDirectTap?(point, double ? 2 : 1)
         } else {
             onClick?(double ? 2 : 1)
