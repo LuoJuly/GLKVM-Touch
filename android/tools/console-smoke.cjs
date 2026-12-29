@@ -45,9 +45,12 @@ function script(url) {
       };
     });
     await page.goto(login);
+    const back = () => page.evaluate(read('console-back.js'));
+    assert.equal(await back(), false);
     await page.evaluate(script(practice));
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 0);
     await page.evaluate(script(login));
+    assert.equal(await back(), false);
     assert.equal(await page.locator('#glkvm-touch-ui').isVisible(), false);
     await page.locator('input').tap({timeout:1500});
     await page.locator('input').fill('local-test');
@@ -95,6 +98,8 @@ function script(url) {
     assert.match(await page.locator('body').getAttribute('data-result'), /a/i);
     await tap('符号'); await tap('Shift'); await tap('/');
     assert.equal(await page.locator('body').getAttribute('data-result'), 'Shift + ?');
+    assert.equal(await back(), true);
+    assert.equal(await back(), false);
     assert.deepEqual(errors, []);
     assert.deepEqual(sockets, []);
     console.log('Passed: origin, login, offline practice, touch, external mouse drag and middle click, portrait and landscape keyboard.');

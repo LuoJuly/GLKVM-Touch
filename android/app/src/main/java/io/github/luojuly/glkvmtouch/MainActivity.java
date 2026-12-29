@@ -364,7 +364,7 @@ public final class MainActivity extends Activity {
 
     void back() {
         if (session == null) { finish(); return; }
-        if (!session.navigateBack()) exitSession();
+        session.requestBack(this::exitSession);
     }
 
     // API 33+ uses the platform OnBackInvokedDispatcher registered in onCreate.

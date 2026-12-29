@@ -248,7 +248,26 @@ final class SessionView {
         web.loadUrl(scope.startUrl);
     }
 
-    boolean navigateBack() {
+    void requestBack(Runnable exit) {
+        if (!load.active()) {
+            exit.run();
+            return;
+        }
+        String url = web.getUrl();
+        if (url == null || !scope.allows(url)) {
+            if (!navigateBack()) exit.run();
+            return;
+        }
+        if (!load.beginBack()) return;
+        int expected = load.generation();
+        web.evaluateJavascript(assets.back, consumed -> {
+            // A late reply must never close a new document, route or session.
+            if (!load.finishBack(expected) || !url.equals(web.getUrl())) return;
+            if ("false".equals(consumed) && !navigateBack()) exit.run();
+        });
+    }
+
+    private boolean navigateBack() {
         if (!load.active() || !web.canGoBack()) return false;
         var history = web.copyBackForwardList();
         int previous = history.getCurrentIndex() - 1;

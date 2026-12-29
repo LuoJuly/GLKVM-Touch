@@ -8,6 +8,7 @@ final class SessionLoad {
     private enum Stage { IDLE, LOADING, SLOW, VISIBLE, FAILED, CLOSED }
     private Stage stage = Stage.IDLE;
     private int generation;
+    private boolean backPending;
 
     boolean active() { return stage != Stage.FAILED && stage != Stage.CLOSED; }
     int generation() { return generation; }
@@ -16,7 +17,20 @@ final class SessionLoad {
     int begin() {
         if (!active()) throw new IllegalStateException("Session ended");
         stage = Stage.LOADING;
+        backPending = false;
         return ++generation;
+    }
+
+    boolean beginBack() {
+        if (!active() || backPending) return false;
+        backPending = true;
+        return true;
+    }
+
+    boolean finishBack(int expected) {
+        if (!current(expected) || !backPending) return false;
+        backPending = false;
+        return true;
     }
 
     boolean markSlow(int expected) {

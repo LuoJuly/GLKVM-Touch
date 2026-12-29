@@ -756,6 +756,7 @@ function installConsole(approvedURL, practice, installBridge) {
     closeKeyboard();
     layout();
     panel.replaceChildren();
+    panel.dataset.title=title;
     panel.hidden=false;
     const heading=make('header',panel,null,title);
     layout();
@@ -813,6 +814,28 @@ function installConsole(approvedURL, practice, installBridge) {
   const inputs=document.getElementsByTagName('input');
   const passwordFields=new WeakSet();
   let loginBlocked=false, resumeTimer, latestGeometry=null;
+  host.addEventListener('glkvm-touch-back',event=>{
+    // Leave login screens, full web mode and an unobstructed desktop to native navigation.
+    if(!sessionReady || !pageActive || loginBlocked || document.hidden || raw) return;
+    if(panel.hidden && keyboard.hidden && external.hidden && pad.hidden) return;
+    event.preventDefault();
+    cancelGesture();
+    releasePad();
+    if(!panel.hidden) {
+      if(['触控设置','手势帮助'].includes(panel.dataset.title)) openPanel('更多操作');
+      else {
+        panel.hidden=true;
+        refreshStatus=null;
+        layout();
+      }
+    } else if(!keyboard.hidden) {
+      closeKeyboard();
+      layout();
+    } else if(!external.hidden) stopExternal();
+    else if(!extra.hidden) fold.click();
+    else hidePad();
+  });
+
   function loginVisible() {
     for(const field of inputs) {
       // The form's show-password switch often changes the same input to text.

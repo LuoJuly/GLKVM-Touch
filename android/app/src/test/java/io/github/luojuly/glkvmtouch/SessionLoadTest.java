@@ -7,6 +7,33 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SessionLoadTest {
+    @Test public void pendingBackIsCoalescedAndCannotAffectAnotherPage() {
+        SessionLoad load = new SessionLoad();
+        int first = load.begin();
+        load.visible();
+        assertTrue(load.beginBack());
+        assertFalse(load.beginBack());
+        int second = load.begin();
+        assertTrue(load.beginBack());
+        assertFalse(load.finishBack(first));
+        assertTrue(load.finishBack(second));
+        assertFalse(load.finishBack(second));
+        assertTrue(load.beginBack());
+        assertTrue(load.finishBack(second));
+    }
+
+    @Test public void exitOrFailureInvalidatesAnOutstandingBackReply() {
+        for (boolean failure : new boolean[]{true, false}) {
+            SessionLoad load = new SessionLoad();
+            int token = load.begin();
+            assertTrue(load.beginBack());
+            if (failure) load.fail();
+            else load.close();
+            assertFalse(load.finishBack(token));
+            assertFalse(load.beginBack());
+        }
+    }
+
     @Test public void slowPageCanFinishWithoutReloading() {
         SessionLoad load = new SessionLoad();
         int token = load.begin();

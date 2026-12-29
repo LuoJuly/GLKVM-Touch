@@ -12,11 +12,13 @@ import java.nio.charset.StandardCharsets;
 /** The shared controls run entirely in JavaScript. No app object is exposed to a page. */
 final class ConsoleAssets {
     final byte[] practice;
+    final String back;
     private final String bridge;
     private final String controls;
 
     ConsoleAssets(AssetManager assets) throws IOException {
         practice = read(assets, "practice.html");
+        back = new String(read(assets, "console-back.js"), StandardCharsets.UTF_8);
         bridge = new String(read(assets, "bridge.js"), StandardCharsets.UTF_8);
         controls = new String(read(assets, "console.js"), StandardCharsets.UTF_8);
     }

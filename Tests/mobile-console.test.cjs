@@ -7,6 +7,7 @@ const path = require('node:path');
 const read = name => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
 const url = 'https://appassets.androidplatform.net/practice.html';
 const controls = read('shared/console.js');
+const backScript = read('shared/console-back.js');
 const practice = read('App/Resources/practice.html');
 // Mirror ConsoleAssets.adapt for the practice page only. No Android build or live account required.
 const bridge = read('App/Resources/bridge.js')
@@ -142,11 +143,62 @@ test('Android WebView controls on the intercepted practice page', {
       return [x, y];
     }, name);
     return {
-      page, center, touch, tap: async name => page.touchscreen.tap(...await center(name)),
+      page, center, touch, back: () => page.evaluate(backScript),
+      tap: async name => page.touchscreen.tap(...await center(name)),
       log: () => page.evaluate(() => window.commands.splice(0)),
       result: () => page.evaluate(() => document.body.dataset.result)
     };
   }
+
+  await t.test('Back dismisses one layer and releases a drag without clicking the desktop', async t => {
+    const {back, tap, touch, center, log} = await setup(t);
+    assert.equal(await back(),false);
+    await tap('虚拟鼠标'); await tap('展开鼠标'); await tap('远程键盘');
+    await tap('Ctrl');
+    assert.equal(await back(),true);
+    await touch('Start',await center('L'));
+    assert.equal(await back(),true);
+    await touch('End');
+    await center('展开鼠标');
+    assert.deepEqual(await log(),[{op:'down',button:0},{op:'up'}]);
+    assert.equal(await back(),true);
+    await center('虚拟鼠标');
+    assert.equal(await back(),false);
+    await tap('远程键盘'); await tap('a');
+    assert.deepEqual(await log(),[{op:'keys',codes:['KeyA']}]);
+  });
+
+  await t.test('Back returns to More, closes status and stops external keyboard capture',async t=>{
+    const {page,back,tap,log}=await setup(t);
+    await tap('更多操作'); await tap('触控设置');
+    assert.equal(await back(),true);
+    await tap('手势帮助');
+    assert.equal(await back(),true);
+    assert.equal(await back(),true);
+    assert.equal(await back(),false);
+    await tap('连接状态');
+    assert.equal(await back(),true);
+    await tap('更多操作'); await tap('外接键盘');
+    await page.keyboard.down('ControlLeft');
+    assert.equal(await back(),true);
+    await page.keyboard.up('ControlLeft'); await page.keyboard.press('a');
+    assert.deepEqual(await log(),[{op:'keyDown',button:224},{op:'keyUp',button:224}]);
+    assert.equal(await back(),false);
+  });
+
+  await t.test('Back leaves full web mode and login forms to native navigation',async t=>{
+    const {page,back,tap}=await setup(t,390,790,true);
+    await tap('更多操作'); await tap('显示完整网页');
+    assert.equal(await back(),false);
+    await tap('返回触控'); await tap('远程键盘');
+    await page.evaluate(()=>{
+      const field=document.createElement('input');
+      field.type='password';
+      document.body.append(field);
+    });
+    await page.waitForFunction(()=>controls.host.style.display==='none',null,{timeout:2500});
+    assert.equal(await back(),false);
+  });
 
   await t.test('all 26 letter keys have equal geometry and clear tap targets after rotation', async t => {
     const {page, tap, log} = await setup(t);
