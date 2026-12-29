@@ -9,24 +9,31 @@ final class CircleIconButton: UIButton {
         backgroundColor = .clear
         clipsToBounds = false
         visual.isUserInteractionEnabled = false
-        visual.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+        visual.backgroundColor = ThemePalette.floatingButton
         visual.layer.cornerCurve = .circular
         visual.layer.borderWidth = 0.7
-        visual.layer.borderColor = UIColor.white.withAlphaComponent(0.23).cgColor
+        updateBorder()
         addSubview(visual)
         icon.contentMode = .scaleAspectFit
         icon.layer.shadowColor = UIColor.black.cgColor
-        icon.layer.shadowOpacity = 0.48
+        icon.layer.shadowOpacity = 0.16
         icon.layer.shadowRadius = 1.5
         icon.layer.shadowOffset = CGSize(width: 0, height: 1)
         icon.isUserInteractionEnabled = false
         visual.addSubview(icon)
     }
     required init?(coder: NSCoder) { fatalError() }
-    override var isHighlighted: Bool {
-        didSet { visual.backgroundColor = UIColor.black.withAlphaComponent(isHighlighted ? 0.72 : 0.48) }
+    private func updateBorder() {
+        visual.layer.borderColor = ThemePalette.text.resolvedColor(with: traitCollection).withAlphaComponent(0.16).cgColor
     }
-    func setSymbol(_ name: String, tint: UIColor = .white, pointSize: CGFloat = 16, weight: UIImage.SymbolWeight = .medium) {
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        updateBorder()
+    }
+    override var isHighlighted: Bool {
+        didSet { visual.backgroundColor = isHighlighted ? ThemePalette.floatingButtonPressed : ThemePalette.floatingButton }
+    }
+    func setSymbol(_ name: String, tint: UIColor = ThemePalette.text, pointSize: CGFloat = 16, weight: UIImage.SymbolWeight = .medium) {
         icon.image = UIImage(systemName: name,
                              withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight))
         icon.tintColor = tint
@@ -87,7 +94,7 @@ final class PointerTools: UIView {
         frame = area
         reserved = menu.offsetBy(dx: -area.minX, dy: -area.minY)
         lockButton.setSymbol(locked ? "lock.fill" : "lock.open",
-                             tint: locked ? UIColor(rgb: 0xA9C8FF) : .white, pointSize: 18)
+                             tint: locked ? ThemePalette.accentStrong : ThemePalette.text, pointSize: 18)
         lockButton.accessibilityLabel = "显示锁定"
         lockButton.accessibilityValue = locked ? "已锁定" : "已解锁"
         lockButton.accessibilityHint = locked ? "轻点解锁，拖动调整位置" : "轻点锁定，拖动调整位置"
@@ -266,7 +273,7 @@ final class LiveFloatingControl: UIView {
     }
     private func updateToggleAppearance() {
         toggleButton.setSymbol(isExpanded ? "xmark" : "slider.horizontal.3",
-                               tint: isExpanded ? .white : UIColor(rgb: 0xA9C8FF),
+                               tint: isExpanded ? ThemePalette.text : ThemePalette.accentStrong,
                                pointSize: 16, weight: .semibold)
         toggleButton.accessibilityLabel = isExpanded ? "收起更多操作" : "展开更多操作"
     }

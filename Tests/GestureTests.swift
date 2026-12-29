@@ -201,6 +201,18 @@ final class GestureTests: XCTestCase {
         XCTAssertGreaterThan(lb, db)
     }
 
+    func testFloatingButtonUsesTranslucentWhiteByDayAndInkAtNight() {
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            let base = UIColor(rgb: style == .light ? 0xFFFFFF : 0x1A202B)
+            let idle = ThemePalette.floatingButton.resolvedColor(with: traits)
+            let pressed = ThemePalette.floatingButtonPressed.resolvedColor(with: traits)
+            XCTAssertEqual(idle, base.withAlphaComponent(0.62))
+            XCTAssertEqual(pressed, base.withAlphaComponent(0.84))
+            XCTAssertEqual(ThemePalette.text.resolvedColor(with: traits).cgColor.alpha, 1)
+        }
+    }
+
     func testGestureHelpModesAssetCardsAndTabs() throws {
         let normal = LockedGestureGuideController(mode: .normal)
         normal.loadViewIfNeeded()

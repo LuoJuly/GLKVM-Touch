@@ -670,8 +670,8 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         dockButton.accessibilityLabel = "收回虚拟鼠标到侧边"
         dockButton.setImage(UIImage(systemName: "xmark.circle.fill",
                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 23)), for: .normal)
-        dockButton.tintColor = .white
-        dockButton.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+        dockButton.tintColor = ThemePalette.text
+        dockButton.backgroundColor = ThemePalette.floatingButton
         dockButton.layer.cornerRadius = 18
         dockButton.addAction(UIAction { [weak self] _ in self?.onDock?() }, for: .touchUpInside)
         controller.addSubview(dockButton)

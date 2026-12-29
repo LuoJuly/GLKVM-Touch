@@ -63,6 +63,8 @@ enum ThemePalette {
     static let success = dynamic(light: 0x0E9F6E, dark: 0x38D39F)
     static let scrim = dynamic(light: 0x0B1220, dark: 0x000000)
     static let overlay = dynamic(light: 0xFFFFFF, dark: 0x1A202B)
+    static let floatingButton = overlay.withAlphaComponent(0.62)
+    static let floatingButtonPressed = overlay.withAlphaComponent(0.84)
     static let key = dynamic(light: 0xFFFFFF, dark: 0x222B3B)
     static let keyText = dynamic(light: 0x172033, dark: 0xF2F5FA)
 }
