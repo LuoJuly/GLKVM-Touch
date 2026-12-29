@@ -207,7 +207,7 @@ final class GestureTests: XCTestCase {
         XCTAssertTrue(labels(in: normal.view).contains("手势帮助"))
         XCTAssertNotNil(findView(UIButton.self, id: "lockedGuideClose", in: normal.view))
         let normalMode = try XCTUnwrap(findView(UISegmentedControl.self, id: "gestureHelpMode", in: normal.view))
-        XCTAssertEqual(normalMode.numberOfSegments, 2)
+        XCTAssertEqual(normalMode.numberOfSegments, 3)
         XCTAssertEqual(normalMode.selectedSegmentIndex, 0)
         for index in 0..<8 {
             let card = findView(UIView.self, id: "gestureGuideCard\(index)", in: normal.view)
@@ -217,13 +217,21 @@ final class GestureTests: XCTestCase {
             XCTAssertNotNil(findView(GestureIllustrationView.self, id: "gestureDiagram-\(index)", in: normal.view))
         }
         XCTAssertTrue(labels(in: normal.view).contains { $0.contains("三指拖动") })
+        XCTAssertTrue(labels(in: normal.view).contains("单指长按或双指轻点"))
+        normalMode.selectedSegmentIndex = 2
+        normalMode.sendActions(for: .valueChanged)
+        let diagram = try XCTUnwrap(findView(MouseGuideView.self, id: "mouseGuide", in: normal.view))
+        let preview = try XCTUnwrap(findView(Trackpad.self, id: "trackpad", in: diagram))
+        XCTAssertTrue(preview.expanded)
+        XCTAssertFalse(preview.isUserInteractionEnabled)
+        XCTAssertTrue(labels(in: diagram).contains("变速滚轮"))
 
         let guide = LockedGestureGuideController(mode: .locked)
         guide.loadViewIfNeeded()
         XCTAssertTrue(labels(in: guide.view).contains("手势帮助"))
         XCTAssertNotNil(findView(UIButton.self, id: "lockedGuideClose", in: guide.view))
         let mode = try XCTUnwrap(findView(UISegmentedControl.self, id: "gestureHelpMode", in: guide.view))
-        XCTAssertEqual(mode.numberOfSegments, 2)
+        XCTAssertEqual(mode.numberOfSegments, 3)
         XCTAssertEqual(mode.selectedSegmentIndex, 1)
         for index in 0..<8 {
             let card = findView(UIView.self, id: "lockedGuideCard\(index)", in: guide.view)

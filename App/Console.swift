@@ -107,6 +107,7 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     var relayRefresh: ((URL, @escaping (Result<URL, CloudRelayRefreshError>) -> Void) -> Void)?
     var relayRefreshCancel: (() -> Void)?
     private var prefersFullWebPage = false
+    private var nativeViewOptions = DesktopViewOptions()
     private var zoom: CGFloat = 1
     private var pan: CGPoint = .zero
     private var desktopApplied = false
@@ -184,6 +185,32 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         return NativeVideoSettingsServices(
             transportLabel: transportLabel,
             sourceResolution: source,
+            viewOptions: nativeViewOptions,
+            updateView: { [weak self, weak session] options in
+                guard let self, let session, self.nativeSession === session,
+                      self.isNativeTransport, self.isDesktopActive else { return false }
+                self.nativeViewOptions = options
+                self.zoom = 1
+                self.pan = .zero
+                self.refreshPresentation(notify: true)
+                return true
+            },
+            loadPrivacy: { [weak self, weak session] in
+                guard let self, let session, let client = self.settingsClient(for: session) else {
+                    return .failure(.stale)
+                }
+                let result = await client.loadScreenPrivacy()
+                guard self.settingsClient(for: session) === client else { return .failure(.stale) }
+                return result
+            },
+            applyPrivacy: { [weak self, weak session] enabled in
+                guard let self, let session, let client = self.settingsClient(for: session) else {
+                    return .failure(.stale)
+                }
+                let result = await client.applyScreenPrivacy(enabled)
+                guard self.settingsClient(for: session) === client else { return .failure(.stale) }
+                return result
+            },
             loadStreamer: { [weak self, weak session] in
                 guard let self, let session, let client = self.settingsClient(for: session) else {
                     return .failure(.stale)
@@ -1335,8 +1362,11 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
     private func currentDesktopLayout() -> DesktopPresentation? {
         if isNativeTransport {
             guard let bounds = nativeBounds else { return nil }
+            let scale = max(1, container.traitCollection.displayScale)
+            let points = nativeSourceSize.map { CGSize(width: $0.width / scale, height: $0.height / scale) }
             let layout = DesktopPresentation(rawBounds: bounds, viewSize: container.bounds.size,
-                                             zoom: zoom, pan: pan)
+                                             zoom: zoom, pan: pan, options: nativeViewOptions,
+                                             sourcePointSize: points)
             return layout.isValid ? layout : nil
         }
         guard let web = page, let surface = surfaces[ObjectIdentifier(web)] else { return nil }

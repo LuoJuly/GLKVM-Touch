@@ -6,6 +6,40 @@ final class DesktopPresentationTests: XCTestCase {
     private let viewSize = CGSize(width: 400, height: 600)
     private let rawBounds = CGRect(x: 0.1, y: 0.2, width: 0.8, height: 0.5)
 
+    func testRotationCoordinatesAndPinchAnchors() throws {
+        for (angle, origin) in zip(DesktopViewOptions.Rotation.allCases,
+                                   [CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]) {
+            let options = DesktopViewOptions(rotation: angle)
+            let layout = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize, options: options)
+            let rect = layout.displayedRect
+            let first = layout.containerPoint(forHost: layout.rawRect.origin)
+            XCTAssertEqual(first.x, rect.minX + rect.width * origin.x, accuracy: 0.001)
+            XCTAssertEqual(first.y, rect.minY + rect.height * origin.y, accuracy: 0.001)
+            let point = CGPoint(x: rect.midX + 25, y: rect.midY - 30)
+            let host = layout.inverseHost(point)
+            let anchor = layout.anchored(hostPoint: host, at: point, zoom: 3)
+            let zoomed = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize,
+                                              zoom: anchor.zoom, pan: anchor.pan, options: options)
+            let remote = try XCTUnwrap(NativeGeometry.remotePoint(
+                forContainerNormalized: CGPoint(x: point.x / viewSize.width, y: point.y / viewSize.height),
+                layout: zoomed, containerSize: viewSize))
+            XCTAssertEqual(remote.x, (host.x - layout.rawRect.minX) / layout.rawRect.width, accuracy: 0.0001)
+            XCTAssertEqual(remote.y, (host.y - layout.rawRect.minY) / layout.rawRect.height, accuracy: 0.0001)
+        }
+    }
+
+    func testQualityCapsUpscalingAndOriginalPixelsCanPan() {
+        let small = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize,
+            options: DesktopViewOptions(mode: .quality), sourcePointSize: CGSize(width: 160, height: 150))
+        XCTAssertEqual(small.displayedSize, CGSize(width: 160, height: 150))
+        let large = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize,
+            options: DesktopViewOptions(rotation: .right, mode: .original),
+            sourcePointSize: CGSize(width: 960, height: 900))
+        XCTAssertEqual(large.displayedSize, CGSize(width: 900, height: 960))
+        XCTAssertEqual(large.panLimit, CGPoint(x: 250, y: 180))
+        XCTAssertEqual(large.normalizedBounds, CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+
     func testAspectFitCentersRawDesktopAndMasksOnlySourceRect() {
         let layout = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize)
         XCTAssertTrue(layout.isValid)

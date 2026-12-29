@@ -1382,10 +1382,21 @@ final class NativeWebRTCSession {
             return
         }
         let center = CGPoint(x: min(1, max(0, nx)), y: min(1, max(0, ny)))
+        let show: (UIImage?) -> Void = { image in
+            guard let image, let cgImage = image.cgImage else { completion(image); return }
+            let orientation: UIImage.Orientation
+            switch layout.options.rotation {
+            case .upright: completion(image); return
+            case .right: orientation = .right
+            case .inverted: orientation = .down
+            case .left: orientation = .left
+            }
+            completion(UIImage(cgImage: cgImage, scale: image.scale, orientation: orientation))
+        }
         if activeTransport == .directH264, let direct {
-            direct.snapshot(centerNormalized: center, completion: completion)
+            direct.snapshot(centerNormalized: center, completion: show)
         } else if activeTransport == .webRTC, let peer {
-            peer.snapshot(centerNormalized: center, completion: completion)
+            peer.snapshot(centerNormalized: center, completion: show)
         } else {
             completion(nil)
         }

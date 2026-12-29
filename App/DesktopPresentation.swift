@@ -1,5 +1,36 @@
 import UIKit
 
+struct DesktopViewOptions: Equatable {
+    enum Rotation: Int, CaseIterable {
+        case upright = 0, right = 90, inverted = 180, left = 270
+
+        var swapsAxes: Bool { self == .right || self == .left }
+
+        // Exact quarter turns keep the edges aligned under repeated zoom and pan.
+        var transform: CGAffineTransform {
+            switch self {
+            case .upright: return .identity
+            case .right: return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+            case .inverted: return CGAffineTransform(scaleX: -1, y: -1)
+            case .left: return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+            }
+        }
+    }
+    enum Mode: String, CaseIterable {
+        case adaptive = "自适应", quality = "最佳画质", original = "原始像素"
+
+        var hint: String {
+            switch self {
+            case .adaptive: return "等比缩放，完整显示桌面。"
+            case .quality: return "完整显示桌面，小画面不放大超过原始像素。"
+            case .original: return "一个视频像素对应一个屏幕像素。超出屏幕时，可在常规模式下三指平移。"
+            }
+        }
+    }
+    var rotation: Rotation = .upright
+    var mode: Mode = .adaptive
+}
+
 struct DesktopPresentation: Equatable {
     static let minZoom: CGFloat = 1
     static let maxZoom: CGFloat = 8
@@ -7,12 +38,17 @@ struct DesktopPresentation: Equatable {
     let viewSize: CGSize
     let zoom: CGFloat
     let pan: CGPoint
+    let options: DesktopViewOptions
+    let sourcePointSize: CGSize?
 
-    init(rawBounds: CGRect, viewSize: CGSize, zoom: CGFloat = 1, pan: CGPoint = .zero) {
+    init(rawBounds: CGRect, viewSize: CGSize, zoom: CGFloat = 1, pan: CGPoint = .zero,
+         options: DesktopViewOptions = DesktopViewOptions(), sourcePointSize: CGSize? = nil) {
         self.rawBounds = rawBounds
         self.viewSize = viewSize
         self.zoom = Self.clampZoom(zoom)
         self.pan = pan
+        self.options = options
+        self.sourcePointSize = sourcePointSize
     }
 
     static func clampZoom(_ value: CGFloat) -> CGFloat {
@@ -35,15 +71,24 @@ struct DesktopPresentation: Equatable {
     var rawCenter: CGPoint { CGPoint(x: rawRect.midX, y: rawRect.midY) }
     var viewCenter: CGPoint { CGPoint(x: viewSize.width / 2, y: viewSize.height / 2) }
 
+    private var orientedSize: CGSize {
+        let size = rawRect.size
+        return options.rotation.swapsAxes ? CGSize(width: size.height, height: size.width) : size
+    }
+
     var fitScale: CGFloat {
         guard isValid else { return 1 }
-        let r = rawRect
-        return min(viewSize.width / r.width, viewSize.height / r.height)
+        let size = orientedSize
+        let fit = min(viewSize.width / size.width, viewSize.height / size.height)
+        guard options.mode != .adaptive, let source = sourcePointSize,
+              source.width.isFinite, source.height.isFinite, source.width > 0, source.height > 0 else { return fit }
+        let original = min(source.width / rawRect.width, source.height / rawRect.height)
+        return options.mode == .quality ? min(fit, original) : original
     }
 
     var displayScale: CGFloat { fitScale * zoom }
     var displayedSize: CGSize {
-        let r = rawRect
+        let r = orientedSize
         return CGSize(width: r.width * displayScale, height: r.height * displayScale)
     }
 
@@ -90,13 +135,11 @@ struct DesktopPresentation: Equatable {
         return CGRect(x: x, y: y, width: max(0, width), height: max(0, height))
     }
 
-    var hostTransform: CGAffineTransform { CGAffineTransform(scaleX: displayScale, y: displayScale) }
+    var hostTransform: CGAffineTransform {
+        options.rotation.transform.scaledBy(x: displayScale, y: displayScale)
+    }
     var hostCenter: CGPoint {
-        let scale = displayScale
-        let raw = rawCenter
-        let view = viewCenter
-        let display = displayCenter
-        return CGPoint(x: display.x - scale * (raw.x - view.x), y: display.y - scale * (raw.y - view.y))
+        containerPoint(forHost: viewCenter)
     }
 
     var maskFrame: CGRect { rawRect }
@@ -105,8 +148,8 @@ struct DesktopPresentation: Equatable {
         guard displayScale > 0, displayScale.isFinite else { return rawCenter }
         let raw = rawCenter
         let center = displayCenter
-        return CGPoint(x: raw.x + (point.x - center.x) / displayScale,
-                       y: raw.y + (point.y - center.y) / displayScale)
+        let delta = CGPoint(x: point.x - center.x, y: point.y - center.y).applying(hostTransform.inverted())
+        return CGPoint(x: raw.x + delta.x, y: raw.y + delta.y)
     }
 
     func inverseNormalized(_ point: CGPoint) -> CGPoint {
@@ -118,9 +161,8 @@ struct DesktopPresentation: Equatable {
     func containerPoint(forHost host: CGPoint) -> CGPoint {
         let center = displayCenter
         let raw = rawCenter
-        let scale = displayScale
-        return CGPoint(x: center.x + scale * (host.x - raw.x),
-                       y: center.y + scale * (host.y - raw.y))
+        let delta = CGPoint(x: host.x - raw.x, y: host.y - raw.y).applying(hostTransform)
+        return CGPoint(x: center.x + delta.x, y: center.y + delta.y)
     }
 
     func clampPointToClipped(_ point: CGPoint) -> CGPoint {
@@ -137,12 +179,11 @@ struct DesktopPresentation: Equatable {
 
     func anchored(hostPoint: CGPoint, at point: CGPoint, zoom newZoom: CGFloat) -> (zoom: CGFloat, pan: CGPoint) {
         let z = Self.clampZoom(newZoom)
-        let base = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize, zoom: z, pan: .zero)
+        let base = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize, zoom: z,
+                                       options: options, sourcePointSize: sourcePointSize)
         guard base.isValid, base.displayScale > 0 else { return (z, .zero) }
-        let half = base.viewCenter
-        let raw = base.rawCenter
-        let target = CGPoint(x: point.x - half.x - base.displayScale * (hostPoint.x - raw.x),
-                             y: point.y - half.y - base.displayScale * (hostPoint.y - raw.y))
+        let projected = base.containerPoint(forHost: hostPoint)
+        let target = CGPoint(x: point.x - projected.x, y: point.y - projected.y)
         return (z, base.clampedPan(target))
     }
 
@@ -153,7 +194,8 @@ struct DesktopPresentation: Equatable {
             effectivePan.x, effectivePan.y, displayScale,
             normalizedBounds.minX, normalizedBounds.minY, normalizedBounds.width, normalizedBounds.height
         ]
-        return values.map { String(format: "%.4f", Double($0)) }.joined(separator: ",")
+        return "\(options.rotation.rawValue)|\(options.mode.rawValue)|" +
+            values.map { String(format: "%.4f", Double($0)) }.joined(separator: ",")
     }
 }
 
@@ -179,7 +221,7 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
     private let tap = UITapGestureRecognizer()
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
-    private let longPress = UILongPressGestureRecognizer()
+    private let longPress = DesktopPressRecognizer(target: nil, action: nil)
     private var pinchActive = false
     private var threeFingerActive = false
     private var scrollActive = false
@@ -200,10 +242,9 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(doubleTap)
         tap.require(toFail: doubleTap)
         longPress.addTarget(self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.38
-        longPress.allowableMovement = 8
         addGestureRecognizer(longPress)
         tap.require(toFail: longPress)
+        doubleTap.require(toFail: longPress)
         twoFingerTap.addTarget(self, action: #selector(handleTwoFingerTap(_:)))
         twoFingerTap.numberOfTapsRequired = 1
         twoFingerTap.numberOfTouchesRequired = 2
@@ -264,11 +305,13 @@ final class DesktopTouchOverlay: UIView, UIGestureRecognizerDelegate {
         onDoubleTap?(gesture.location(in: self))
     }
 
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        let point = gesture.location(in: self)
+    @objc private func handleLongPress(_ gesture: DesktopPressRecognizer) {
         switch gesture.state {
-        case .began: onLongPressBegan?(point)
-        case .changed: onLongPressMoved?(point)
+        case .began:
+            onLongPressBegan?(gesture.origin)
+            onLongPressMoved?(gesture.point)
+        case .changed: onLongPressMoved?(gesture.point)
+        case .ended where !gesture.dragging: onTwoFingerTap?(gesture.origin)
         case .ended, .cancelled, .failed: onLongPressEnded?()
         default: break
         }

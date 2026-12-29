@@ -796,6 +796,47 @@ final class DeviceAuthTests: XCTestCase {
         return block.map { String(format: "%02x", $0) }.joined()
     }
 
+    func testPrivacyReadbackAndRestorePolicyPreservation() async throws {
+        let local = try XCTUnwrap(URL(string: "https://192.168.1.20:8443"))
+        let endpoint = try XCTUnwrap(NativeEndpoint.make(local: local, relay: nil))
+        var privacy = false
+        var mismatch = false
+        let transport = FakeDeviceTransport { request in
+            let url = try XCTUnwrap(request.url)
+            if url.path == "/api/auth/login" {
+                return (try jsonData(["ok": true, "result": ["token": "settings-token"]]), try makeResponse(request, 200))
+            }
+            XCTAssertEqual(request.value(forHTTPHeaderField: "token"), "settings-token")
+            if request.httpMethod == "POST" {
+                XCTAssertEqual(url.path, "/api/system/set_param")
+                XCTAssertNil(request.httpBody)
+                XCTAssertTrue(["privacy_enable=true", "privacy_enable=false"].contains(url.query ?? ""))
+                privacy = url.query == "privacy_enable=true"
+            } else {
+                XCTAssertEqual(url.path, "/api/system/get_param")
+                XCTAssertNil(url.query)
+            }
+            let value = mismatch && request.httpMethod == "GET" ? !privacy : privacy
+            return (try jsonData(["ok": true, "result": ["success": true, "privacy_enable": value,
+                                                        "privacy_restore": true]]), try makeResponse(request, 200))
+        }
+        let client = NativeKVMDClient(endpoint: endpoint, transport: transport)
+        _ = try await client.login(password: "pw")
+        let initial = await client.loadScreenPrivacy()
+        XCTAssertFalse(try initial.get())
+        let enabled = await client.applyScreenPrivacy(true)
+        XCTAssertTrue(try enabled.get())
+        let disabled = await client.applyScreenPrivacy(false)
+        XCTAssertFalse(try disabled.get())
+        mismatch = true
+        let rejected = await client.applyScreenPrivacy(true)
+        XCTAssertEqual(rejected, .failure(.notApplied))
+        for json in [#"{"ok":false}"#, #"{"result":{"success":true}}"#,
+                     #"{"success":true,"privacy_enable":1}"#, #"{"success":false,"privacy_enable":true}"#] {
+            XCTAssertThrowsError(try NativeVideoSettingsParser.parsePrivacy(data: Data(json.utf8), statusCode: 200))
+        }
+    }
+
     func testNativeSessionSettingsAPIReusesAuthenticatedSameOriginRoutingAndVerifiesApply() async throws {
         let local = try XCTUnwrap(URL(string: "https://192.168.1.20:8443"))
         let endpoint = try XCTUnwrap(NativeEndpoint.make(local: local, relay: nil))

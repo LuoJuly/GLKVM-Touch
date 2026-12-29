@@ -361,7 +361,7 @@ final class LockedTouchSurface: UIView {
 }
 
 enum GestureHelpMode: Equatable {
-    case normal, locked
+    case normal, locked, mouse
 }
 
 enum GestureMotif: Equatable {
@@ -547,7 +547,7 @@ final class LockedGestureGuideController: UIViewController {
         let hint: String
         let diagram: GestureDiagram
     }
-    private let modeControl = UISegmentedControl(items: ["常规操作", "锁定显示"])
+    private let modeControl = UISegmentedControl(items: ["常规操作", "锁定显示", "虚拟鼠标"])
     private let noteLabel = UILabel()
     private let gridStack = UIStackView()
     private let scroll = UIScrollView()
@@ -556,8 +556,8 @@ final class LockedGestureGuideController: UIViewController {
     private let normalCards: [Card] = [
         Card(title: "鼠标左键", gesture: "单指轻点", hint: "轻点", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .tap)),
         Card(title: "鼠标双击", gesture: "快速轻点两次", hint: "两次左击", diagram: GestureDiagram(cell: 0, fingers: [0], motif: .doubleTap)),
-        Card(title: "鼠标右键", gesture: "双指轻点", hint: "按钮 2", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .tap)),
-        Card(title: "按住拖动", gesture: "单指长按后移动", hint: "约 0.38 秒", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .drag)),
+        Card(title: "鼠标右键", gesture: "单指长按或双指轻点", hint: "长按后原地松开", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .tap)),
+        Card(title: "框选或拖动", gesture: "单指短按后移动", hint: "停约 0.16 秒再拖动", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .drag)),
         Card(title: "指针移动", gesture: "单指滑动", hint: "相对移动", diagram: GestureDiagram(cell: 5, fingers: [0], motif: .move)),
         Card(title: "滚轮滚动", gesture: "双指平行滑动", hint: "上下 / 左右", diagram: GestureDiagram(cell: 1, fingers: [0, 1], motif: .scroll)),
         Card(title: "缩放视图", gesture: "双指捏合或张开", hint: "仅本地视图", diagram: GestureDiagram(cell: 4, fingers: [0, 1], motif: .pinch)),
@@ -635,7 +635,7 @@ final class LockedGestureGuideController: UIViewController {
             close.centerYAnchor.constraint(equalTo: header.centerYAnchor)
         ])
         stack.addArrangedSubview(header)
-        modeControl.selectedSegmentIndex = currentMode == .locked ? 1 : 0
+        modeControl.selectedSegmentIndex = currentMode == .mouse ? 2 : (currentMode == .locked ? 1 : 0)
         modeControl.accessibilityIdentifier = "gestureHelpMode"
         modeControl.accessibilityLabel = "手势模式"
         modeControl.selectedSegmentTintColor = ThemePalette.accent
@@ -678,18 +678,27 @@ final class LockedGestureGuideController: UIViewController {
     }
 
     private func modeChanged() {
-        currentMode = modeControl.selectedSegmentIndex == 1 ? .locked : .normal
+        switch modeControl.selectedSegmentIndex {
+        case 1: currentMode = .locked
+        case 2: currentMode = .mouse
+        default: currentMode = .normal
+        }
         rebuildCards()
         scroll.setContentOffset(.zero, animated: false)
     }
 
     private func rebuildCards() {
         guard isViewLoaded else { return }
+        gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if currentMode == .mouse {
+            noteLabel.text = "在触控板模式下，轻点箭头展开鼠标按键。"
+            gridStack.addArrangedSubview(MouseGuideView(leftHanded: UserDefaults.standard.bool(forKey: "trackpadLeftHanded")))
+            return
+        }
         let locked = currentMode == .locked
         noteLabel.text = locked
             ? "仅在「锁定显示」模式生效，默认关闭；本地缩放与平移会冻结。\nWindows 映射取决于系统与应用支持，建议横屏使用。"
             : "常规模式：捏合与三指拖动只改变本地视图，不会发送 Windows 组合键。\n可在悬浮菜单开启「锁定显示模式」，随后查看锁定手势。"
-        gridStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let cards = locked ? lockedCards : normalCards
         var index = 0
         while index < cards.count {

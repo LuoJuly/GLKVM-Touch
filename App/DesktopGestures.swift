@@ -1,6 +1,64 @@
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
+enum DesktopPressRules {
+    static let dragDelay: TimeInterval = 0.16
+    static let rightClickDelay: TimeInterval = 0.38
+    static let slop: CGFloat = 5
+}
+
+// A still finger never presses the left button. Only movement after a short
+// pause commits to dragging, leaving immediate swipes to the trackpad.
+final class DesktopPressRecognizer: UIGestureRecognizer {
+    private(set) var origin = CGPoint.zero
+    private(set) var point = CGPoint.zero
+    private(set) var dragging = false
+    private var start: TimeInterval?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard start == nil, touches.count == 1, let touch = touches.first else {
+            state = dragging ? .cancelled : .failed
+            return
+        }
+        origin = touch.location(in: view)
+        point = origin
+        start = touch.timestamp
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let start, let touch = touches.first else { return }
+        point = touch.location(in: view)
+        if dragging {
+            state = .changed
+        } else if hypot(point.x - origin.x, point.y - origin.y) >= DesktopPressRules.slop {
+            guard touch.timestamp - start >= DesktopPressRules.dragDelay else {
+                state = .failed
+                return
+            }
+            dragging = true
+            state = .began
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let start, let touch = touches.first else { return }
+        let end = touch.location(in: view)
+        let heldStill = touch.timestamp - start >= DesktopPressRules.rightClickDelay &&
+            hypot(end.x - origin.x, end.y - origin.y) < DesktopPressRules.slop
+        state = dragging || heldStill ? .ended : .failed
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        state = dragging ? .cancelled : .failed
+    }
+
+    override func reset() {
+        super.reset()
+        start = nil
+        dragging = false
+    }
+}
+
 struct DesktopWheelTracker {
     static let pointsPerStep: CGFloat = 24
     static let maxStepsPerEvent = 8

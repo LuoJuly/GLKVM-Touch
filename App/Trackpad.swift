@@ -179,6 +179,7 @@ final class ThumbMovePad: UIControl {
     var onDrag: ((CGPoint, TimeInterval) -> Void)?
     var onDragEnded: (() -> Void)?
     var onTap: ((Int) -> Void)?
+    var onRightClick: (() -> Void)?
     var onLongPressBegan: (() -> Void)?
     var onLongPressMoved: ((CGPoint, TimeInterval) -> Void)?
     var onLongPressEnded: (() -> Void)?
@@ -187,8 +188,7 @@ final class ThumbMovePad: UIControl {
     private var lastPoint = CGPoint.zero
     private var moved = false
     private var longPressed = false
-    private var longPressWork: DispatchWorkItem?
-    private let dragThreshold: CGFloat = 3
+    private var touchStart: TimeInterval = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -199,6 +199,7 @@ final class ThumbMovePad: UIControl {
         isAccessibilityElement = true
         accessibilityIdentifier = "trackpadMovePad"
         accessibilityLabel = "移动和点击"
+        accessibilityHint = "直接拖动移动指针，短按后拖动框选，原地长按松开右击"
         accessibilityTraits = [.button]
     }
 
@@ -247,11 +248,6 @@ final class ThumbMovePad: UIControl {
         setNeedsDisplay()
     }
 
-    private func cancelLongPress() {
-        longPressWork?.cancel()
-        longPressWork = nil
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
         isTrackingTouch = true
@@ -260,14 +256,7 @@ final class ThumbMovePad: UIControl {
         longPressed = false
         isHighlighted = true
         onDragBegan?()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.isTrackingTouch, !self.moved, !self.longPressed else { return }
-            self.longPressed = true
-            self.onLongPressBegan?()
-            self.setNeedsDisplay()
-        }
-        longPressWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+        touchStart = touch.timestamp
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -275,13 +264,14 @@ final class ThumbMovePad: UIControl {
         let point = stationary(touch)
         let delta = CGPoint(x: point.x - lastPoint.x, y: point.y - lastPoint.y)
         if !moved {
-            guard hypot(delta.x, delta.y) >= dragThreshold else { return }
+            guard hypot(delta.x, delta.y) >= DesktopPressRules.slop else { return }
             moved = true
             lastPoint = point
+            longPressed = touch.timestamp - touchStart >= DesktopPressRules.dragDelay
             if longPressed {
+                onLongPressBegan?()
                 onLongPressMoved?(delta, touch.timestamp)
             } else {
-                cancelLongPress()
                 onDrag?(delta, touch.timestamp)
             }
             setNeedsDisplay()
@@ -299,8 +289,12 @@ final class ThumbMovePad: UIControl {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isTrackingTouch else { return }
-        if !longPressed && !moved {
-            onTap?(1)
+        if !moved, let touch = touches.first {
+            let end = stationary(touch)
+            if hypot(end.x - lastPoint.x, end.y - lastPoint.y) < DesktopPressRules.slop {
+                if touch.timestamp - touchStart >= DesktopPressRules.rightClickDelay { onRightClick?() }
+                else { onTap?(1) }
+            }
         }
         finishTracking()
     }
@@ -316,7 +310,6 @@ final class ThumbMovePad: UIControl {
     private func finishTracking() {
         guard isTrackingTouch else { return }
         isTrackingTouch = false
-        cancelLongPress()
         isHighlighted = false
         if longPressed {
             longPressed = false
@@ -572,7 +565,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
     private let singleTap = UITapGestureRecognizer()
     private let doubleTap = UITapGestureRecognizer()
     private let twoFingerTap = UITapGestureRecognizer()
-    private let longPress = UILongPressGestureRecognizer()
+    private let longPress = DesktopPressRecognizer(target: nil, action: nil)
     private var wheelTracker = DesktopWheelTracker()
     private var wheelActive = false
 
@@ -666,6 +659,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         }
         movePad.onDragEnded = { [weak self] in self?.endPadTouch() }
         movePad.onTap = { [weak self] count in self?.handleTap(double: count > 1) }
+        movePad.onRightClick = { [weak self] in self?.onRightClick?() }
         movePad.onLongPressBegan = { [weak self] in
             guard let self else { return }
             self.beginLongPress(at: self.pointerLocation?() ?? self.bounds.center)
@@ -746,10 +740,9 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(twoFingerTap)
         singleTap.require(toFail: twoFingerTap)
         longPress.addTarget(self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.38
-        longPress.allowableMovement = 8
         longPress.delegate = self
         addGestureRecognizer(longPress)
+        relativePan.require(toFail: longPress)
         singleTap.require(toFail: longPress)
         doubleTap.require(toFail: longPress)
     }
@@ -894,6 +887,16 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             cancelIdleFold()
         }
         resetLayout()
+    }
+
+    // An inert instance in the help sheet shares the real controller's layout.
+    func configureGuide(leftHanded: Bool) {
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        self.leftHanded = leftHanded
+        expanded = true
+        updateExpandButton()
+        layoutController()
     }
 
     private func resetLayout() {
@@ -1116,11 +1119,13 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         onRightClick?()
     }
 
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        let point = gesture.location(in: self)
+    @objc private func handleLongPress(_ gesture: DesktopPressRecognizer) {
         switch gesture.state {
-        case .began: beginLongPress(at: point)
-        case .changed: moveLongPress(to: point, timestamp: ProcessInfo.processInfo.systemUptime)
+        case .began:
+            beginLongPress(at: gesture.origin)
+            moveLongPress(to: gesture.point)
+        case .changed: moveLongPress(to: gesture.point)
+        case .ended where !gesture.dragging: onRightClick?()
         case .ended, .cancelled, .failed: endLongPress(cancelled: gesture.state != .ended)
         default: break
         }

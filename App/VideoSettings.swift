@@ -227,6 +227,14 @@ enum NativeVideoSettingsParser {
         return object
     }
 
+    static func parsePrivacy(data: Data, statusCode: Int) throws -> Bool {
+        let result = try unwrapResult(data, statusCode: statusCode)
+        guard result["success"] as? Bool == true else { throw NativeVideoSettingsError.rejected }
+        guard let flag = result["privacy_enable"] as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw NativeVideoSettingsError.unavailable }
+        return flag.boolValue
+    }
+
     static func parseStreamer(data: Data, statusCode: Int) throws -> NativeVideoStreamerState {
         let result = try unwrapResult(data, statusCode: statusCode)
         guard let featuresRaw = dict(result["features"]),
@@ -470,6 +478,32 @@ extension NativeKVMDClient {
         return .unavailable
     }
 
+    func loadScreenPrivacy() async -> Result<Bool, NativeVideoSettingsError> {
+        do {
+            let response = try await authenticatedAPI(method: "GET", path: "/api/system/get_param")
+            return .success(try NativeVideoSettingsParser.parsePrivacy(data: response.data,
+                                                                        statusCode: response.statusCode))
+        } catch {
+            return .failure(mapSettingsError(error))
+        }
+    }
+
+    func applyScreenPrivacy(_ enabled: Bool) async -> Result<Bool, NativeVideoSettingsError> {
+        do {
+            // Do not modify the device's restore policy or unrelated system parameters.
+            let query = [URLQueryItem(name: "privacy_enable", value: enabled ? "true" : "false")]
+            let response = try await authenticatedAPI(method: "POST", path: "/api/system/set_param", query: query)
+            let echoed = try NativeVideoSettingsParser.parsePrivacy(data: response.data, statusCode: response.statusCode)
+            guard echoed == enabled else { return .failure(.notApplied) }
+            try Task.checkCancellation()
+            let result = await loadScreenPrivacy()
+            if case .success(let value) = result, value != enabled { return .failure(.notApplied) }
+            return result
+        } catch {
+            return .failure(mapSettingsError(error))
+        }
+    }
+
     func loadStreamerSettings() async -> Result<NativeVideoStreamerState, NativeVideoSettingsError> {
         do {
             let response = try await authenticatedAPI(method: "GET", path: "/api/streamer", timeout: 12)
@@ -566,6 +600,10 @@ extension NativeKVMDClient {
 struct NativeVideoSettingsServices {
     let transportLabel: String
     let sourceResolution: String?
+    let viewOptions: DesktopViewOptions
+    let updateView: @MainActor (DesktopViewOptions) -> Bool
+    let loadPrivacy: @MainActor () async -> Result<Bool, NativeVideoSettingsError>
+    let applyPrivacy: @MainActor (Bool) async -> Result<Bool, NativeVideoSettingsError>
     let loadStreamer: @MainActor () async -> Result<NativeVideoStreamerState, NativeVideoSettingsError>
     let applyStreamer: @MainActor ([URLQueryItem], NativeVideoSettingsDraft)
         async -> Result<NativeVideoStreamerState, NativeVideoSettingsError>
@@ -576,6 +614,11 @@ struct NativeVideoSettingsServices {
 
 final class SessionSettingsController: UIViewController {
     private let services: NativeVideoSettingsServices
+    private var viewOptions: DesktopViewOptions
+    private let viewHint = UILabel()
+    private let privacySwitch = UISwitch()
+    private let privacyHint = UILabel()
+    private var confirmedPrivacy: Bool?
     private let scroll = UIScrollView()
     private let content = UIStackView()
     private let videoStack = UIStackView()
@@ -608,6 +651,7 @@ final class SessionSettingsController: UIViewController {
             // Keep both drafts unchanged while the device is applying or reading settings.
             if busy { view.endEditing(true) }
             reloadButton.isEnabled = !busy
+            privacySwitch.isEnabled = !busy && confirmedPrivacy != nil
             videoStack.isUserInteractionEnabled = !busy
             edidStack.isUserInteractionEnabled = !busy
             if busy {
@@ -623,6 +667,7 @@ final class SessionSettingsController: UIViewController {
 
     init(services: NativeVideoSettingsServices) {
         self.services = services
+        self.viewOptions = services.viewOptions
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -674,6 +719,7 @@ final class SessionSettingsController: UIViewController {
             stack.translatesAutoresizingMaskIntoConstraints = false
         }
 
+        addDisplayCard()
         let current = makeCard()
         current.stack.addArrangedSubview(makeTitle("当前会话"))
         current.stack.addArrangedSubview(makeInfoRow("传输", services.transportLabel))
@@ -707,6 +753,105 @@ final class SessionSettingsController: UIViewController {
         content.addArrangedSubview(edidCard.container)
         content.addArrangedSubview(videoCard.container)
         load()
+    }
+
+    private func addDisplayCard() {
+        let card = makeCard()
+        let angles = DesktopViewOptions.Rotation.allCases
+        let modes = DesktopViewOptions.Mode.allCases
+        let rotation = UISegmentedControl(items: angles.map { "\($0.rawValue)°" })
+        let mode = UISegmentedControl(items: modes.map { $0.rawValue })
+        rotation.accessibilityIdentifier = "sessionRotation"
+        mode.accessibilityIdentifier = "sessionViewMode"
+        rotation.selectedSegmentIndex = angles.firstIndex(of: viewOptions.rotation) ?? 0
+        mode.selectedSegmentIndex = modes.firstIndex(of: viewOptions.mode) ?? 0
+        for (title, control) in [("画面旋转", rotation), ("视图", mode)] {
+            control.accessibilityLabel = title
+            control.selectedSegmentTintColor = ThemePalette.accent
+            control.setTitleTextAttributes([.foregroundColor: UIColor.white], for: .selected)
+            control.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+            card.stack.addArrangedSubview(makeTitle(title))
+            card.stack.addArrangedSubview(control)
+            control.addAction(UIAction { [weak self, weak rotation, weak mode] _ in
+                guard let self, let rotation, let mode,
+                      angles.indices.contains(rotation.selectedSegmentIndex),
+                      modes.indices.contains(mode.selectedSegmentIndex) else { return }
+                let next = DesktopViewOptions(rotation: angles[rotation.selectedSegmentIndex],
+                                              mode: modes[mode.selectedSegmentIndex])
+                if self.services.updateView(next) {
+                    self.viewOptions = next
+                    self.viewHint.text = next.mode.hint
+                } else {
+                    rotation.selectedSegmentIndex = angles.firstIndex(of: self.viewOptions.rotation) ?? 0
+                    mode.selectedSegmentIndex = modes.firstIndex(of: self.viewOptions.mode) ?? 0
+                    self.viewHint.text = NativeVideoSettingsError.stale.message
+                }
+            }, for: .valueChanged)
+        }
+        for label in [viewHint, privacyHint] {
+            label.numberOfLines = 0
+            label.font = .preferredFont(forTextStyle: .footnote)
+            label.textColor = ThemePalette.secondaryText
+        }
+        viewHint.text = viewOptions.mode.hint
+        card.stack.addArrangedSubview(viewHint)
+        let row = UIStackView(arrangedSubviews: [makeTitle("本地隐私屏"), privacySwitch])
+        row.alignment = .center
+        row.spacing = 8
+        privacySwitch.accessibilityIdentifier = "sessionScreenPrivacy"
+        privacySwitch.accessibilityLabel = "本地隐私屏"
+        privacySwitch.onTintColor = ThemePalette.accent
+        privacySwitch.addAction(UIAction { [weak self] _ in self?.confirmPrivacy() }, for: .valueChanged)
+        card.stack.addArrangedSubview(row)
+        card.stack.addArrangedSubview(privacyHint)
+        content.addArrangedSubview(card.container)
+    }
+
+    private func showPrivacy(_ result: Result<Bool, NativeVideoSettingsError>) {
+        switch result {
+        case .success(let enabled):
+            confirmedPrivacy = enabled
+            privacySwitch.isHidden = false
+            privacySwitch.isOn = enabled
+            privacyHint.text = enabled
+                ? "设备设置已开启。仅控制 KVM 的 HDMI OUT，请确认外接显示器已黑屏。"
+                : "开启后，KVM 的 HDMI OUT 外接显示器将隐藏画面，手机仍可查看。"
+        case .failure(let error):
+            confirmedPrivacy = nil
+            privacySwitch.isHidden = true
+            privacyHint.text = "状态未确认。\(error.message) 可重新读取或在网页版核实。"
+        }
+        privacySwitch.isEnabled = !busy && confirmedPrivacy != nil
+    }
+
+    private func confirmPrivacy() {
+        guard let current = confirmedPrivacy else { return }
+        let requested = privacySwitch.isOn
+        privacySwitch.setOn(current, animated: false)
+        guard !busy, current != requested else { return }
+        let title = requested ? "开启本地隐私屏？" : "关闭本地隐私屏？"
+        let message = requested
+            ? "仅影响 KVM 的 HDMI OUT 外接显示器。直连电脑的其他屏幕仍可见，断开后是否恢复由设备决定。"
+            : "KVM 的 HDMI OUT 将恢复输出，现场人员可以看到电脑画面。"
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: requested ? "开启" : "关闭", style: .default) { [weak self] _ in
+            self?.applyPrivacy(requested)
+        })
+        present(alert, animated: true)
+    }
+
+    private func applyPrivacy(_ enabled: Bool) {
+        guard !busy, confirmedPrivacy == !enabled else { return }
+        busy = true
+        privacyHint.text = "正在核对设备上的隐私屏设置…"
+        operationTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.services.applyPrivacy(enabled)
+            guard !Task.isCancelled else { return }
+            self.showPrivacy(result)
+            self.busy = false
+        }
     }
 
     private func makeCard() -> (container: UIView, stack: UIStackView) {
@@ -808,6 +953,9 @@ final class SessionSettingsController: UIViewController {
     private func load() {
         guard !busy else { return }
         busy = true
+        confirmedPrivacy = nil
+        privacySwitch.isHidden = true
+        privacyHint.text = "正在读取隐私屏状态…"
         videoMessage.text = "正在读取视频流设置…"
         edidMessage.text = "正在读取显示配置…"
         operationTask?.cancel()
@@ -815,8 +963,15 @@ final class SessionSettingsController: UIViewController {
         let currentGeneration = generation
         operationTask = Task { [weak self] in
             guard let self else { return }
-            let streamerResult = await self.services.loadStreamer()
-            let edidResult = await self.services.loadEdid()
+            async let readPrivacy = self.services.loadPrivacy()
+            async let readStreamer = self.services.loadStreamer()
+            async let readEdid = self.services.loadEdid()
+            let privacy = await readPrivacy
+            guard !Task.isCancelled, currentGeneration == self.generation else { return }
+            self.showPrivacy(privacy)
+            let streamerResult = await readStreamer
+            guard !Task.isCancelled, currentGeneration == self.generation else { return }
+            let edidResult = await readEdid
             guard !Task.isCancelled, currentGeneration == self.generation else { return }
             self.busy = false
             switch streamerResult {

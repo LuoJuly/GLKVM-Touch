@@ -14,7 +14,7 @@ GLKVM Touch is an unofficial iOS 16+ touch client for controlling a GLKVM device
 - **Three viewing options**: native video is the default for local and device-relay connections; the admin password sheet offers Automatic / Direct H.264 / WebRTC / WebKit. Automatic tries H.264 first and falls back to WebRTC exactly once; WebKit full webpage remains an explicit fallback.
 - **Desktop controls**: a transparent relative trackpad and direct touch share tap, double-tap, right-click, drag, scroll, pinch, and pan gestures; the pointer-coupled capsule controller adds L/R, scrolling, and left-handed mode.
 - **Optional locked display**: freezes local zoom/pan and switches to absolute touch with Windows gestures (Win+Tab, Win+D, Win+Ctrl+arrows, Ctrl+wheel zoom); toggle it from the floating rail or menu.
-- **Session settings**: while a native desktop is active, More actions → Session Settings adjusts supported stream parameters and EDID display presets; only changed fields are submitted, with confirmation and readback verification.
+- **Session settings** let you rotate the native desktop and select Adaptive, Best Picture Quality or Original Pixel. Go to More actions → Session Settings to adjust the stream, EDID or HDMI OUT screen privacy on supported devices. Device changes require confirmation and are checked by reading the settings back.
 - **Appearance and help**: System / Light / Dark appearance is available at the top of the Home Settings tab and in session; includes gesture help cards, on-screen keyboard, long-press loupe, and sanitized diagnostics.
 - **Keyboard and status**: on-screen keys provide press highlighting and haptics; Connection Status shows the active transport, first frame, and input route, while logs exclude passwords, tokens, and URLs.
 
