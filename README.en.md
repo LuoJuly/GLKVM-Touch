@@ -2,15 +2,28 @@
 
 # GLKVM Touch
 
-**English** · [简体中文](README.md) · [Quick start](#quick-start) · [Desktop controls](#desktop-controls) · [Documentation](docs/details.en.md)
+**English** · [简体中文](README.md) · [Quick start](#quick-start) · [Desktop controls](#desktop-controls) · [Build and license](#build-and-license)
 
-Control a GLKVM desktop from your iPhone or iPad with gestures, a virtual mouse and an on-screen keyboard. This unofficial client requires iOS or iPadOS 16 or later.
+GLKVM Touch is an unofficial GLKVM client for phones and tablets. Control a remote desktop with touch gestures, a virtual mouse and an on-screen keyboard. Both apps offer offline practice without a KVM device.
+
+| Platform | Connection options | Guides |
+| --- | --- | --- |
+| **iPhone / iPad** · iOS / iPadOS 16+ | LAN or China cloud via Direct H.264, WebRTC or WebKit | [Technical details](docs/details.en.md) · [Feature comparison (Chinese)](docs/feature-comparison.md) |
+| **Android preview** · Android 8.0+ | LAN or China cloud via Android System WebView | [Android setup, recovery and APK builds (Chinese)](android/README.md) |
 
 ![Local connection, a zoomed desktop with Restore at top left, and the remote keyboard in dark mode](docs/preview.png)
 
-*UI illustration showing local connection, desktop controls in light mode and the PC keyboard in dark mode, from left to right.*
+*iOS interface illustration showing local connection, desktop controls in light mode and the PC keyboard in dark mode, from left to right.*
 
 ## Quick start
+
+### Android preview
+
+1. Open a successful [Android build](https://github.com/LuoJuly/GLKVM-Touch/actions/workflows/apk.yml), download `GLKVM-Touch-debug` under Artifacts, extract the archive and install the APK. Tap Mouse Practice (鼠标练习) to try the controls offline. Use a recent version of Android System WebView.
+2. For LAN access, enter a private IPv4 address or `.local` hostname with an optional port and tap 保存并连接. The HTTPS certificate must match the address and be trusted by Android. For remote access, tap 云端连接.
+3. Sign in on the web page and open the desktop. The toolbar appears on the right when the app detects the stream. If only input stops responding, tap Wi-Fi → 重新连接输入 to keep the video running. If the picture freezes, tap the address at the top → 重新连接 to restart from the device or cloud home page.
+
+### iPhone and iPad
 
 1. On the same network, use Local to discover a device or enter its IP address or `.local` hostname. Use HTTPS with a trusted certificate. For remote access, sign in to the China cloud service and choose a device.
 2. Enter the device password for `admin`. Remember Password uses the local Keychain. Local shows three entries with favorites first. Check Connection tests reachability only. Removing an entry keeps its password.
@@ -19,6 +32,20 @@ Control a GLKVM desktop from your iPhone or iPad with gestures, a virtual mouse 
 Home Settings offers offline practice, appearance, logs and an optional app lock. When enabled, returning from the background requires authentication. In Apple Shortcuts, choose “连接已保存的设备” and select a saved local device.
 
 ## Desktop controls
+
+### Android controls
+
+| Task | Action |
+| --- | --- |
+| Click and scroll | Tap to left-click, hold or tap with two fingers to right-click, and swipe vertically with two fingers to scroll. Under 更多操作 → 触控设置, switch between direct touch and trackpad, adjust pointer and scroll speed or toggle accidental touch filtering. |
+| Use the virtual mouse | Tap the mouse icon, drag the nine dots to move the pointer and expand the chevron for buttons and the wheel. Direct taps still work. The lock and mouse buttons move together along the right edge. |
+| Type and use shortcuts | Hold a number or punctuation key to preview its alternate symbol. Release to type or slide off to cancel. Backspace and arrow keys repeat when held. Enable an external keyboard under 更多操作. |
+| Copy or save a screenshot | Tap 截图 in the top bar. Choose 复制图片 to paste into a compatible Android app or 保存 PNG to save a file. The two clipboards do not sync. |
+| Dismiss controls | Android Back dismisses panels, the keyboard and the virtual mouse one layer at a time. Tap 退出 to end the session immediately. |
+
+The Android preview does not yet support native streaming, EDID settings, recording, OCR or virtual drive transfers. Device login, video playback, reconnection and cross-app image pasting still need testing on physical devices.
+
+### iPhone and iPad controls
 
 | Task | Action |
 | --- | --- |
@@ -53,6 +80,7 @@ Temporary drive access, EDID recovery, Picture in Picture, recording and App Loc
 
 ## Build and license
 
-Install Xcode and XcodeGen on macOS, run `xcodegen generate`, then sign with your own Team, Bundle ID and provisioning profile. The [build workflow](.github/workflows/ipa.yml) produces an unsigned IPA and a SHA-256 checksum. When re-signing, sign the embedded `Frameworks/WebRTC.framework` as well.
+- **Android** · The [APK workflow](.github/workflows/apk.yml) runs tests and lint on pushes to `main` or manual runs, then uploads a debug-signed APK and SHA-256 checksum. Local builds require JDK 17 and Android SDK 36. From the `android` directory of the full checkout, run `./gradlew assembleDebug` or `.\gradlew.bat assembleDebug` on Windows. Install `app/build/outputs/apk/debug/app-debug.apk` on your device.
+- **iOS / iPadOS** requires Xcode and XcodeGen on macOS. Run `xcodegen generate`, then sign with your own Team, Bundle ID and provisioning profile. The [build workflow](.github/workflows/ipa.yml) produces an unsigned IPA and a SHA-256 checksum. When re-signing, sign the embedded `Frameworks/WebRTC.framework` as well.
 
 This project is independent of GL.iNet and the WebRTC project. It uses the [Noncommercial Source-Sharing License 1.0](LICENSE). Third-party terms apply separately. See the [WebRTC notices](App/Resources/WebRTC-LICENSE.txt).

@@ -2,15 +2,28 @@
 
 # GLKVM Touch
 
-[English](README.en.md) · **简体中文** · [快速连接](#快速连接) · [桌面操作](#桌面操作) · [与原厂对比](docs/feature-comparison.md) · [详细文档](docs/details.md)
+[English](README.en.md) · **简体中文** · [快速连接](#快速连接) · [桌面操作](#桌面操作) · [构建与许可](#构建与许可)
 
-在 iPhone 和 iPad 上用手势、虚拟鼠标和键盘操作 GLKVM 远程桌面。非官方客户端，支持 iOS / iPadOS 16 及以上版本。
+GLKVM Touch 是一款非官方 GLKVM 客户端。用手机或平板连接远程桌面，通过触摸、虚拟鼠标和键盘操作电脑。没有设备时，也可以先用离线练习熟悉手势。
+
+| 平台 | 连接方式 | 使用指南 |
+| --- | --- | --- |
+| **iPhone / iPad** · iOS / iPadOS 16+ | 局域网或国内云，支持 Direct H.264、WebRTC 和 WebKit | [原厂功能对照](docs/feature-comparison.md) · [技术细节](docs/details.md) |
+| **Android 预览版** · Android 8.0+ | 局域网或国内云，通过 Android System WebView 打开控制台 | [安卓操作、重连与 APK 构建](android/README.md) |
 
 ![本地连接、缩放后的桌面与左上角恢复按钮、夜间远程键盘](docs/preview.png)
 
-*界面示意图，从左到右为本地连接、白天模式下的桌面控制、黑夜模式下的 PC 键盘。*
+*iOS 界面示意图，从左到右为本地连接、浅色模式下的桌面控制和深色模式下的 PC 键盘。*
 
 ## 快速连接
+
+### Android 预览版
+
+1. 从 [Android 构建记录](https://github.com/LuoJuly/GLKVM-Touch/actions/workflows/apk.yml) 选择成功的任务，在 Artifacts 下载并解压 `GLKVM-Touch-debug`，安装其中的 APK，打开「鼠标练习」即可离线试用。建议使用近期版本的 Android System WebView。
+2. 在「局域网连接」输入内网 IPv4 地址或 `.local` 主机名，可带端口，点「保存并连接」。设备的 HTTPS 证书须受系统信任且与地址匹配。远程访问请点「云端连接」。
+3. 在网页中登录并打开桌面。识别到画面后会显示右侧工具栏。仅键鼠失效时，点 Wi-Fi →「重新连接输入」保留当前画面。画面卡住时，点顶部地址 →「重新连接」从首页重新进入。
+
+### iPhone 和 iPad
 
 1. 同一网络下，在「本地连接」查找局域网设备，或填写 IP / `.local` 主机名，使用受信任的 HTTPS 证书。远程访问可在「云访问」登录国内云账号并选择设备。
 2. 输入设备管理员 `admin` 的密码。开启「记住密码」后，密码保存在本机钥匙串。
@@ -21,6 +34,20 @@
 首页「设置」提供离线练习、外观、运行日志和应用锁。应用锁默认关闭，开启后从后台返回需验证身份。在系统「快捷指令」中添加「连接已保存的设备」，可选择已保存的局域网设备。
 
 ## 桌面操作
+
+### Android 操作
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 点击和滚动 | 轻点左击，长按或双指轻点右击，双指上下滑动滚屏。「更多操作 → 触控设置」可切换直接触摸与触控板，调节指针和滚动速度，或开启防误触。 |
+| 使用虚拟鼠标 | 点右侧鼠标，拖动九点区移动指针，点箭头展开左右键和滚轮。展开时仍可直接点桌面。锁和鼠标按钮可沿右侧一起拖动。 |
+| 输入字符和快捷键 | 点键盘图标，长按数字或标点可预览角标符号，松手输入，滑出取消。退格和方向键支持长按连发。外接键盘需在「更多操作」中开启。 |
+| 截图和复制图片 | 点顶部「截图」，预览后选「复制图片」粘贴到手机应用，或选「保存 PNG」。两端剪贴板不会自动同步。 |
+| 收起控件 | 系统返回手势会逐层收起面板、键盘和虚拟鼠标。点顶部「退出」直接结束会话。 |
+
+安卓预览版暂未接入原生串流、EDID 设置、录屏、取字和虚拟盘传输。设备登录、视频显示、重连及跨应用粘贴仍需真机验证。详见[安卓说明](android/README.md)。
+
+### iPhone 和 iPad 操作
 
 | 想做什么 | 操作 |
 | --- | --- |
@@ -55,6 +82,7 @@ EDID 预设包括 3840×2160（4K，30 Hz）和 3440×1440（50 Hz）。AOC 1080
 
 ## 构建与许可
 
-在 macOS 上安装 Xcode 和 XcodeGen，运行 `xcodegen generate`，再用自己的 Team、Bundle ID 和描述文件签名。[构建工作流](.github/workflows/ipa.yml)生成未签名 IPA 和 SHA-256 校验文件。重签时也要签名内嵌的 `Frameworks/WebRTC.framework`。
+- **Android** [构建工作流](.github/workflows/apk.yml)在推送到 `main` 或手动触发时运行测试和 Lint，生成调试签名 APK 和 SHA-256 校验文件。本地构建使用 JDK 17、Android SDK 36 和仓库自带的 Gradle Wrapper。在 `android` 目录运行 `./gradlew assembleDebug`（Windows 用 `.\gradlew.bat assembleDebug`）。[构建与测试步骤](android/README.md#构建和检查)。
+- **iOS / iPadOS** 在 macOS 上安装 Xcode 和 XcodeGen，运行 `xcodegen generate`，再用自己的 Team、Bundle ID 和描述文件签名。[构建工作流](.github/workflows/ipa.yml)生成未签名 IPA 和 SHA-256 校验文件。重签时也要签名内嵌的 `Frameworks/WebRTC.framework`。
 
 本项目与 GL.iNet、WebRTC 项目均无隶属关系，采用[非商用源码共享许可 1.0](LICENSE)。第三方组件遵循各自条款，详见 [WebRTC 声明](App/Resources/WebRTC-LICENSE.txt)。

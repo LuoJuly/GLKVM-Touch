@@ -1,0 +1,54 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Run unit tests, lint and build the debug APK
+        working-directory: android
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest lintDebug assembleDebug
+      - name: Test desktop controls and bundled WebView assets
+        env:
+          CHROME_CHANNEL: chrome
+        run: |
+          npm install --no-save --no-package-lock --ignore-scripts playwright@1.56.1
+          node --test Tests/bridge.test.cjs Tests/mobile-console.test.cjs
+          node android/tools/console-smoke.cjs
+      - name: Verify signature and generate checksum
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk"
+          mkdir dist
+          cp "$apk" dist/GLKVM-Touch-debug.apk
+          cd dist
+          sha256sum GLKVM-Touch-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GLKVM-Touch-debug
+          path: |
+            dist/GLKVM-Touch-debug.apk
+            dist/SHA256SUMS
+          if-no-files-found: error
