@@ -554,6 +554,9 @@ function installConsole(approvedURL, practice, installBridge) {
 
   const modifiers=new Set();
   let cancelHold=()=>{};
+  // A second contact could move focus to a different field while a key repeats.
+  addEventListener('pointerdown',()=>cancelHold(),true);
+  addEventListener('resize',()=>cancelHold());
   function closeKeyboard() {
     keyboard.hidden=true;
     drawKeys();
@@ -566,46 +569,64 @@ function installConsole(approvedURL, practice, installBridge) {
     modifiers.clear();
     keyboard.querySelectorAll('.row button.active').forEach(el=>el.classList.remove('active'));
   }
-  function dualKey(parent,[label,symbol,code]) {
+  // Symbols preview on hold. Only unmodified Backspace and arrow keys repeat.
+  function holdKey(parent,label,code,symbol) {
     const b=button(parent,label,e=>{
       // TalkBack and keyboard activation may arrive without a pointer sequence.
       if(!e.detail && !e.pointerType && b.isConnected && !keyboard.hidden) key(code);
     });
-    const hint=make('small',b,null,symbol);
-    b.setAttribute('aria-description','长按输入 '+symbol);
-    let owner=null, held=false;
+    const hint=symbol && make('small',b,null,symbol);
+    b.setAttribute('aria-description',symbol?'长按输入 '+symbol:'长按连续输入，滑出停止');
+    let owner=null, held=false, count=0;
     function inside(e) {
       const r=b.getBoundingClientRect();
       return e.clientX>=r.left && e.clientX<r.right && e.clientY>=r.top && e.clientY<r.bottom;
     }
     b.onpointerdown=e=>{
       if(!e.isPrimary || e.button!==0) return;
-      cancelHold();
+      if(palm(e)) return;
       owner=e.pointerId;
       b.setPointerCapture(owner);
-      const timer=setTimeout(()=>{
+      let timer;
+      const repeat=()=>{
+        if(!sessionReady || document.hidden || !b.isConnected || keyboard.hidden ||
+           !b.hasPointerCapture(owner) || modifiers.size) {
+          cancelHold();
+          return;
+        }
+        // Send complete strokes. Never leave a remote key down or replay missed ticks.
+        b.classList.add('preview');
+        count++;
+        key(code);
+        if(count<50 && owner!==null) timer=setTimeout(repeat,90);
+      };
+      if(symbol) timer=setTimeout(()=>{
         held=true;
         b.classList.add('preview');
         b.firstChild.nodeValue=symbol;
         hint.textContent=label;
       },430);
+      else if(!modifiers.size) timer=setTimeout(repeat,480);
       cancelHold=()=>{
         clearTimeout(timer);
         owner=null;
         held=false;
+        count=0;
         b.classList.remove('preview');
-        b.firstChild.nodeValue=label;
-        hint.textContent=symbol;
+        if(symbol) {
+          b.firstChild.nodeValue=label;
+          hint.textContent=symbol;
+        }
         cancelHold=()=>{};
       };
     };
-    b.onpointermove=e=>{if(owner===e.pointerId && !inside(e)) cancelHold();};
+    b.onpointermove=e=>{if(owner===e.pointerId && (!inside(e) || palm(e))) cancelHold();};
     b.onpointercancel=b.onlostpointercapture=e=>{if(owner===e.pointerId) cancelHold();};
     b.onpointerup=e=>{
       if(owner!==e.pointerId) return;
-      const shifted=held;
+      const shifted=held, tapped=count===0 && inside(e) && !palm(e);
       cancelHold();
-      if(inside(e) && b.isConnected && !keyboard.hidden) key(code,shifted);
+      if(tapped && b.isConnected && !keyboard.hidden) key(code,shifted);
     };
     b.oncontextmenu=e=>e.preventDefault();
   }
@@ -623,6 +644,10 @@ function installConsole(approvedURL, practice, installBridge) {
     const fixed=(entries)=>{
       const r=row();
       for(const [label,code] of entries) {
+        if(code==='Backspace' || code.startsWith('Arrow')) {
+          holdKey(r,label,code);
+          continue;
+        }
         const b=button(r,label,()=>{
           if(code.endsWith('Left') && !code.startsWith('Arrow')) {
             if(modifiers.has(code)) modifiers.delete(code);else modifiers.add(code);
@@ -635,12 +660,12 @@ function installConsole(approvedURL, practice, installBridge) {
     if(tab===0 || tab===4) {
       fixed([['Esc','Escape'],['Ctrl','ControlLeft'],['Shift','ShiftLeft'],['Alt','AltLeft'],['Win','MetaLeft'],['⌫','Backspace']]);
       const numbers=row();
-      digits.forEach(pair=>dualKey(numbers,pair));
+      digits.forEach(([label,symbol,code])=>holdKey(numbers,label,code,symbol));
       if(tab===4) {
         for(const group of [punctuation.slice(0,6),punctuation.slice(6)]) {
           const r=row();
           r.classList.add('symbols');
-          group.forEach(pair=>dualKey(r,pair));
+          group.forEach(([label,symbol,code])=>holdKey(r,label,code,symbol));
         }
         fixed([['Tab','Tab'],['←','ArrowLeft'],['空格','Space'],['→','ArrowRight'],['回车','Enter']]);
         return;
@@ -801,6 +826,7 @@ function installConsole(approvedURL, practice, installBridge) {
         make('p',panel,null,'外接鼠标可直接移动指针、按住拖动或用滚轮滚动。松开鼠标后可继续触摸操作。');
         make('p',panel,null,'在「更多操作」点「外接键盘」后，可向电脑发送实体按键，也可继续触摸。点左上角「外接键盘 ×」结束。切到后台或打开菜单时会自动停止。');
         make('p',panel,null,'「符号」页提供美式键盘标点。长按数字或标点预览右上角符号，松开输入，滑出取消。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
+        make('p',panel,null,'长按退格或方向键可连续输入，滑出键帽即停。组合键只发送一次。');
       }
       item('more','返回更多操作',()=>openPanel('更多操作'));
     }
@@ -938,7 +964,10 @@ function installConsole(approvedURL, practice, installBridge) {
     if(!pageActive) return;
     if(message.hidStatus!==undefined) {
       // Never split a held chord between the webpage and the HID socket.
-      if(heldUsages.size && (channel==='connected')!==(message.hidStatus==='connected')) stopExternal();
+      if((channel==='connected')!==(message.hidStatus==='connected')) {
+        cancelHold();
+        if(heldUsages.size) stopExternal();
+      }
       channel=message.hidStatus;
       if(channel!=='connected') rtt=null;
       refreshStatus?.();

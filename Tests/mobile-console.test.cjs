@@ -330,6 +330,87 @@ test('Android WebView controls on the intercepted practice page', {
       ['ControlLeft','AltLeft','Delete'], ['ArrowLeft'], ['Digit0']]);
   });
 
+  await t.test('Backspace and arrows repeat full HID strokes, stop on release or slide off and never double tap',async t=>{
+    const {page,tap,touch,center,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await tap('远程键盘');
+    await tap('⌫');
+    assert.deepEqual(await log(),[{op:'keys',codes:['Backspace']}]);
+    const strokes=()=>page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='key')
+      .map(m=>[m.event.key,m.event.state]));
+    for(const [label,code] of [['⌫','Backspace'],['↓','ArrowDown']]) {
+      if(label==='↓') await tap('功能键');
+      const start=(await strokes()).length;
+      await touch('Start',await center(label));
+      await page.waitForFunction(()=>commands.length>=3,null,{timeout:2000});
+      if(label==='↓') {
+        await touch('Move',await center('←'));
+        const afterSlide=await page.evaluate(()=>commands.length);
+        await page.waitForTimeout(220);
+        assert.equal(await page.evaluate(()=>commands.length),afterSlide);
+      }
+      await page.evaluate(()=>{
+        window.addEventListener('pointerup',()=>{window.atStop=commands.length;},{once:true,capture:true});
+      });
+      await touch('End');
+      await page.waitForTimeout(210);
+      const atStop=await page.evaluate(()=>window.atStop);
+      const commands=await log();
+      assert.equal(commands.length,atStop);
+      assert.deepEqual(commands,Array(atStop).fill({op:'keys',codes:[code]}));
+      assert.deepEqual((await strokes()).slice(start),Array(atStop).fill([[code,true],[code,false]]).flat());
+    }
+  });
+
+  await t.test('a very long Backspace hold stops at 50 and the next tap starts fresh',async t=>{
+    const {page,tap,touch,center,log}=await setup(t);
+    await tap('远程键盘');
+    await touch('Start',await center('⌫'));
+    await page.waitForFunction(()=>commands.length>=50,null,{timeout:8500});
+    await page.waitForTimeout(300);
+    await touch('End');
+    assert.deepEqual(await log(),Array(50).fill({op:'keys',codes:['Backspace']}));
+    await tap('⌫');
+    assert.deepEqual(await log(),[{op:'keys',codes:['Backspace']}]);
+  });
+
+  await t.test('modified Backspace stays single-shot and a palm or second contact aborts a hold',async t=>{
+    const {page,tap,touch,center,log}=await setup(t);
+    await tap('远程键盘');await tap('Ctrl');
+    const pos=await center('⌫');
+    await touch('Start',pos);
+    await page.waitForTimeout(640);
+    assert.deepEqual(await log(),[]);
+    await touch('End');
+    assert.deepEqual(await log(),[{op:'keys',codes:['ControlLeft','Backspace']}]);
+    await touch('Start',[...pos,55]);await touch('End');
+    await touch('Start',pos);
+    await touch('Start',pos,await center('1'));
+    await page.waitForTimeout(600);
+    await touch('End');
+    assert.deepEqual(await log(),[]);
+    await tap('数字'); await tap('⌫');
+    assert.deepEqual(await log(),[{op:'keys',codes:['Backspace']}]);
+  });
+
+  await t.test('Back, blur and HID loss cancel repeat without leaking keystrokes to a new route',async t=>{
+    const {page,tap,back,touch,center,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    for(const action of ['back','blur','disconnect']) {
+      await tap('远程键盘');await tap('符号');
+      await touch('Start',await center('→'));
+      await page.waitForFunction(()=>commands.length>=2,null,{timeout:2000});
+      if(action==='back') assert.equal(await back(),true);
+      if(action==='blur') await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+      if(action==='disconnect') await page.evaluate(()=>sockets[0].close());
+      const sent=await log();
+      assert.ok(sent.length>=2 && sent.every(c=>c.codes?.[0]==='ArrowRight'));
+      await page.waitForTimeout(200);
+      await touch('End');
+      assert.deepEqual(await log(),[]);
+    }
+  });
+
   await t.test('US punctuation and shifted digits have printable fallback keys and keep the letter layout height',async t=>{
     const {page,tap,log}=await setup(t,320,568);
     await tap('远程键盘');
