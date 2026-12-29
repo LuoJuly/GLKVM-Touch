@@ -41,6 +41,7 @@ function installConsole(approvedURL, practice, installBridge) {
     .rail button,.return {width:42px;height:42px;border-radius:50%;border:1px solid #ffffff2b;
        background:#131720bf;box-shadow:0 2px 7px #0001}
     .return {position:absolute;right:9px;bottom:12px}
+    .restore {position:absolute;top:12px;left:8px;gap:6px;border-radius:22px;padding:0 13px;background:#131720bf}
     .external {position:absolute;top:8px;left:8px;z-index:2;border-radius:22px;padding:0 13px;
        background:#131720cc;border:1px solid #ffffff36;font-size:13px}
     .external svg {width:14px;height:14px;order:1}
@@ -153,7 +154,16 @@ function installConsole(approvedURL, practice, installBridge) {
   const clamp = (n, min, max) => Math.max(min,Math.min(max,n));
   let id, bounds, resolution, channel, direct = true, protect = true, locked = false, raw = false;
   let x = .5, y = .5, gain = 1, sessionReady = false;
-  const send = (op, payload) => { if (id) window.touchInput(id, {op, ...payload}); };
+  let pointerDirty=false;
+  const send = (op, payload) => {
+    if(!id) return;
+    if(op==='point') pointerDirty=false;
+    if(pointerDirty && (op==='down' || op==='wheel')) {
+      pointerDirty=false;
+      window.touchInput(id,{op:'preview',x,y});
+    }
+    window.touchInput(id, {op, ...payload});
+  };
   const touch = make('div',root,'touch');
   const arrow = make('div',touch,'arrow');
   const rail = make('div',root,'rail');
@@ -269,6 +279,7 @@ function installConsole(approvedURL, practice, installBridge) {
     Object.assign(touch.style,{left:bounds.x*innerWidth+'px',top:bounds.y*innerHeight+'px',
       width:bounds.width*innerWidth+'px',height:bounds.height*innerHeight+'px'});
     arrow.hidden = (direct || locked) && pad.hidden;
+    restore.hidden=zoom===1 || locked || !external.hidden || raw || !panel.hidden;
     arrow.style.left = (x-bounds.x)*innerWidth+'px';
     arrow.style.top = (y-bounds.y)*innerHeight+'px';
     if(!pad.hidden) {
@@ -294,6 +305,67 @@ function installConsole(approvedURL, practice, installBridge) {
   function hidePad() {pad.hidden=true;releasePad();layout();}
 
   const fingers = new Map();
+  // Transform only the video, never the console, login page or touch layer.
+  // The bridge uses the transformed DOM rect for HID and capture coordinates.
+  let surface, reportSurface, zoom=1, tx=0, ty=0, pinch, pan;
+  function moveOverlay(nx,ny) {
+    x=clamp(nx,bounds.x,bounds.x+bounds.width);
+    y=clamp(ny,bounds.y,bounds.y+bounds.height);
+    // A local zoom must not move the remote pointer. Rebase the bridge's
+    // client coordinates before the next relative click or wheel event.
+    pointerDirty=true;
+    layout();
+  }
+  const restore=button(root,'恢复',()=>{
+    cancelGesture();
+    releasePad();
+    fitDesktop();
+  },'retry',true);
+  restore.className='restore';
+  restore.hidden=true;
+  function fitDesktop(notify=true) {
+    if(zoom===1) return;
+    const r=surface.getBoundingClientRect();
+    const fx=(x*innerWidth-r.left)/r.width, fy=(y*innerHeight-r.top)/r.height;
+    surface.style.removeProperty('scale');
+    surface.style.removeProperty('translate');
+    zoom=1;tx=ty=0;
+    restore.hidden=true;
+    if(!notify || !surface.isConnected) return;
+    reportSurface();
+    const base=surface.getBoundingClientRect();
+    if(Number.isFinite(fx+fy)) {
+      moveOverlay((base.left+fx*base.width)/innerWidth,(base.top+fy*base.height)/innerHeight);
+    }
+  }
+  function transformDesktop(scale,ax,ay,dx=0,dy=0) {
+    if(!surface?.isConnected || locked || !('scale' in surface.style)) return;
+    if(zoom===1) {
+      const style=getComputedStyle(surface);
+      if(surface.style.scale || surface.style.translate ||
+         style.scale!=='none' || style.translate!=='none') return;
+    }
+    scale=clamp(scale,1,4);
+    if(scale<=1.01) {fitDesktop();return;}
+    const r=surface.getBoundingClientRect();
+    const w=r.width/zoom,h=r.height/zoom;
+    const cx=r.left+r.width/2-tx,cy=r.top+r.height/2-ty;
+    const ratio=scale/zoom;
+    const limit=(size,viewport,delta)=>{
+      const reach=Math.max(0,(size*scale-Math.min(size,viewport))/2);
+      return clamp(delta,-reach,reach);
+    };
+    const oldX=tx,oldY=ty;
+    tx=limit(w,innerWidth,tx*ratio+(ax-cx)*(1-ratio)+dx);
+    ty=limit(h,innerHeight,ty*ratio+(ay-cy)*(1-ratio)+dy);
+    zoom=scale;
+    surface.style.scale=String(scale);
+    surface.style.translate=tx+'px '+ty+'px';
+    reportSurface();
+    moveOverlay((cx+tx+(x*innerWidth-cx-oldX)*ratio)/innerWidth,
+      (cy+ty+(y*innerHeight-cy-oldY)*ratio)/innerHeight);
+  }
+  addEventListener('resize',()=>{cancelGesture();fitDesktop();});
   // An external mouse already reports button transitions. Never infer a
   // long-press, drag threshold or tap from its elapsed time or movement.
   let mousePress=null;
@@ -333,6 +405,7 @@ function installConsole(approvedURL, practice, installBridge) {
     rejectGesture();
     dragging=scrolling=ignored=false;
     fingers.clear();
+    pinch=pan=null;
     scroll=0;
     resetWheel();
   }
@@ -360,8 +433,13 @@ function installConsole(approvedURL, practice, installBridge) {
       return;
     }
     touch.setPointerCapture(e.pointerId);
-    if(palm(e) || fingers.size>=2 || dragging || scrolling) rejectGesture();
+    if(palm(e) || fingers.size>=3 || dragging || scrolling ||
+        (fingers.size===2 && (locked || zoom===1))) rejectGesture();
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,t:e.timeStamp,button:e.button,drift:0});
+    if(!ignored && fingers.size===3) {
+      pinch=null;
+      pan=true;
+    }
   };
   touch.onpointermove = e => {
     if(e.pointerType==='mouse') {
@@ -381,9 +459,20 @@ function installConsole(approvedURL, practice, installBridge) {
     f.px=e.clientX;f.py=e.clientY;
     const dist=Math.hypot(e.clientX-f.x,e.clientY-f.y);
     f.drift=Math.max(f.drift,dist);
-    if(fingers.size===2) {
+    if(pan) {
+      transformDesktop(zoom,0,0,dx/3,dy/3);
+    } else if(fingers.size===2) {
       const [a,b]=fingers.values();
       const first=a.py-a.y, second=b.py-b.y;
+      const span=Math.hypot(a.px-b.px,a.py-b.py);
+      const initial=Math.hypot(a.x-b.x,a.y-b.y);
+      if(!locked && !scrolling && initial>=18 && (pinch ||
+           (a.drift>2 && b.drift>2 && Math.abs(span-initial)>10 &&
+           (a.px-a.x)*(b.px-b.x)+first*second<0))) {
+        pinch??={scale:zoom};
+        transformDesktop(pinch.scale*span/initial,(a.x+b.x)/2,(a.y+b.y)/2);
+        return;
+      }
       if(!scrolling) {
         // Both fingers must move together. Pinching and staggered contacts
         // must not send wheel ticks or a right click on release.
@@ -416,6 +505,7 @@ function installConsole(approvedURL, practice, installBridge) {
     const f=fingers.get(e.pointerId);
     if(!f) return;
     if(palm(e)) rejectGesture();
+    if(pan || pinch) ignored=true;
     if(!ignored && !scrolling && !dragging) {
       const second=fingers.size===2;
       const limit=second?7:9;
@@ -485,25 +575,32 @@ function installConsole(approvedURL, practice, installBridge) {
     padPointer=null;
     end();
   }
-  function capture(b, begin, delta, end) {
-    let ox,oy;
+  function capture(b, begin, delta, end, tap) {
+    let ox,oy,initialX,initialY,moved;
     b.onpointerdown=e=>{
       if(mousePress || padPointer || fingers.size || palm(e)) return;
       b.setPointerCapture(e.pointerId);
-      padPointer={id:e.pointerId,end};
-      ox=e.clientX;oy=e.clientY;
+      padPointer={id:e.pointerId,end,competing:false};
+      initialX=ox=e.clientX;initialY=oy=e.clientY;moved=false;
       begin();
     };
     b.onpointermove=e=>{
       if(e.pointerId!==padPointer?.id) return;
       if(palm(e)) {releasePad();return;}
+      if(tap && !moved && Math.hypot(e.clientX-initialX,e.clientY-initialY)<5) return;
+      moved=true;
       delta(e.clientX-ox,e.clientY-oy);ox=e.clientX;oy=e.clientY;
     };
     b.onlostpointercapture=b.onpointerup=b.onpointercancel=e=>{
-      if(padPointer?.id===e.pointerId) releasePad();
+      if(padPointer?.id!==e.pointerId) return;
+      const single=!padPointer.competing;
+      releasePad();
+      if(tap && e.type==='pointerup' && single && !moved && !palm(e) &&
+          Math.hypot(e.clientX-initialX,e.clientY-initialY)<5) tap();
     };
   }
-  capture(grip,()=>{},move,()=>{});
+  addEventListener('pointerdown',()=>{if(padPointer) padPointer.competing=true;},true);
+  capture(grip,()=>{},move,()=>{},()=>{point(x,y);click(0);});
   for(const [label,b] of [['L',0],['R',2]]) {
     capture(button(extra,label,null),()=>send('down',{button:b}),move,()=>send('up'));
   }
@@ -664,7 +761,7 @@ function installConsole(approvedURL, practice, installBridge) {
   }
   function drawKeys(tab=0) {
     cancelHold();
-    keyboard.dataset.rows=tab===0 || tab===3 ? '6':'5';
+    keyboard.dataset.rows=tab===0 || tab===1 || tab===3 ? '6':'5';
     keyboard.replaceChildren();
     modifiers.clear();
     const tabs=make('div',keyboard,'tabs');
@@ -710,8 +807,8 @@ function installConsole(approvedURL, practice, installBridge) {
       fixed([['Tab','Tab'],['Caps','CapsLock'],['空格','Space'],['菜单','ContextMenu'],['回车','Enter']]);
     } else if(tab===1) {
       const chords=['Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+S','Alt+F4','Ctrl+W','Win+D',
-                    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Win+R'];
-      const codes={Ctrl:'ControlLeft',Win:'MetaLeft',Alt:'AltLeft',Shift:'ShiftLeft',Del:'Delete'};
+                    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Ctrl+F','Ctrl+Shift+Esc','Win+R','Win+E'];
+      const codes={Ctrl:'ControlLeft',Win:'MetaLeft',Alt:'AltLeft',Shift:'ShiftLeft',Del:'Delete',Esc:'Escape'};
       let r;
       chords.forEach((chord,i)=>{
         if(i%3===0) r=row();
@@ -841,9 +938,15 @@ function installConsole(approvedURL, practice, installBridge) {
       item('settings','触控设置',()=>openPanel('触控设置'));
       item('keyboard','外接键盘',startExternal);
       item('help','手势帮助',()=>openPanel('手势帮助'));
-      item('center','指针复位',()=>{panel.hidden=true;point(bounds.x+bounds.width/2,bounds.y+bounds.height/2);});
+      item('center',zoom>1 && !locked?'指针和缩放复位':'指针复位',()=>{
+        panel.hidden=true;
+        if(!locked) fitDesktop();
+        point(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+        layout();
+      });
       if(!practice) item('page','显示完整网页',()=>{
         panel.hidden=pad.hidden=true;
+        fitDesktop();
         cancelGesture();releasePad();
         raw=true;
         send('hide');
@@ -868,7 +971,8 @@ function installConsole(approvedURL, practice, installBridge) {
         slider('滚动速度',.5,2,.25,scrollGain,factor,n=>{scrollGain=n;});
       } else {
         make('p',panel,null,'轻点桌面直接点击，长按或双指轻点右击。双指上下滑动滚屏。');
-        make('p',panel,null,'在触控板模式下滑动移动指针，轻点在指针处点击。虚拟鼠标可用九点区移动，展开后长按 L 拖动。');
+        make('p',panel,null,'双指捏合缩放，放大后三指平移。点「恢复」回到整屏，锁定后保持当前视图。');
+        make('p',panel,null,'触控板模式下滑动控制指针，轻点在指针处点击。虚拟鼠标的九点区可滑动定位、轻点左击，展开后按住 L 拖动。');
         make('p',panel,null,'外接鼠标可直接移动指针、按住拖动或用滚轮滚动。松开鼠标后可继续触摸操作。');
         make('p',panel,null,'在「更多操作」点「外接键盘」后，可向电脑发送实体按键，也可继续触摸。点左上角「外接键盘 ×」结束。切到后台或打开菜单时会自动停止。');
         make('p',panel,null,'「符号」页提供美式键盘标点。长按数字或标点预览右上角符号，松开输入，滑出取消。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
@@ -1001,10 +1105,12 @@ function installConsole(approvedURL, practice, installBridge) {
     addEventListener('resize',checkLogin);
   }
   function reset() {
+    fitDesktop(false);
     restoreFrame();
     stopExternal();
     cancelGesture();releasePad();
     sessionReady=false;
+    pointerDirty=false;
     topTools.classList.remove('placed');
     refreshStatus=null;
     channel=null;
@@ -1042,7 +1148,7 @@ function installConsole(approvedURL, practice, installBridge) {
     }
     layout();
   }
-  installBridge(message=>{
+  function receive(message) {
     if(!pageActive) return;
     if(message.hidStatus!==undefined) {
       // Never split a held chord between the webpage and the HID socket.
@@ -1061,5 +1167,11 @@ function installConsole(approvedURL, practice, installBridge) {
     latestGeometry=message;
     checkLogin();
     if(!loginBlocked) showDesktop(message);
-  },InputSocket,InputKeyEvent);
+  }
+  receive.surface=(el,report)=>{
+    if(surface!==el) fitDesktop(false);
+    surface=el;
+    reportSurface=report;
+  };
+  installBridge(receive,InputSocket,InputKeyEvent);
 }

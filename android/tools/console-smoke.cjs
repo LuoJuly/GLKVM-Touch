@@ -12,7 +12,7 @@ const controls = read('console.js');
 
 function script(url) {
   const local = url === practice;
-  let bridge = read('bridge.js').replace('window.webkit.messageHandlers.touchSurface','({postMessage:receive})')
+  let bridge = read('bridge.js').replace('window.webkit.messageHandlers.touchSurface','({postMessage:receive,surface:receive.surface})')
     .replace('false /* allowLocal */','true').replace('false /* allowHID */','true');
   if (local) bridge = bridge.replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');", 'const local = true;');
   return '(' + controls + ')(' + JSON.stringify(url) + ',' + local + ',function(receive,WebSocket,KeyboardEvent){\n' + bridge + '\n});';

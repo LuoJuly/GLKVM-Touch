@@ -12,7 +12,7 @@ const frameScript = read('shared/console-frame.js');
 const practice = read('App/Resources/practice.html');
 // Mirror ConsoleAssets.adapt for the practice page only. No Android build or live account required.
 const bridge = read('App/Resources/bridge.js')
-  .replace('window.webkit.messageHandlers.touchSurface', '({postMessage:receive})')
+  .replace('window.webkit.messageHandlers.touchSurface', '({postMessage:receive,surface:receive.surface})')
   .replace('false /* allowLocal */', 'true')
   .replace('false /* allowHID */', 'true')
   .replace("const local = location.protocol === 'file:' && location.pathname.endsWith('/practice.html');",
@@ -918,6 +918,70 @@ test('Android WebView controls on the intercepted practice page', {
     const commands = await log();
     assert.ok(commands.some(c => c.op === 'wheel' && c.y < 0));
     assert.ok(!commands.some(c => c.op === 'down'));
+  });
+
+  await t.test('pinch and three-finger pan affect only the desktop, lock freezes it and restore fits it',async t=>{
+    const {page,tap,touch,log}=await setup(t);
+    const view=()=>page.evaluate(()=>{
+      const r=document.querySelector('canvas').getBoundingClientRect();
+      return {width:r.width,left:r.left,restore:!controls.querySelector('.restore').hidden};
+    });
+    assert.deepEqual(await view(),{width:390,left:0,restore:false});
+    await touch('Start',[100,310],[250,310]);
+    await touch('Move',[50,310],[300,310]);await touch('End');
+    const enlarged=await view();
+    assert.ok(enlarged.width>620 && enlarged.restore);
+    await touch('Start',[80,260],[140,260],[220,260]);
+    await touch('Move',[120,280],[180,280],[260,280]);await touch('End');
+    const moved=await view();
+    assert.ok(Math.abs(moved.left-enlarged.left-40)<1);
+    await tap('锁定触控');
+    await touch('Start',[100,310],[250,310]);
+    await touch('Move',[50,310],[300,310]);await touch('End');
+    assert.deepEqual(await view(),{...moved,restore:false});
+    await tap('解锁触控');await tap('恢复');
+    assert.deepEqual(await view(),{width:390,left:0,restore:false});
+    assert.deepEqual(await log(),[]);
+    await page.touchscreen.tap(80,100);
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up']);
+  });
+
+  await t.test('zoomed HID clicks use the full remote canvas and full webpage restores its styles',async t=>{
+    const {page,tap,touch}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await touch('Start',[135,100],[235,100]);
+    await touch('Move',[85,100],[285,100]);await touch('End');
+    const view=()=>page.locator('canvas').boundingBox();
+    const rect=await view();
+    assert.ok(rect.width>750);
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type.startsWith('mouse_'))),[]);
+    await page.touchscreen.tap(112,130);
+    const position=await page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='mouse_move').at(-1).event.to);
+    assert.ok(Math.abs((position.x+32768)/65535-(112-rect.x)/rect.width)<.002);
+    assert.ok(Math.abs((position.y+32768)/65535-(130-rect.y)/rect.height)<.002);
+    await tap('更多操作');await tap('显示完整网页');
+    assert.equal((await view()).width,390);
+    assert.equal(await page.evaluate(()=>controls.querySelector('.restore').hidden),true);
+  });
+
+  await t.test('virtual grip tap clicks at the pointer, cancellation never clicks',async t=>{
+    const {tap,touch,center,log}=await setup(t);
+    await tap('虚拟鼠标');
+    await touch('Start',await center('移动指针'));await touch('Cancel');
+    assert.deepEqual(await log(),[]);
+    await tap('移动指针');
+    assert.deepEqual(await log(),[{op:'point',x:.5,y:.5},{op:'down',button:0},{op:'up'}]);
+  });
+
+  await t.test('shortcut grid matches the iOS built-ins and sends physical chords',async t=>{
+    const {tap,page,log}=await setup(t);
+    await tap('远程键盘');await tap('快捷键');
+    const shortcuts=await page.evaluate(()=>[...controls.querySelectorAll('.row button')].map(b=>b.textContent));
+    const shelf=read('App/KeyboardShelf.swift').split('enum Entry')[0];
+    assert.deepEqual(shortcuts,[...shelf.matchAll(/\("[^"]+", "([^"]+)"\)/g)].map(m=>m[1]));
+    await tap('Ctrl+F');await tap('Ctrl+Shift+Esc');await tap('Win+E');
+    assert.deepEqual((await log()).map(c=>c.codes),[['ControlLeft','KeyF'],
+      ['ControlLeft','ShiftLeft','Escape'],['MetaLeft','KeyE']]);
   });
 
   await t.test('opposing finger movements do not cause scrolling or a click', async t => {

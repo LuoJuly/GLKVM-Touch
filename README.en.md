@@ -9,7 +9,7 @@ GLKVM Touch is an unofficial GLKVM client for phones and tablets. Control a remo
 | Platform | Connection options | Guides |
 | --- | --- | --- |
 | **iPhone / iPad** · iOS / iPadOS 16+ | LAN or China cloud via Direct H.264, WebRTC or WebKit | [Technical details](docs/details.en.md) · [Feature comparison (Chinese)](docs/feature-comparison.md) |
-| **Android preview** · Android 8.0+ | LAN or China cloud via Android System WebView | [Android setup, recovery and APK builds (Chinese)](android/README.md) |
+| **Android preview** · Android 8.0+ | LAN or China cloud via Android System WebView | [Android guide](android/README.md) · [iOS comparison](docs/android-parity.md) (Chinese) |
 
 ![Local connection, a zoomed desktop with Restore at top left, and the remote keyboard in dark mode](docs/preview.png)
 
@@ -42,7 +42,8 @@ Home Settings offers offline practice, appearance, logs and an optional app lock
 | Task | Action |
 | --- | --- |
 | Click and scroll | Tap to left-click, hold or tap with two fingers to right-click, and swipe vertically with two fingers to scroll. Under 更多操作 → 触控设置, switch between direct touch and trackpad, adjust pointer and scroll speed or toggle accidental touch filtering. |
-| Use the virtual mouse | Tap the mouse icon, drag the nine dots to move the pointer and expand the chevron for buttons and the wheel. Direct taps still work. The lock and mouse buttons move together along the right edge. |
+| Zoom and pan | Pinch to zoom and pan with three fingers. Tap Restore to fit the desktop. Lock freezes the current view. |
+| Use the virtual mouse | Tap the mouse icon. Drag the nine dots to move the pointer or tap them to left-click. Expand the chevron for buttons and the wheel. Direct taps still work. The lock and mouse buttons move together along the right edge. |
 | Type and use shortcuts | Hold a number or punctuation key to preview its alternate symbol. Release to type or slide off to cancel. Backspace and arrow keys repeat when held. Enable an external keyboard under 更多操作. |
 | Copy or save a screenshot | Tap 截图 in the top bar. Choose 复制图片 to paste into a compatible Android app or 保存 PNG to save a file. The two clipboards do not sync. |
 | Dismiss controls | Android Back dismisses panels, the keyboard and the virtual mouse one layer at a time. Tap 退出 to end the session immediately. |

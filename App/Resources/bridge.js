@@ -743,6 +743,8 @@
       .map(v => num(v).toFixed(4)).join(',');
   }
   function postGeometry(g) {
+    // Only the in-page Android adapter can operate on a live DOM element.
+    receiver.surface?.(stream, reportGeometry);
     receiver.postMessage({id, ready:true, bounds:g.bounds, full:g.full, source:g.source});
   }
   function reportGeometry() {

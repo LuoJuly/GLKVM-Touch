@@ -34,7 +34,7 @@ final class ConsoleAssets {
     }
 
     static String adapt(String source, boolean practice) {
-        String code = source.replace("window.webkit.messageHandlers.touchSurface", "({postMessage:receive})")
+        String code = source.replace("window.webkit.messageHandlers.touchSurface", "({postMessage:receive,surface:receive.surface})")
                 .replace("false /* allowLocal */", "true")
                 .replace("false /* allowHID */", "true");
         if (practice) {

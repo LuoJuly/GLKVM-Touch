@@ -66,7 +66,8 @@ public class PageScopeTest {
                 "const receiver = window.webkit.messageHandlers.touchSurface;";
         String code = ConsoleAssets.adapt(source, true);
         assertTrue(code.contains("const local = true;"));
-        assertTrue(code.contains("({postMessage:receive})"));
+        assertTrue(code.contains("({postMessage:receive,surface:receive.surface})"));
+        assertFalse(code.contains("window.webkit"));
         assertFalse(code.contains("false"));
         assertTrue(ConsoleAssets.adapt(source, false).contains("location.protocol"));
     }
