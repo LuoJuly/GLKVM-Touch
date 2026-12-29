@@ -101,4 +101,4 @@ EDID 预设包括 3840×2160（4K，30 Hz）和 3440×1440（50 Hz）。AOC 1080
 | [<img src="App/Resources/coffee_wechat.png" alt="LuoJuly 微信收款码" width="180">](App/Resources/coffee_wechat.png) | [<img src="App/Resources/coffee_alipay.png" alt="LuoJuly 支付宝收款码" width="180">](App/Resources/coffee_alipay.png) |
 | [查看微信收款码大图](App/Resources/coffee_wechat.png) | [打开支付宝](https://qr.alipay.com/2m610324rhm8pk2xfrsbmee) |
 
-也可以在应用首页打开「设置 → 请我喝杯咖啡」查看或保存收款码。付款前请核对收款方。赞赏完全自愿，不影响下载、使用或更新。[反馈问题](https://github.com/LuoJuly/GLKVM-Touch/issues)和分享设备测试结果同样有帮助。
+在应用首页打开「设置 → 请我喝杯咖啡」，选择「支付宝」后可点「打开支付宝」。使用微信或无法跳转时，可保存对应的收款码，再用「扫一扫」从相册选择。付款前请核对收款方。赞赏完全自愿，不影响下载、使用或更新。[反馈问题](https://github.com/LuoJuly/GLKVM-Touch/issues)和分享设备测试结果同样有帮助。

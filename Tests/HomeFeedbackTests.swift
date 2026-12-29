@@ -8,6 +8,21 @@ final class HomeFeedbackTests: XCTestCase {
         view.subviews.flatMap { [$0] + descendants(of: $0) }
     }
 
+    func testCoffeeOnlyShowsAlipayLinkForMatchingCode() throws {
+        let coffee = CoffeeController()
+        let views = descendants(of: coffee.view)
+        let method = try XCTUnwrap(views.compactMap { $0 as? UISegmentedControl }.first)
+        let link = try XCTUnwrap(views.compactMap { $0 as? UIButton }.first { $0.configuration?.title == "打开支付宝" })
+        let code = try XCTUnwrap(views.first { $0.accessibilityLabel == "微信收款码" })
+        XCTAssertTrue(link.isHidden)
+        for index in [1, 0] {
+            method.selectedSegmentIndex = index
+            method.sendActions(for: .valueChanged)
+            XCTAssertEqual(link.isHidden, index == 0)
+            XCTAssertEqual(code.accessibilityLabel, index == 0 ? "微信收款码" : "支付宝收款码")
+        }
+    }
+
     func testCoffeeAndOtherSettingsUseTheSameIconColumn() throws {
         let home = Home()
         home.frame = CGRect(x: 0, y: 0, width: 390, height: 844)

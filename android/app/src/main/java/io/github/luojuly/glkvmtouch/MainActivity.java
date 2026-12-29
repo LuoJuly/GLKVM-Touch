@@ -275,13 +275,15 @@ public final class MainActivity extends Activity {
         TextView recipient = label("", 16, ink, true);
         recipient.setGravity(Gravity.CENTER);
         add(content, recipient, 12);
-        add(content, label("付款前请核对收款方。也可以保存收款码，再用相应应用从相册识别。", 14, sub, false), 12);
+        Button alipay = button("打开支付宝 ↗", card, ink, this::openAlipay);
+        add(content, alipay, 12);
         int wechatId = methods.getChildAt(0).getId();
         methods.setOnCheckedChangeListener((group, id) -> {
             boolean wechat = id == wechatId;
             code.setImageResource(wechat ? R.drawable.coffee_wechat : R.drawable.coffee_alipay);
             code.setContentDescription(wechat ? "微信收款码" : "支付宝收款码");
             recipient.setText(wechat ? "微信 · 七月(**奇)" : "支付宝 · 3D打印小世界");
+            alipay.setVisibility(wechat ? View.GONE : View.VISIBLE);
         });
         methods.check(wechatId);
         add(content, button("保存收款码", ink, paper, () -> {
@@ -290,8 +292,21 @@ public final class MainActivity extends Activity {
             savePng(BitmapFactory.decodeResource(getResources(), resource),
                     wechat ? "LuoJuly-WeChat.png" : "LuoJuly-Alipay.png");
         }), 12);
+        add(content, label("付款前请核对收款方。也可以保存收款码，再用相应应用从相册识别。", 14, sub, false), 12);
         new AlertDialog.Builder(this).setTitle("请我喝杯咖啡").setView(scroll)
                 .setPositiveButton("完成", null).show();
+    }
+
+    private void openAlipay() {
+        Uri link = new Uri.Builder().scheme("alipays").authority("platformapi").path("/startapp")
+                .appendQueryParameter("appId", "20000067")
+                .appendQueryParameter("url", "https://qr.alipay.com/2m610324rhm8pk2xfrsbmee")
+                .build();
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, link).setPackage("com.eg.android.AlipayGphone"));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, "未能打开支付宝。请保存收款码，再用支付宝「扫一扫」从相册选择。", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void restoreRecent() {
