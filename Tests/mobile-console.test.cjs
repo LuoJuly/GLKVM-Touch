@@ -57,7 +57,8 @@ test('Android WebView controls on the intercepted practice page', {
         errors.push('Unexpected request ' + route.request().url());
         return route.abort();
       }
-      const body=remote ? '<meta name="viewport" content="width=device-width"><body style="margin:0"><canvas id="stream-canvas" width="1280" height="720" style="width:100%"></canvas>' : practice;
+      const login=remote==='login' ? '<form style="position:fixed;top:45px;left:20px"><input type="password"></form>':'';
+      const body=remote ? '<meta name="viewport" content="width=device-width"><body style="margin:0"><canvas id="stream-canvas" width="1280" height="720" style="width:100%"></canvas>'+login : practice;
       return route.fulfill({contentType: 'text/html; charset=utf-8', body,
         headers: {'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"}});
     });
@@ -109,6 +110,17 @@ test('Android WebView controls on the intercepted practice page', {
     await page.evaluate(install());
     await page.evaluate(install());
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 1);
+    if(remote==='login') {
+      assert.equal(await page.evaluate(()=>controls.host.style.display),'none');
+      assert.equal(await page.evaluate(()=>sockets.length),0);
+      await page.locator('input').tap({timeout:1500});
+      await page.keyboard.type('local-test');
+      assert.equal(await page.locator('input').inputValue(),'local-test');
+      await page.evaluate(()=>{const field=document.querySelector('input');field.blur();field.type='text';});
+      await page.waitForTimeout(750);
+      assert.equal(await page.evaluate(()=>sockets.length),0);
+      await page.evaluate(()=>document.querySelector('form').hidden=true);
+    }
     await page.waitForFunction(() => window.controls?.host.style.display === 'block', null, {timeout: 3000});
     await page.evaluate(() => {
       const send = window.touchInput;
@@ -157,6 +169,41 @@ test('Android WebView controls on the intercepted practice page', {
       await tap('z');
       assert.deepEqual(await log(), [{op:'keys', codes:['KeyZ']}]);
     }
+  });
+
+  await t.test('a login form above a stream-sized canvas delays controls and socket until dismissed',async t=>{
+    const {page,tap,log}=await setup(t,390,790,'login');
+    assert.equal(await page.evaluate(()=>sockets.length),1);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await tap('远程键盘');await tap('a');
+    assert.deepEqual(await log(),[{op:'keys',codes:['KeyA']}]);
+  });
+
+  await t.test('returning login releases a drag, suspends input and reopens one session after sign-in',async t=>{
+    const {page}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await page.mouse.move(120,90);await page.mouse.down();
+    await page.evaluate(()=>{
+      const field=document.createElement('input');
+      field.autocomplete='one-time-code';
+      field.style='position:fixed;left:10px;top:60px';
+      document.body.appendChild(field);
+    });
+    await page.waitForFunction(()=>controls.host.style.display==='none',null,{timeout:1500});
+    await page.mouse.up();
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='mouse_button')
+      .map(m=>m.event.state)),[true,false]);
+    await page.locator('input').tap({timeout:1500});
+    await page.keyboard.type('1234');
+    await page.waitForTimeout(650);
+    assert.deepEqual(await page.evaluate(()=>sockets.map(s=>s.readyState)),[3]);
+    await page.evaluate(()=>document.querySelector('input').remove());
+    await page.waitForFunction(()=>controls.host.style.display==='block',null,{timeout:2000});
+    assert.deepEqual(await page.evaluate(()=>sockets.map(s=>s.readyState)),[3,0]);
+    await page.evaluate(()=>{sockets[1].open();sockets[1].receive('pong');});
+    await page.touchscreen.tap(120,95);
+    assert.deepEqual(await page.evaluate(()=>sockets[1].sent.filter(m=>m.event_type==='mouse_button')
+      .map(m=>m.event.state)),[true,false]);
   });
 
   await t.test('missing WebSocket support still exposes webpage controls',async t=>{
@@ -406,8 +453,12 @@ test('Android WebView controls on the intercepted practice page', {
       field.focus();
     });
     await page.keyboard.up('AltLeft'); await page.keyboard.type('local-test');
-    assert.deepEqual(await log(),[{op:'keyDown',button:226},{op:'keyUp',button:226}]);
+    assert.deepEqual(await log(),[{op:'keyDown',button:226},{op:'keyUp',button:226},{op:'hide'}]);
     assert.equal(await page.locator('input').inputValue(),'local-test');
+    await page.evaluate(()=>document.querySelector('input').remove());
+    await page.waitForFunction(()=>controls.host.style.display==='block',null,{timeout:2000});
+    await page.evaluate(()=>{sockets[1].open();sockets[1].receive('pong');});
+    await log();
     await enable(); await page.keyboard.down('ShiftLeft'); await tap('远程键盘');
     await page.keyboard.up('ShiftLeft'); await tap('a');
     assert.deepEqual(await log(),[{op:'keyDown',button:225},{op:'keyUp',button:225},{op:'keys',codes:['KeyA']}]);

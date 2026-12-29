@@ -32,7 +32,8 @@ function script(url) {
         contentType: 'text/html; charset=utf-8', body: read('practice.html'),
         headers: {'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"}
       });
-      if (url === login) return route.fulfill({contentType: 'text/html', body: '<input type="password">'});
+      if (url === login) return route.fulfill({contentType: 'text/html',
+        body: '<canvas width="1280" height="720" style="width:100%"></canvas><input type="password" style="position:fixed;left:20px;top:40px">'});
       return route.abort();
     });
     await page.addInitScript(() => {
@@ -48,6 +49,7 @@ function script(url) {
     assert.equal(await page.locator('#glkvm-touch-ui').count(), 0);
     await page.evaluate(script(login));
     assert.equal(await page.locator('#glkvm-touch-ui').isVisible(), false);
+    await page.locator('input').tap({timeout:1500});
     await page.locator('input').fill('local-test');
     await page.goto(practice);
     await page.evaluate(script(practice));

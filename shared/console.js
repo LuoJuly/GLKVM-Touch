@@ -677,7 +677,7 @@ function installConsole(approvedURL, practice, installBridge) {
   let activeSocket=null, rtt=null, pageActive=true, refreshStatus=null;
   const InputSocket = typeof window.WebSocket !== 'function' ? undefined : class extends window.WebSocket {
     constructor(url) {
-      if(raw || !pageActive || practice || !sessionReady) throw new Error('Input inactive');
+      if(raw || !pageActive || practice || loginBlocked || !sessionReady) throw new Error('Input inactive');
       super(url);
       activeSocket=this;
       // The shared bridge has a pong deadline once open. Also bound the
@@ -804,6 +804,72 @@ function installConsole(approvedURL, practice, installBridge) {
       item('more','返回更多操作',()=>openPanel('更多操作'));
     }
   }
+  // A login page can have a full-size background video, and the device may
+  // display a re-authentication form over a running desktop. Inspect only
+  // input metadata and visibility, never the contents of the fields.
+  const loginSelector=['input[type="password" i]','input[autocomplete~="current-password" i]',
+    'input[autocomplete~="new-password" i]','input[autocomplete~="one-time-code" i]',
+    'input[autocomplete~="username" i]'].join(',');
+  const inputs=document.getElementsByTagName('input');
+  const passwordFields=new WeakSet();
+  let loginBlocked=false, resumeTimer, latestGeometry=null;
+  function loginVisible() {
+    for(const field of inputs) {
+      // The form's show-password switch often changes the same input to text.
+      if(field.type==='password') passwordFields.add(field);
+      if(!field.matches(loginSelector) && !(field.type==='text' && passwordFields.has(field))) continue;
+      if(field===document.activeElement) return true;
+      const r=field.getBoundingClientRect();
+      if(r.width<2 || r.height<2 || r.bottom<=0 || r.top>=innerHeight ||
+         r.right<=0 || r.left>=innerWidth) continue;
+      const style=getComputedStyle(field);
+      if(style.visibility==='hidden' || style.visibility==='collapse') continue;
+      let visible=true;
+      for(let node=field;node;node=node.parentElement) {
+        if(getComputedStyle(node).opacity==='0') {visible=false;break;}
+      }
+      if(visible) return true;
+    }
+    return false;
+  }
+  function checkLogin() {
+    if(practice || !pageActive || document.hidden) return;
+    if(loginVisible()) {
+      clearTimeout(resumeTimer);
+      resumeTimer=null;
+      if(loginBlocked) return;
+      loginBlocked=true;
+      if(sessionReady) {
+        reset();
+        send('hide');
+      }
+    } else if(loginBlocked && !resumeTimer) {
+      // Allow the bridge's 550 ms scan to discard a removed desktop, and
+      // keep controls off between consecutive login and verification forms.
+      resumeTimer=setTimeout(()=>{
+        resumeTimer=null;
+        if(!pageActive || document.hidden || loginVisible()) return;
+        loginBlocked=false;
+        if(latestGeometry) {
+          id=latestGeometry.id;
+          send('hide'); // clear retries suppressed while login was active
+          showDesktop(latestGeometry);
+        }
+      },650);
+    }
+  }
+  if(!practice) {
+    checkLogin();
+    const observer=new MutationObserver(()=>{
+      if(inputs.length || loginBlocked) checkLogin();
+    });
+    observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,
+      attributeFilter:['type','autocomplete','class','style','hidden']});
+    for(const event of ['focusin','focusout','transitionend','visibilitychange','scroll']) {
+      document.addEventListener(event,checkLogin,true);
+    }
+    addEventListener('resize',checkLogin);
+  }
   function reset() {
     stopExternal();
     cancelGesture();releasePad();
@@ -822,23 +888,18 @@ function installConsole(approvedURL, practice, installBridge) {
   function suspendControls() {stopExternal();cancelGesture();releasePad();closeKeyboard();layout();}
   addEventListener('blur',suspendControls);
   document.addEventListener('visibilitychange',()=>{if(document.hidden) suspendControls();});
-  addEventListener('pagehide',()=>{pageActive=false;reset();});
-  addEventListener('pageshow',e=>{if(e.persisted) pageActive=true;});
+  addEventListener('pagehide',()=>{
+    pageActive=false;
+    latestGeometry=null;
+    clearTimeout(resumeTimer);
+    resumeTimer=null;
+    reset();
+  });
+  addEventListener('pageshow',e=>{if(e.persisted) {pageActive=true;checkLogin();}});
   addEventListener('online',()=>{
     if(channel!=='connected' && channel!=='connecting') restartInput();
   });
-  installBridge(message=>{
-    if(!pageActive) return;
-    if(message.hidStatus!==undefined) {
-      // Never split a held chord between the webpage and the HID socket.
-      if(heldUsages.size && (channel==='connected')!==(message.hidStatus==='connected')) stopExternal();
-      channel=message.hidStatus;
-      if(channel!=='connected') rtt=null;
-      refreshStatus?.();
-      return;
-    }
-    if(message.ready===false) {reset();return;}
-    if(!message.ready || !message.bounds) return;
+  function showDesktop(message) {
     id=message.id;bounds=message.bounds;resolution=message.source;
     refreshStatus?.();
     host.style.display='block';
@@ -849,5 +910,21 @@ function installConsole(approvedURL, practice, installBridge) {
       x=bounds.x+bounds.width/2;y=bounds.y+bounds.height/2;
     }
     layout();
+  }
+  installBridge(message=>{
+    if(!pageActive) return;
+    if(message.hidStatus!==undefined) {
+      // Never split a held chord between the webpage and the HID socket.
+      if(heldUsages.size && (channel==='connected')!==(message.hidStatus==='connected')) stopExternal();
+      channel=message.hidStatus;
+      if(channel!=='connected') rtt=null;
+      refreshStatus?.();
+      return;
+    }
+    if(message.ready===false) {latestGeometry=null;reset();return;}
+    if(!message.ready || !message.bounds) return;
+    latestGeometry=message;
+    checkLogin();
+    if(!loginBlocked) showDesktop(message);
   },InputSocket,InputKeyEvent);
 }
