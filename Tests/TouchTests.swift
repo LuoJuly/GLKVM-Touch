@@ -1766,7 +1766,7 @@ final class TouchTests: XCTestCase {
             XCTFail("missing trackpadDock button", file: file, line: line)
             return
         }
-        XCTAssertEqual(dock.bounds.size, CGSize(width: 44, height: 44), file: file, line: line)
+        XCTAssertEqual(dock.bounds.size, CGSize(width: 38, height: 44), file: file, line: line)
         XCTAssertEqual(dock.backgroundColor, UIColor.clear, file: file, line: line)
         XCTAssertNotNil(dock.accessibilityLabel, file: file, line: line)
         XCTAssertTrue(dock.accessibilityTraits.contains(.button), file: file, line: line)
@@ -1815,10 +1815,11 @@ final class TouchTests: XCTestCase {
         trackpad.configure(visibleDesktop: trackpad.bounds)
         trackpad.setControllerVisible(true)
         trackpad.cancel(fold: true)
-        XCTAssertGreaterThanOrEqual(trackpad.controllerFrame.width, 204)
         let pointer = CGPoint(x: 195, y: 422)
         for leftHanded in [false, true] {
             assertDockClearOfSurfaces(trackpad, leftHanded: leftHanded)
+            XCTAssertEqual(trackpad.controllerFrame.size, CGSize(width: 192, height: 72))
+            XCTAssertEqual(trackpad.capsuleFrame.size, CGSize(width: 116, height: 72))
             let dock = try XCTUnwrap(findView(UIButton.self, id: "trackpadDock", in: trackpad))
             let before = try XCTUnwrap(dockVisualRects(trackpad, dock))
             XCTAssertEqual(trackpad.capsuleFrame.midX,
@@ -1827,6 +1828,8 @@ final class TouchTests: XCTestCase {
             let capsuleBeforeExpand = trackpad.capsuleFrame
             trackpad.toggleExpanded()
             assertDockClearOfSurfaces(trackpad, leftHanded: leftHanded)
+            XCTAssertEqual(trackpad.controllerFrame.size, CGSize(width: 192, height: 129))
+            XCTAssertEqual(trackpad.pillFrame.size, CGSize(width: 184, height: 52))
             let after = try XCTUnwrap(dockVisualRects(trackpad, dock))
             XCTAssertEqual(trackpad.capsuleFrame, capsuleBeforeExpand)
             XCTAssertEqual(after.disk, before.disk)
@@ -1840,9 +1843,18 @@ final class TouchTests: XCTestCase {
         let scrollPad = try XCTUnwrap(findView(ThumbScrollPad.self, id: "trackpadScrollPad", in: trackpad))
         let capsule = try XCTUnwrap(movePad.superview)
         let pill = try XCTUnwrap(leftButton.superview)
-        assertWhiteFill(capsule.backgroundColor, alpha: 0.20)
-        assertWhiteFill(pill.backgroundColor, alpha: 0.20)
+        assertWhiteFill(capsule.backgroundColor, alpha: 0.68)
+        assertWhiteFill(pill.backgroundColor, alpha: 0.68)
         XCTAssertEqual(capsule.backgroundColor, pill.backgroundColor)
+        let expectedText = ThemePalette.text.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            trackpad.overrideUserInterfaceStyle = style
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            for button in [leftButton, rightButton] {
+                let label = try XCTUnwrap(button.subviews.compactMap { $0 as? UILabel }.first)
+                XCTAssertEqual(label.textColor.resolvedColor(with: traits), expectedText)
+            }
+        }
         let controls: [UIView] = [movePad, leftButton, rightButton, scrollPad]
         for control in controls {
             XCTAssertEqual(control.backgroundColor?.cgColor.alpha ?? -1, 0, accuracy: 0.001)

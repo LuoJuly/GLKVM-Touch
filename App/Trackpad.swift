@@ -76,25 +76,18 @@ private func stationaryReference(for view: UIView) -> UIView {
 }
 
 private enum TrackpadAppearance {
-    static let surfaceFill = UIColor.white.withAlphaComponent(0.20)
+    // Both parts of the mouse sit on white, even when the surrounding UI is dark.
+    static let surfaceFill = UIColor.white.withAlphaComponent(0.68)
     static let controlFill = UIColor.clear
     static let outline = UIColor(white: 0.45, alpha: 0.38)
     static let activeOutlineAlpha: CGFloat = 0.85
 
-    static func foreground(for traits: UITraitCollection) -> UIColor {
-        ThemePalette.text.resolvedColor(with: traits)
-    }
-
-    static func accent(for traits: UITraitCollection) -> UIColor {
-        mint.resolvedColor(with: traits)
-    }
-
-    static func halo(for traits: UITraitCollection) -> UIColor {
-        traits.userInterfaceStyle == .dark ? .black : .white
-    }
+    private static let light = UITraitCollection(userInterfaceStyle: .light)
+    static let foreground = ThemePalette.text.resolvedColor(with: light)
+    static let accent = ThemePalette.accentStrong.resolvedColor(with: light)
 
     static func applyHalo(to layer: CALayer, traits: UITraitCollection, opacity: Float) {
-        layer.shadowColor = halo(for: traits).cgColor
+        layer.shadowColor = UIColor.white.cgColor
         layer.shadowOpacity = opacity
         layer.shadowRadius = 1
         layer.shadowOffset = .zero
@@ -103,7 +96,7 @@ private enum TrackpadAppearance {
 }
 
 private final class TrackpadDockButton: UIButton {
-    static let hitSize: CGFloat = 44
+    static let hitHeight: CGFloat = 44
     static let diskDiameter: CGFloat = 20
     static let markSize: CGFloat = 10
     static let visualEdgeOffset: CGFloat = 10
@@ -246,10 +239,10 @@ final class TrackpadControlButton: UIControl {
 
     private func applyAppearance() {
         let traits = traitCollection
-        let accent = TrackpadAppearance.accent(for: traits)
+        let accent = TrackpadAppearance.accent
         let outline = (isHighlighted ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
                                      : TrackpadAppearance.outline).resolvedColor(with: traits)
-        caption.textColor = TrackpadAppearance.foreground(for: traits)
+        caption.textColor = TrackpadAppearance.foreground
         TrackpadAppearance.applyHalo(to: caption.layer, traits: traits, opacity: 0.85)
         backgroundColor = isHighlighted ? accent.withAlphaComponent(0.26) : TrackpadAppearance.controlFill
         layer.borderColor = outline.cgColor
@@ -362,7 +355,7 @@ final class ThumbMovePad: UIControl {
     private func applyAppearance() {
         let active = isHighlighted || longPressed
         let traits = traitCollection
-        let accent = TrackpadAppearance.accent(for: traits)
+        let accent = TrackpadAppearance.accent
         let outline = (active ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
                               : TrackpadAppearance.outline).resolvedColor(with: traits)
         CATransaction.begin()
@@ -371,7 +364,7 @@ final class ThumbMovePad: UIControl {
         layer.borderWidth = 0.8
         layer.borderColor = outline.cgColor
         dotsLayer.fillColor = accent.withAlphaComponent(active ? 0.95 : 0.72).cgColor
-        dotsLayer.shadowColor = TrackpadAppearance.halo(for: traits).cgColor
+        dotsLayer.shadowColor = UIColor.white.cgColor
         dotsLayer.shadowOpacity = 0.6
         dotsLayer.shadowRadius = 0.8
         dotsLayer.shadowOffset = .zero
@@ -515,7 +508,7 @@ final class ThumbScrollPad: UIControl {
 
     private func applyAppearance() {
         let traits = traitCollection
-        let accent = TrackpadAppearance.accent(for: traits)
+        let accent = TrackpadAppearance.accent
         let outline = (isHighlighted ? accent.withAlphaComponent(TrackpadAppearance.activeOutlineAlpha)
                                      : TrackpadAppearance.outline).resolvedColor(with: traits)
         icon.tintColor = accent
@@ -814,7 +807,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
             surface.backgroundColor = TrackpadAppearance.surfaceFill
             surface.layer.borderColor = outline
         }
-        expandButton.tintColor = TrackpadAppearance.accent(for: traits)
+        expandButton.tintColor = TrackpadAppearance.accent
         TrackpadAppearance.applyHalo(to: expandButton.layer, traits: traits, opacity: 0.7)
     }
 
@@ -955,7 +948,7 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         let capsuleSize = CGSize(width: 116, height: 72)
         let pillSize = CGSize(width: 184, height: 52)
         let gap: CGFloat = 5
-        let controllerSize = CGSize(width: onDock == nil ? (expanded ? pillSize.width : capsuleSize.width) : 204,
+        let controllerSize = CGSize(width: onDock == nil ? (expanded ? pillSize.width : capsuleSize.width) : 192,
                                     height: capsuleSize.height + (expanded ? gap + pillSize.height : 0))
         let pointer = pointerLocation?() ?? bounds.center
         let margin: CGFloat = 8
@@ -1016,11 +1009,11 @@ final class Trackpad: UIView, UIGestureRecognizerDelegate {
         controller.frame = controllerFrame
         dockButton.isHidden = onDock == nil
         dockButton.leftHanded = leftHanded
-        let dockHit = TrackpadDockButton.hitSize
-        dockButton.frame = CGRect(x: leftHanded ? 0 : controllerSize.width - dockHit, y: 0,
-                                  width: dockHit, height: dockHit)
-        dockButton.layoutIfNeeded()
         let capsuleX = (controllerSize.width - capsuleSize.width) / 2
+        // Use only the existing side gutter so the close target never widens the mouse.
+        dockButton.frame = CGRect(x: leftHanded ? 0 : controllerSize.width - capsuleX, y: 0,
+                                  width: capsuleX, height: TrackpadDockButton.hitHeight)
+        dockButton.layoutIfNeeded()
         capsule.frame = CGRect(x: capsuleX, y: 0, width: capsuleSize.width, height: capsuleSize.height)
         if expanded {
             pill.frame = CGRect(x: (controllerSize.width - pillSize.width) / 2,
