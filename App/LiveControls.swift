@@ -115,8 +115,8 @@ final class PointerTools: UIView {
 
     private func availableCenter(_ desired: CGPoint, avoiding obstacles: [CGRect]) -> CGPoint {
         let edges = obstacles.map { $0.insetBy(dx: -26, dy: -26) }
-        let xs = [desired.x, 28, bounds.maxX - 28] + edges.flatMap { [$0.minX, $0.maxX] }
-        let ys = [desired.y, 28, bounds.maxY - 28] + edges.flatMap { [$0.minY, $0.maxY] }
+        let xs: [CGFloat] = [desired.x, 28, bounds.maxX - 28] + edges.flatMap { [$0.minX, $0.maxX] }
+        let ys: [CGFloat] = [desired.y, 28, bounds.maxY - 28] + edges.flatMap { [$0.minY, $0.maxY] }
         var result = CGPoint(x: 28, y: 28)
         var distance = CGFloat.greatestFiniteMagnitude
         for x in xs {
