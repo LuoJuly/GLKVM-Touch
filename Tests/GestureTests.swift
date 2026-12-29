@@ -309,7 +309,7 @@ final class GestureTests: XCTestCase {
         keys.send = { sent.append($0) }
         for (digit, shifted) in KeyboardInput.digits {
             let number = try button(String(digit))
-            XCTAssertEqual(number.accessibilityHint, "Shift " + String(shifted))
+            XCTAssertEqual(number.accessibilityHint, "长按输入 " + String(shifted))
             try button("Shift").sendActions(for: .touchUpInside)
             number.sendActions(for: .touchUpInside)
             XCTAssertEqual(sent.last, ["ShiftLeft", "Digit" + String(digit)])

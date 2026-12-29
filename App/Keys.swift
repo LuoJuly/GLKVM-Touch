@@ -1,10 +1,18 @@
 import UIKit
 
 final class KeyboardPressButton: UIButton {
-    var onPressDown: (() -> Void)?
+    var onFeedback: (() -> Void)?
     private var baseColor: UIColor = .clear
     private var manualPressed = false
-    private var trackingPress = false
+    private enum Press { case idle, down, alternate, cancelled }
+    private var press = Press.idle
+    private var hold: Task<Void, Never>?
+    private var alternate: (primary: String, legend: UILabel)?
+
+    func configureAlternate(primary: String, legend: UILabel) {
+        alternate = (primary, legend)
+        addAction(UIAction { [weak self] _ in self?.cancelAlternate() }, for: .touchDragExit)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -46,20 +54,49 @@ final class KeyboardPressButton: UIButton {
 
     override var isHighlighted: Bool {
         didSet {
-            setManualPressed(isHighlighted)
+            setManualPressed(isHighlighted && press != .cancelled)
         }
     }
 
     func simulatePressDown() {
-        guard !trackingPress else { return }
-        trackingPress = true
+        guard press != .down, press != .alternate else { return }
+        press = .down
         setManualPressed(true)
-        onPressDown?()
+        onFeedback?()
+        guard alternate != nil else { return }
+        hold = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 380_000_000) } catch { return }
+            guard !Task.isCancelled, let self, self.press == .down,
+                  let legend = self.alternate?.legend, let symbol = legend.text else { return }
+            self.press = .alternate
+            legend.alpha = 0
+            self.setTitle(symbol, for: .normal)
+            self.onFeedback?()
+        }
     }
     func simulatePressMove(inside: Bool) { setManualPressed(inside) }
     func simulatePressEnd() {
-        trackingPress = false
+        hold?.cancel()
+        hold = nil
+        if press == .alternate, let alternate {
+            setTitle(alternate.primary, for: .normal)
+            alternate.legend.alpha = 1
+        }
+        press = .idle
         setManualPressed(false)
+    }
+
+    func cancelAlternate() {
+        guard alternate != nil, press == .down || press == .alternate else { return }
+        simulatePressEnd()
+        press = .cancelled
+    }
+
+    // Only release sends a keystroke. A cancelled drag must never fall back to a tap.
+    func finishPress() -> Bool? {
+        defer { simulatePressEnd() }
+        guard press != .cancelled else { return nil }
+        return press == .alternate
     }
 }
 
@@ -97,6 +134,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     private var verticalStacks: [UIStackView] = []
     private var functionBlockHeight: NSLayoutConstraint?
     private var digitHints: [UILabel] = []
+    private var alternateButtons: [KeyboardPressButton] = []
     private var page = 0
     private let indicators = UIStackView()
     private var pills: [UIView] = []
@@ -129,7 +167,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         pager.accessibilityIdentifier = "pcKeyPager"
         view.addSubview(pager)
         let numbers = stack(KeyboardInput.digits.map { digit, shifted in
-            key(String(digit), hint: compact ? String(shifted) : nil)
+            key(String(digit), hint: String(shifted))
         })
         var normal = [modifierRow(), numbers]
         for letters in ["qwertyuiop","asdfghjkl","zxcvbnm"] {
@@ -255,7 +293,13 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard scrollView.bounds.width > 0 else { return }
         let next = scrollView.contentOffset.x >= scrollView.bounds.width / 2 ? 1 : 0
-        if next != page { page = next; updateIndicators() }
+        if next != page { cancelAlternates(); page = next; updateIndicators() }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { cancelAlternates() }
+
+    private func cancelAlternates() {
+        for button in alternateButtons { button.cancelAlternate() }
     }
 
     override func viewDidLayoutSubviews() {
@@ -279,6 +323,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         indicators.frame = CGRect(x: safe.midX - 44, y: bottom - indicatorHeight, width: 88, height: indicatorHeight)
         let target = CGRect(x: safe.minX, y: y, width: safe.width, height: max(0, indicators.frame.minY - y))
         guard pager.frame != target else { return }
+        cancelAlternates()
         let selected = page
         if compact {
             let gap: CGFloat = target.height < 180 ? 2 : 4
@@ -300,6 +345,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     private func select(_ item: Tab) {
         guard !didNotifyClosed else { return }
         if item != activeTab {
+            cancelAlternates()
             let wasSystem = usesSystemInput
             activeTab = item
             modifiers.removeAll()
@@ -336,6 +382,7 @@ final class Keys: UIViewController, UIScrollViewDelegate {
     func notifyClosed() {
         guard !didNotifyClosed else { return }
         didNotifyClosed = true
+        cancelAlternates()
         input.endInput()
         closed(sent)
     }
@@ -351,15 +398,18 @@ final class Keys: UIViewController, UIScrollViewDelegate {
         send(codes)
     }
 
-    private func press(_ label: String, shortcut: Bool) {
+    private func press(_ label: String, shortcut: Bool, shifted: Bool) {
         let scroller = shortcut ? shortcuts : pager
-        guard activeTab == (shortcut ? .shortcuts : .pc),
+        guard !didNotifyClosed, activeTab == (shortcut ? .shortcuts : .pc),
               !scroller.isDragging, !scroller.isDecelerating else { return }
         if let code = KeyboardInput.modifiers[label] {
             if let i = modifiers.firstIndex(of: code) { modifiers.remove(at: i) }
             else { modifiers.append(code) }
         } else {
-            emit(modifiers + KeyboardInput.chord(label).filter { !modifiers.contains($0) })
+            // Shift the physical key. Looking up "+" or "*" directly would select the numpad.
+            var chord = modifiers
+            if shifted && !chord.contains("ShiftLeft") { chord.append("ShiftLeft") }
+            emit(chord + KeyboardInput.chord(label).filter { !chord.contains($0) })
             guard !modifiers.isEmpty else { return }
             modifiers.removeAll()
         }
@@ -474,15 +524,22 @@ final class Keys: UIViewController, UIScrollViewDelegate {
                 small.topAnchor.constraint(equalTo: b.topAnchor, constant: 1),
                 small.trailingAnchor.constraint(equalTo: b.trailingAnchor, constant: -2)
             ])
-            b.accessibilityHint = "Shift \(hint)"
+            b.configureAlternate(primary: label, legend: small)
+            alternateButtons.append(b)
+            b.accessibilityHint = "长按输入 \(hint)"
         }
-        b.onPressDown = { [weak self] in
+        b.onFeedback = { [weak self] in
             self?.haptic.impactOccurred()
             self?.haptic.prepare()
         }
         b.addAction(UIAction { [weak b] _ in b?.simulatePressDown() }, for: .touchDown)
-        b.addAction(UIAction { [weak b] _ in b?.simulatePressEnd() }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        b.addAction(UIAction { [weak self] _ in self?.press(label, shortcut: shortcut != nil) }, for: .touchUpInside)
+        b.addAction(UIAction { [weak b] _ in
+            if hint != nil { b?.cancelAlternate() } else { b?.simulatePressEnd() }
+        }, for: [.touchUpOutside, .touchCancel])
+        b.addAction(UIAction { [weak self, weak b] _ in
+            guard let shifted = b?.finishPress() else { return }
+            self?.press(label, shortcut: shortcut != nil, shifted: shifted)
+        }, for: .touchUpInside)
         return b
     }
 }
