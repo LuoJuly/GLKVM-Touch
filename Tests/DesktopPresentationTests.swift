@@ -11,6 +11,7 @@ final class DesktopPresentationTests: XCTestCase {
                                    [CGPoint.zero, CGPoint(x: 1, y: 0), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]) {
             let options = DesktopViewOptions(rotation: angle)
             let layout = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize, options: options)
+            XCTAssertFalse(layout.needsFit)
             let rect = layout.displayedRect
             let first = layout.containerPoint(forHost: layout.rawRect.origin)
             XCTAssertEqual(first.x, rect.minX + rect.width * origin.x, accuracy: 0.001)
@@ -20,6 +21,7 @@ final class DesktopPresentationTests: XCTestCase {
             let anchor = layout.anchored(hostPoint: host, at: point, zoom: 3)
             let zoomed = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize,
                                               zoom: anchor.zoom, pan: anchor.pan, options: options)
+            XCTAssertTrue(zoomed.needsFit)
             let remote = try XCTUnwrap(NativeGeometry.remotePoint(
                 forContainerNormalized: CGPoint(x: point.x / viewSize.width, y: point.y / viewSize.height),
                 layout: zoomed, containerSize: viewSize))
@@ -31,10 +33,12 @@ final class DesktopPresentationTests: XCTestCase {
     func testQualityCapsUpscalingAndOriginalPixelsCanPan() {
         let small = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize,
             options: DesktopViewOptions(mode: .quality), sourcePointSize: CGSize(width: 160, height: 150))
+        XCTAssertFalse(small.needsFit)
         XCTAssertEqual(small.displayedSize, CGSize(width: 160, height: 150))
         let large = DesktopPresentation(rawBounds: rawBounds, viewSize: viewSize,
             options: DesktopViewOptions(rotation: .right, mode: .original),
             sourcePointSize: CGSize(width: 960, height: 900))
+        XCTAssertTrue(large.needsFit)
         XCTAssertEqual(large.displayedSize, CGSize(width: 900, height: 960))
         XCTAssertEqual(large.panLimit, CGPoint(x: 250, y: 180))
         XCTAssertEqual(large.normalizedBounds, CGRect(x: 0, y: 0, width: 1, height: 1))

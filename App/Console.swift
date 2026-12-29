@@ -1572,6 +1572,26 @@ final class Console: NSObject, WKNavigationDelegate, WKUIDelegate, AdminPassword
         updateWebCover()
         Diagnostics.shared.record(.desktopFullWebPage(full))
     }
+    /// Reproject the local cursor before notifying the UI so it stays on the same remote pixel.
+    func fitDesktop(keeping pointer: CGPoint) -> CGPoint? {
+        guard !localGesturesFrozen, ready, !loading, let before = desktopPresentation, before.needsFit else { return nil }
+        let host = before.inverseHost(CGPoint(x: pointer.x * before.viewSize.width,
+                                               y: pointer.y * before.viewSize.height))
+        pinchActive = false
+        pinchAnchor = nil
+        panActive = false
+        ignorePan = false
+        zoom = 1
+        pan = .zero
+        if isNativeTransport, nativeViewOptions.mode == .original, currentDesktopLayout()?.needsFit == true {
+            nativeViewOptions.mode = .adaptive
+        }
+        _ = refreshPresentation(notify: false)
+        guard let after = desktopPresentation else { return nil }
+        let point = after.containerPoint(forHost: host)
+        return CGPoint(x: point.x / after.viewSize.width, y: point.y / after.viewSize.height)
+    }
+
     func resetViewing() {
         let kind: PointerResetKind = isDesktopActive ? .desktopLive :
             (ready ? .webpageNormal : .webpageDisconnected)

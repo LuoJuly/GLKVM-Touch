@@ -51,6 +51,8 @@ final class CircleIconButton: UIButton {
 }
 
 final class PointerTools: UIView {
+    var onRestore: (() -> Void)?
+    private let restoreButton = UIButton(type: .system)
     var onMouse: (() -> Void)?
     var onLock: (() -> Void)?
     private let mouseButton = CircleIconButton()
@@ -59,6 +61,28 @@ final class PointerTools: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isHidden = true
+        var style = UIButton.Configuration.plain()
+        style.title = "恢复"
+        style.image = UIImage(systemName: "clock.arrow.circlepath")
+        style.imagePadding = 6
+        style.baseForegroundColor = ThemePalette.text
+        style.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var result = attributes
+            result.font = .systemFont(ofSize: 14, weight: .medium)
+            return result
+        }
+        style.background.backgroundColor = ThemePalette.floatingButton
+        style.background.strokeColor = ThemePalette.text.withAlphaComponent(0.16)
+        style.background.strokeWidth = 0.7
+        style.background.backgroundInsets = NSDirectionalEdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
+        style.cornerStyle = .capsule
+        restoreButton.configuration = style
+        restoreButton.accessibilityIdentifier = "liveRestoreFit"
+        restoreButton.accessibilityLabel = "恢复整屏显示"
+        restoreButton.isHidden = true
+        restoreButton.addAction(UIAction { [weak self] _ in self?.onRestore?() }, for: .touchUpInside)
+        addSubview(restoreButton)
         lockButton.accessibilityIdentifier = "liveFloatingLock"
         mouseButton.accessibilityIdentifier = "liveFloatingMouse"
         mouseButton.accessibilityLabel = "展开虚拟鼠标"
@@ -81,8 +105,15 @@ final class PointerTools: UIView {
     private var mousePosition: CGPoint?
     private var dragStart = CGPoint.zero
     private var reserved = CGRect.zero
+    var restoreFrame: CGRect? {
+        isHidden || restoreButton.isHidden ? nil : restoreButton.frame
+    }
+    private var fixedControls: [CGRect] {
+        [reserved] + (restoreFrame.map { [$0] } ?? [])
+    }
     var occupied: [CGRect] {
-        mouseButton.isHidden ? [lockButton.frame] : [lockButton.frame, mouseButton.frame]
+        let controls: [UIButton] = [lockButton, mouseButton, restoreButton]
+        return controls.filter { !$0.isHidden }.map { $0.frame }
     }
 
     func resetPositions() {
@@ -90,8 +121,10 @@ final class PointerTools: UIView {
         mousePosition = nil
     }
 
-    func place(in area: CGRect, locked: Bool, mouseVisible: Bool, avoiding menu: CGRect) {
+    func place(in area: CGRect, locked: Bool, mouseVisible: Bool, needsFit: Bool, avoiding menu: CGRect) {
         frame = area
+        restoreButton.frame = CGRect(x: 8, y: 6, width: 86, height: 44)
+        restoreButton.isHidden = locked || !needsFit
         reserved = menu.offsetBy(dx: -area.minX, dy: -area.minY)
         lockButton.setSymbol(locked ? "lock.fill" : "lock.open",
                              tint: locked ? ThemePalette.accentStrong : ThemePalette.text, pointSize: 18)
@@ -109,8 +142,8 @@ final class PointerTools: UIView {
         let second = bounds.height >= 158 ? CGPoint(x: top.x, y: 80) : CGPoint(x: top.x - 52, y: 28)
         lockButton.bounds.size = CGSize(width: 44, height: 44)
         mouseButton.bounds.size = lockButton.bounds.size
-        lockButton.center = availableCenter(center(lockPosition, fallback: top), avoiding: [reserved])
-        mouseButton.center = availableCenter(center(mousePosition, fallback: second), avoiding: [reserved, lockButton.frame])
+        lockButton.center = availableCenter(center(lockPosition, fallback: top), avoiding: fixedControls)
+        mouseButton.center = availableCenter(center(mousePosition, fallback: second), avoiding: fixedControls + [lockButton.frame])
     }
 
     private func availableCenter(_ desired: CGPoint, avoiding obstacles: [CGRect]) -> CGPoint {
@@ -135,7 +168,7 @@ final class PointerTools: UIView {
         if drag.state == .began { dragStart = button.center }
         let delta = drag.translation(in: self)
         let other = button === lockButton ? mouseButton : lockButton
-        let obstacles = other.isHidden ? [reserved] : [reserved, other.frame]
+        let obstacles = fixedControls + (other.isHidden ? [] : [other.frame])
         let target = CGPoint(x: dragStart.x + delta.x, y: dragStart.y + delta.y)
         button.center = availableCenter(target, avoiding: obstacles)
         let normalized = CGPoint(x: button.center.x / bounds.width, y: button.center.y / bounds.height)

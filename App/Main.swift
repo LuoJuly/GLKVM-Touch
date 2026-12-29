@@ -76,7 +76,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
     private func indicateMouse(_ action: MouseAction) {
         guard let site = console, site.isDesktopActive, site.ready, !site.loading,
               trimView == nil, presentedViewController == nil, message.isHidden else { return }
-        mouseFeedback.show(action, in: usable)
+        mouseFeedback.show(action, in: feedbackArea)
+    }
+    private var feedbackArea: CGRect {
+        guard let frame = pointerTools.restoreFrame else { return usable }
+        let start = pointerTools.convert(frame, to: view).maxX + 4
+        return CGRect(x: start, y: usable.minY, width: max(0, usable.maxX - start), height: usable.height)
     }
     let loader = UIActivityIndicatorView(style: .medium)
     private(set) var console: Console?
@@ -152,6 +157,12 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         loader.color = mint
         floating.onKeyboard = { [weak self] in self?.keyboard() }
         floating.onTouchMode = { [weak self] in self?.toggleDirectTouch() }
+        pointerTools.onRestore = { [weak self] in
+            guard let self, self.trimView == nil, !self.lockedDisplay,
+                  let restored = self.console?.fitDesktop(keeping: self.pointer) else { return }
+            self.pointer = restored
+            self.refresh()
+        }
         pointerTools.onMouse = { [weak self] in self?.openVirtualMouse() }
         pointerTools.onMove = { [weak self] in self?.layoutTrackpad() }
         trackpad.onDock = { [weak self] in self?.dockVirtualMouse() }
@@ -304,7 +315,6 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
                                                 landscape: bounds.width > bounds.height))
         }
         home.frame = bounds
-        if !mouseFeedback.isHidden { mouseFeedback.place(in: bounds) }
         exit.frame = CGRect(x:bounds.minX+12,y:bounds.minY+4,width:44,height:44)
         menu.frame = CGRect(x:bounds.maxX-56,y:bounds.minY+4,width:44,height:44)
         message.frame = CGRect(x: bounds.minX + 10, y: bounds.minY + 12, width: bounds.width - 20, height: 65)
@@ -462,7 +472,9 @@ final class Desktop: UIViewController, UIGestureRecognizerDelegate {
         let target = CGRect(x: x, y: area.maxY - margin - height, width: width, height: height)
         pointerTools.isHidden = false
         pointerTools.place(in: area, locked: lockedDisplay,
-                           mouseVisible: !trackpad.isHidden && trackpad.controllerVisible, avoiding: target)
+                           mouseVisible: !trackpad.isHidden && trackpad.controllerVisible,
+                           needsFit: console?.desktopPresentation?.needsFit == true, avoiding: target)
+        if !mouseFeedback.isHidden { mouseFeedback.place(in: feedbackArea) }
         if animated, !UIAccessibility.isReduceMotionEnabled, floating.frame != target {
             UIView.animate(withDuration: 0.18, delay: 0,
                            options: [.beginFromCurrentState, .curveEaseOut, .allowUserInteraction]) {

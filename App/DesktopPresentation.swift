@@ -92,6 +92,12 @@ struct DesktopPresentation: Equatable {
         return CGSize(width: r.width * displayScale, height: r.height * displayScale)
     }
 
+    // Ignore subpixel rounding at the edges of an already fitted desktop.
+    var needsFit: Bool {
+        isValid && (displayedSize.width > viewSize.width + 0.5 ||
+                    displayedSize.height > viewSize.height + 0.5)
+    }
+
     var panLimit: CGPoint {
         let size = displayedSize
         return CGPoint(x: max(0, (size.width - viewSize.width) / 2),

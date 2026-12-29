@@ -977,6 +977,19 @@ final class TouchTests: XCTestCase {
         XCTAssertEqual(root.pointer.x, zoomPoint.x / containerSize.width, accuracy: 0.002)
         XCTAssertEqual(root.pointer.y, zoomPoint.y / containerSize.height, accuracy: 0.002)
 
+        let restore = try XCTUnwrap(findView(UIButton.self, id: "liveRestoreFit", in: root.pointerTools))
+        XCTAssertFalse(restore.isHidden)
+        let hostBeforeFit = afterZoom.inverseHost(zoomPoint)
+        restore.sendActions(for: .touchUpInside)
+        let fitted = try XCTUnwrap(site.desktopPresentation)
+        XCTAssertTrue(restore.isHidden)
+        XCTAssertEqual(fitted.zoom, 1)
+        XCTAssertEqual(fitted.effectivePan, .zero)
+        XCTAssertTrue(root.trackpad.isHidden)
+        let restoredPoint = CGPoint(x: root.pointer.x * fitted.viewSize.width, y: root.pointer.y * fitted.viewSize.height)
+        XCTAssertEqual(fitted.inverseHost(restoredPoint).x, hostBeforeFit.x, accuracy: 0.1)
+        XCTAssertEqual(fitted.inverseHost(restoredPoint).y, hostBeforeFit.y, accuracy: 0.1)
+
         root.centerPointer()
         let reset = await waitUntil(3) {
             guard let current = site.desktopPresentation else { return false }
