@@ -395,45 +395,49 @@ private final class ConnectionStatusRowView: UIView {
         isAccessibilityElement = true
         accessibilityLabel = row.title
 
-        let leading = UIView()
-        leading.translatesAutoresizingMaskIntoConstraints = false
-        leading.widthAnchor.constraint(equalToConstant: 18).isActive = true
-        leading.heightAnchor.constraint(equalToConstant: 18).isActive = true
-        if let iconName = row.iconName {
-            iconView.image = UIImage(systemName: iconName)
-            iconView.contentMode = .scaleAspectFit
-            iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-            iconView.translatesAutoresizingMaskIntoConstraints = false
-            leading.addSubview(iconView)
-            NSLayoutConstraint.activate([
-                iconView.centerXAnchor.constraint(equalTo: leading.centerXAnchor),
-                iconView.centerYAnchor.constraint(equalTo: leading.centerYAnchor),
-                iconView.widthAnchor.constraint(equalToConstant: 18),
-                iconView.heightAnchor.constraint(equalToConstant: 18)
-            ])
-        }
-
         titleLabel.text = row.title
-        titleLabel.font = .systemFont(ofSize: 14, weight: .regular)
-        titleLabel.textColor = ThemePalette.secondaryText
+        titleLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
+        titleLabel.textColor = ThemePalette.text
         titleLabel.numberOfLines = 1
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.85
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: 14, weight: .semibold)
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         valueLabel.textColor = ThemePalette.text
         valueLabel.textAlignment = .right
         valueLabel.numberOfLines = 1
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        valueLabel.adjustsFontSizeToFitWidth = true
+        valueLabel.minimumScaleFactor = 0.75
+        valueLabel.lineBreakMode = .byTruncatingTail
+        valueLabel.setContentCompressionResistancePriority(UILayoutPriority(749), for: .horizontal)
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        let stack = UIStackView(arrangedSubviews: [leading, titleLabel, valueLabel])
+        var arranged: [UIView] = []
+        if let iconName = row.iconName {
+            iconView.image = UIImage(systemName: iconName)
+            iconView.contentMode = .scaleAspectFit
+            iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            iconView.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                iconView.widthAnchor.constraint(equalToConstant: 14),
+                iconView.heightAnchor.constraint(equalToConstant: 14)
+            ])
+            arranged.append(iconView)
+        }
+        arranged.append(titleLabel)
+        arranged.append(valueLabel)
+
+        let stack = UIStackView(arrangedSubviews: arranged)
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 8
+        stack.spacing = 5
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 30),
+            heightAnchor.constraint(equalToConstant: 21),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
@@ -454,7 +458,7 @@ private final class ConnectionStatusRowView: UIView {
 
     func applyAppearance() {
         iconView.tintColor = ThemePalette.accent
-        titleLabel.textColor = ThemePalette.secondaryText
+        titleLabel.textColor = ThemePalette.text
         valueLabel.textColor = available ? ThemePalette.text : ThemePalette.secondaryText
     }
 }
@@ -468,7 +472,9 @@ final class ConnectionStatusController: UIViewController {
     private let rowsStack = UIStackView()
     private let titleLabel = UILabel()
     private let detailLabel = UILabel()
+    private let infoButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
+    private var showsDetails = false
     private var rowViews: [ConnectionStatusRow: ConnectionStatusRowView] = [:]
     private var timer: Timer?
     private var deviceTask: Task<Void, Never>?
@@ -504,9 +510,11 @@ final class ConnectionStatusController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.isOpaque = false
         view.accessibilityViewIsModal = true
 
-        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        backdrop.backgroundColor = .clear
+        backdrop.isOpaque = false
         backdrop.accessibilityIdentifier = "connectionStatusBackdrop"
         backdrop.isAccessibilityElement = true
         backdrop.accessibilityTraits = .button
@@ -515,46 +523,70 @@ final class ConnectionStatusController: UIViewController {
         backdrop.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         view.addSubview(backdrop)
 
-        panel.backgroundColor = ThemePalette.card
-        panel.layer.cornerRadius = 20
+        panel.backgroundColor = ThemePalette.card.withAlphaComponent(0.74)
+        panel.isOpaque = false
+        panel.layer.cornerRadius = 14
         panel.layer.cornerCurve = .continuous
         panel.layer.borderWidth = 0.7
-        panel.layer.shadowOpacity = 0.18
-        panel.layer.shadowRadius = 18
-        panel.layer.shadowOffset = CGSize(width: -2, height: 4)
+        panel.layer.shadowOpacity = 0.12
+        panel.layer.shadowRadius = 10
+        panel.layer.shadowOffset = CGSize(width: 0, height: 3)
         panel.clipsToBounds = false
         panel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(panel)
 
         titleLabel.text = "连接状态"
-        titleLabel.font = .systemFont(ofSize: 17, weight: .bold)
+        titleLabel.font = .systemFont(ofSize: 14, weight: .bold)
         titleLabel.textColor = ThemePalette.text
+        titleLabel.numberOfLines = 1
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.8
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         titleLabel.accessibilityIdentifier = "connectionStatusTitle"
 
+        let symbol = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        infoButton.setImage(UIImage(systemName: "info.circle", withConfiguration: symbol), for: .normal)
+        infoButton.tintColor = ThemePalette.secondaryText
+        infoButton.backgroundColor = .clear
+        infoButton.accessibilityIdentifier = "connectionStatusInfo"
+        infoButton.accessibilityLabel = "详细信息"
+        infoButton.accessibilityHint = "展开或收起连接详情"
+        infoButton.translatesAutoresizingMaskIntoConstraints = false
+        infoButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        infoButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        infoButton.addAction(UIAction { [weak self] _ in self?.toggleDetails() }, for: .touchUpInside)
+
         closeButton.setImage(UIImage(systemName: "xmark",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)), for: .normal)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
         closeButton.tintColor = ThemePalette.secondaryText
-        closeButton.backgroundColor = ThemePalette.field
-        closeButton.layer.cornerRadius = 20
+        closeButton.backgroundColor = .clear
         closeButton.accessibilityIdentifier = "connectionStatusClose"
         closeButton.accessibilityLabel = "关闭连接状态"
-        closeButton.widthAnchor.constraint(equalToConstant: 40).isActive = true
-        closeButton.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        closeButton.translatesAutoresizingMaskIntoConstraints = false
+        closeButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        closeButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
         closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
 
-        let header = UIStackView(arrangedSubviews: [titleLabel, UIView(), closeButton])
+        let spacer = UIView()
+        let header = UIStackView(arrangedSubviews: [titleLabel, spacer, infoButton, closeButton])
         header.axis = .horizontal
         header.alignment = .center
-        header.spacing = 8
-        header.heightAnchor.constraint(equalToConstant: 44).isActive = true
+        header.spacing = 0
+        header.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(header)
 
         rowsStack.axis = .vertical
         rowsStack.alignment = .fill
-        rowsStack.spacing = 2
+        rowsStack.spacing = 1
         rowsStack.translatesAutoresizingMaskIntoConstraints = false
         scroll.alwaysBounceVertical = false
         scroll.showsVerticalScrollIndicator = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(scroll)
         scroll.addSubview(rowsStack)
         NSLayoutConstraint.activate([
             scroll.contentLayoutGuide.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
@@ -567,6 +599,8 @@ final class ConnectionStatusController: UIViewController {
         detailLabel.font = .systemFont(ofSize: 11, weight: .regular)
         detailLabel.textColor = ThemePalette.secondaryText
         detailLabel.numberOfLines = 0
+        detailLabel.lineBreakMode = .byWordWrapping
+        detailLabel.isHidden = true
         detailLabel.accessibilityIdentifier = "connectionStatusDetail"
 
         for row in ConnectionStatusRow.allCases {
@@ -577,22 +611,14 @@ final class ConnectionStatusController: UIViewController {
                 rowsStack.addArrangedSubview(makeDivider())
             }
             if row == .transport {
-                rowsStack.setCustomSpacing(10, after: rowView)
+                rowsStack.setCustomSpacing(4, after: rowView)
                 rowsStack.addArrangedSubview(detailLabel)
             }
         }
 
-        let content = UIStackView(arrangedSubviews: [header, scroll])
-        content.axis = .vertical
-        content.spacing = 8
-        content.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(content)
-
         let safe = view.safeAreaLayoutGuide
-        let desiredWidth = panel.widthAnchor.constraint(equalTo: safe.widthAnchor, multiplier: 0.74)
+        let desiredWidth = panel.widthAnchor.constraint(equalToConstant: 236)
         desiredWidth.priority = UILayoutPriority(998)
-        let minWidth = panel.widthAnchor.constraint(greaterThanOrEqualToConstant: 252)
-        minWidth.priority = UILayoutPriority(999)
         let fitHeight = scroll.heightAnchor.constraint(equalTo: rowsStack.heightAnchor)
         fitHeight.priority = UILayoutPriority(249)
         let minScrollHeight = scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
@@ -602,20 +628,22 @@ final class ConnectionStatusController: UIViewController {
             backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             backdrop.topAnchor.constraint(equalTo: view.topAnchor),
             backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            panel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
-            panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 12),
-            panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
-            panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 10),
-            panel.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -10),
-            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 316),
+            panel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -60),
+            panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 10),
+            panel.widthAnchor.constraint(lessThanOrEqualToConstant: 236),
             desiredWidth,
-            minWidth,
+            panel.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -16),
+            panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 10),
+            header.topAnchor.constraint(equalTo: panel.topAnchor, constant: 4),
+            header.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: panel.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 44),
+            scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 12),
+            scroll.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -12),
+            scroll.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -8),
             fitHeight,
-            minScrollHeight,
-            content.topAnchor.constraint(equalTo: panel.topAnchor, constant: 12),
-            content.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 14),
-            content.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -14),
-            content.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -12)
+            minScrollHeight
         ])
 
         applyAppearance()
@@ -631,18 +659,41 @@ final class ConnectionStatusController: UIViewController {
     private func makeDivider() -> UIView {
         let divider = UIView()
         divider.backgroundColor = ThemePalette.border
-        divider.heightAnchor.constraint(equalToConstant: 1).isActive = true
         divider.translatesAutoresizingMaskIntoConstraints = false
         let wrap = UIView()
         wrap.translatesAutoresizingMaskIntoConstraints = false
         wrap.addSubview(divider)
         NSLayoutConstraint.activate([
-            divider.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 4),
-            divider.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -4),
-            divider.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 6),
-            divider.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -6)
+            wrap.heightAnchor.constraint(equalToConstant: 5),
+            divider.leadingAnchor.constraint(equalTo: wrap.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
+            divider.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1)
         ])
         return wrap
+    }
+
+    private func toggleDetails() {
+        guard let detail = detailLabel.text, !detail.isEmpty else { return }
+        showsDetails.toggle()
+        updateUI()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        if showsDetails {
+            let bottom = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: bottom), animated: false)
+        } else {
+            scroll.setContentOffset(.zero, animated: false)
+        }
+    }
+
+    private func updateInfoButtonState() {
+        let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        let name = showsDetails ? "info.circle.fill" : "info.circle"
+        infoButton.setImage(UIImage(systemName: name, withConfiguration: config), for: .normal)
+        infoButton.tintColor = showsDetails ? ThemePalette.accent : ThemePalette.secondaryText
+        infoButton.accessibilityValue = showsDetails ? "已展开" : "已收起"
+        infoButton.isEnabled = !(detailLabel.text ?? "").isEmpty
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -682,13 +733,14 @@ final class ConnectionStatusController: UIViewController {
     }
 
     private func applyAppearance() {
-        panel.backgroundColor = ThemePalette.card
-        panel.layer.borderColor = ThemePalette.border.resolvedColor(with: traitCollection).cgColor
+        panel.backgroundColor = ThemePalette.card.withAlphaComponent(0.74)
+        panel.layer.borderColor = ThemePalette.text.resolvedColor(with: traitCollection)
+            .withAlphaComponent(0.16).cgColor
         panel.layer.shadowColor = ThemePalette.scrim.resolvedColor(with: traitCollection).cgColor
-        backdrop.backgroundColor = ThemePalette.scrim.withAlphaComponent(0.38)
+        backdrop.backgroundColor = .clear
         titleLabel.textColor = ThemePalette.text
         closeButton.tintColor = ThemePalette.secondaryText
-        closeButton.backgroundColor = ThemePalette.field
+        infoButton.tintColor = showsDetails ? ThemePalette.accent : ThemePalette.secondaryText
         detailLabel.textColor = ThemePalette.secondaryText
         rowViews.values.forEach { $0.applyAppearance() }
     }
@@ -867,8 +919,14 @@ final class ConnectionStatusController: UIViewController {
             view.setValue(values[row] ?? ConnectionStatusFormatter.unavailable)
         }
         let detail = secondaryText()
+        let detailChanged = detailLabel.text != detail
+        let hiddenChanged = detailLabel.isHidden != (!showsDetails || detail.isEmpty)
         detailLabel.text = detail
-        detailLabel.isHidden = detail.isEmpty
+        detailLabel.isHidden = !showsDetails || detail.isEmpty
+        updateInfoButtonState()
+        if hiddenChanged || (showsDetails && detailChanged) {
+            view.setNeedsLayout()
+        }
     }
 
     private func secondaryText() -> String {
