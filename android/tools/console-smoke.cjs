@@ -81,6 +81,10 @@ function script(url) {
     assert.match(await page.locator('body').getAttribute('data-result'), /拖放成功/);
     await page.mouse.click(120,200,{button:'middle'});
     assert.equal(await page.locator('body').getAttribute('data-result'), '中键成功');
+    await tap('更多操作'); await tap('外接键盘');
+    await page.keyboard.press('Control+c');
+    assert.equal(await page.locator('body').getAttribute('data-result'), 'Ctrl + c');
+    await tap('停止外接键盘');
     await tap('远程键盘');
     await tap('q');
     assert.match(await page.locator('body').getAttribute('data-result'), /q/i);

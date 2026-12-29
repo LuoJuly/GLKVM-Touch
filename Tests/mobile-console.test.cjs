@@ -353,6 +353,88 @@ test('Android WebView controls on the intercepted practice page', {
     assert.deepEqual((await log()).map(c => c.op), ['down','up']);
   });
 
+  await t.test('external keyboard is opt-in, allows touch and sends one press per held key',async t=>{
+    const {page,tap,log,result}=await setup(t);
+    await page.keyboard.press('b');
+    assert.deepEqual(await log(),[]);
+    await tap('更多操作'); await tap('外接键盘');
+    await page.keyboard.down('ControlLeft');
+    await page.keyboard.down('c'); await page.keyboard.down('c');
+    assert.equal(await result(),'Ctrl + c');
+    await page.keyboard.up('c'); await page.keyboard.up('ControlLeft');
+    assert.deepEqual(await log(),[
+      {op:'keyDown',button:224},{op:'keyDown',button:6},{op:'keyUp',button:6},{op:'keyUp',button:224}
+    ]);
+    await page.touchscreen.tap(120,218);
+    await page.keyboard.press('ArrowLeft');
+    assert.deepEqual((await log()).map(c=>c.op),['point','down','up','keyDown','keyUp']);
+    await tap('停止外接键盘');
+    await page.keyboard.press('a');
+    assert.deepEqual(await log(),[]);
+  });
+
+  await t.test('HID preserves physical positions and releases held keys in reverse on focus loss',async t=>{
+    const {page,tap,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await tap('更多操作');await tap('外接键盘');
+    const codes=['KeyZ','Digit0','Backquote','BracketRight','Slash','F12','ArrowRight','Numpad1','Numpad0',
+      'NumpadEnter','NumpadDecimal','Home','Delete','Tab'];
+    for(const code of codes) await page.keyboard.press(code);
+    await page.keyboard.down('ShiftRight'); await page.keyboard.down('KeyA');
+    await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+    await page.keyboard.up('KeyA'); await page.keyboard.up('ShiftRight');
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(m=>m.event_type==='key')
+      .map(m=>[m.event.key,m.event.state])),[
+        ...codes.flatMap(code=>[[code,true],[code,false]]),
+        ['ShiftRight',true],['KeyA',true],['KeyA',false],['ShiftRight',false]
+    ]);
+    await log();
+    await page.keyboard.press('KeyB');
+    assert.deepEqual(await log(),[]);
+  });
+
+  await t.test('external keyboard stops at page fields, menus and virtual keyboard without forwarding text',async t=>{
+    const {page,tap,log}=await setup(t,390,790,true);
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    const enable=async()=>{await tap('更多操作');await tap('外接键盘');};
+    await enable();
+    await page.keyboard.down('AltLeft');
+    await page.evaluate(()=>{
+      const field=document.createElement('input');
+      field.type='password';
+      document.body.appendChild(field);
+      field.focus();
+    });
+    await page.keyboard.up('AltLeft'); await page.keyboard.type('local-test');
+    assert.deepEqual(await log(),[{op:'keyDown',button:226},{op:'keyUp',button:226}]);
+    assert.equal(await page.locator('input').inputValue(),'local-test');
+    await enable(); await page.keyboard.down('ShiftLeft'); await tap('远程键盘');
+    await page.keyboard.up('ShiftLeft'); await tap('a');
+    assert.deepEqual(await log(),[{op:'keyDown',button:225},{op:'keyUp',button:225},{op:'keys',codes:['KeyA']}]);
+    await tap('收起键盘');await enable();
+    await page.keyboard.down('ControlRight'); await tap('更多操作');
+    await page.keyboard.up('ControlRight'); await tap('显示完整网页');
+    await page.keyboard.press('KeyD');
+    assert.deepEqual((await log()).filter(c=>c.op.startsWith('key')),
+      [{op:'keyDown',button:228},{op:'keyUp',button:228}]);
+  });
+
+  await t.test('external keyboard rejects scripted activation and stops a held chord on input route change',async t=>{
+    const {page,tap,log}=await setup(t,390,790,true);
+    await tap('更多操作');
+    await page.evaluate(()=>controls.querySelector('[aria-label="外接键盘"]').click());
+    assert.equal(await page.evaluate(()=>controls.querySelector('.external').hidden),true);
+    await tap('外接键盘');
+    await page.evaluate(()=>controls.activeElement.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyA'})));
+    assert.deepEqual(await log(),[]);
+    await page.keyboard.down('ControlLeft');
+    await page.evaluate(()=>{sockets[0].open();sockets[0].receive('pong');});
+    await page.keyboard.press('KeyC'); await page.keyboard.up('ControlLeft');
+    assert.equal(await page.evaluate(()=>controls.querySelector('.external').hidden),true);
+    assert.deepEqual(await log(),[{op:'keyDown',button:224},{op:'keyUp',button:224}]);
+    assert.deepEqual(await page.evaluate(()=>sockets[0].sent.filter(p=>p.event_type==='key')),[]);
+  });
+
   await t.test('external mouse hovers and presses immediately, including short drags and long left holds',async t=>{
     const {page,log,result}=await setup(t);
     await page.mouse.move(94,316);

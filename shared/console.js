@@ -41,6 +41,10 @@ function installConsole(approvedURL, practice, installBridge) {
     .rail button,.return {width:42px;height:42px;border-radius:50%;border:1px solid #ffffff2b;
        background:#131720bf;box-shadow:0 2px 7px #0001}
     .return {position:absolute;right:9px;bottom:12px}
+    .external {position:absolute;top:8px;left:8px;z-index:2;border-radius:22px;padding:0 13px;
+       background:#131720cc;border:1px solid #ffffff36;font-size:13px}
+    .external svg {width:14px;height:14px;order:1}
+    .touch:focus {outline:none}
     .panel {position:absolute;right:60px;top:50%;transform:translateY(-50%);width:min(274px,calc(100% - 68px));
        max-height:90%;overflow:auto;pointer-events:auto;padding:12px;
        background:#191d27ee;box-shadow:0 5px 25px #0003;border:1px solid #ffffff24;border-radius:22px}
@@ -182,6 +186,7 @@ function installConsole(approvedURL, practice, installBridge) {
     layout();
   },'mouse');
   button(bottomTools,'远程键盘',()=>{
+    stopExternal();
     panel.hidden=true;
     if(keyboard.hidden) keyboard.hidden=false;
     else closeKeyboard();
@@ -268,7 +273,7 @@ function installConsole(approvedURL, practice, installBridge) {
     if(!pad.hidden) {
       const minX=sideKeys ? keyboard.offsetWidth+8 : 4;
       const maxX=innerWidth-pad.offsetWidth-(sideKeys?12:56);
-      const minY=sideKeys?85:30;
+      const minY=sideKeys?85:external.hidden?30:76;
       const maxY=innerHeight-pad.offsetHeight-offset-(sideKeys?62:12);
       pad.style.visibility=(maxX<minX || maxY<minY || !panel.hidden) ? 'hidden' : 'visible';
       mouse.hidden=locked || pad.style.visibility==='visible';
@@ -488,6 +493,65 @@ function installConsole(approvedURL, practice, installBridge) {
     const pair=printable.get(init.code);
     return new window.KeyboardEvent(type,pair ? {...init,key:pair[init.shiftKey?1:0]} : init);
   }
+  // Inverse of the bridge's hidCode table. Forward physical positions only,
+  // never the composed characters or text of the page's focused inputs.
+  const usages=new Map();
+  function usageRange(first,codes) {codes.forEach((code,i)=>usages.set(code,first+i));}
+  usageRange(4,[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(c=>'Key'+c));
+  usageRange(30,digits.map(pair=>pair[2]));
+  usageRange(40,['Enter','Escape','Backspace','Tab','Space','Minus','Equal','BracketLeft','BracketRight',
+    'Backslash','IntlHash','Semicolon','Quote','Backquote','Comma','Period','Slash','CapsLock']);
+  usageRange(58,Array.from({length:12},(_,i)=>'F'+(i+1)));
+  usageRange(70,['PrintScreen','ScrollLock','Pause','Insert','Home','PageUp','Delete','End','PageDown',
+    'ArrowRight','ArrowLeft','ArrowDown','ArrowUp','NumLock','NumpadDivide','NumpadMultiply',
+    'NumpadSubtract','NumpadAdd','NumpadEnter']);
+  usageRange(89,[...'1234567890'].map(n=>'Numpad'+n));
+  usageRange(99,['NumpadDecimal','IntlBackslash','ContextMenu']);
+  usageRange(224,['ControlLeft','ShiftLeft','AltLeft','MetaLeft','ControlRight','ShiftRight','AltRight','MetaRight']);
+  const heldUsages=new Set();
+  const external=button(root,'外接键盘',stopExternal,'close',true);
+  external.className='external';
+  external.setAttribute('aria-label','停止外接键盘');
+  external.hidden=true;
+  function releaseExternal() {
+    const held=[...heldUsages].reverse();
+    heldUsages.clear();
+    for(const button of held) send('keyUp',{button});
+  }
+  function stopExternal() {
+    if(external.hidden) return;
+    external.hidden=true;
+    releaseExternal();
+    touch.removeAttribute('tabindex');
+    layout();
+  }
+  function startExternal(event) {
+    if(!event.isTrusted || !sessionReady || raw || document.hidden) return;
+    panel.hidden=true;
+    touch.tabIndex=-1;
+    touch.focus({preventScroll:true});
+    external.hidden=root.activeElement!==touch;
+    if(external.hidden) touch.removeAttribute('tabindex');
+    layout();
+  }
+  function externalKey(e) {
+    if(!e.isTrusted || external.hidden || root.activeElement!==touch || !sessionReady ||
+       raw || !panel.hidden || !keyboard.hidden || document.hidden) return;
+    const button=usages.get(e.code);
+    if(button===undefined) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if(e.type==='keydown') {
+      if(e.repeat || e.isComposing || e.keyCode===229 || heldUsages.has(button)) return;
+      heldUsages.add(button);
+      send('keyDown',{button});
+    } else if(heldUsages.delete(button)) send('keyUp',{button});
+  }
+  // Only this non-editable, explicitly focused desktop receives key events.
+  touch.addEventListener('keydown',externalKey);
+  touch.addEventListener('keyup',externalKey);
+  touch.addEventListener('blur',stopExternal);
+
   const modifiers=new Set();
   let cancelHold=()=>{};
   function closeKeyboard() {
@@ -651,6 +715,7 @@ function installConsole(approvedURL, practice, installBridge) {
   };
   function restartInput() {
     if(!sessionReady || raw || !pageActive || document.hidden || practice) return;
+    stopExternal();
     cancelGesture();
     releasePad();
     closeKeyboard();
@@ -684,6 +749,7 @@ function installConsole(approvedURL, practice, installBridge) {
     refreshStatus();
   }
   function openPanel(title) {
+    stopExternal();
     cancelGesture();
     releasePad();
     refreshStatus=null;
@@ -698,6 +764,7 @@ function installConsole(approvedURL, practice, installBridge) {
     const toggle=(name,label,on,fn)=>item(name,label+' · '+(on?'已开启':'已关闭'),()=>{fn();openPanel(title);});
     if(title==='更多操作') {
       item('settings','触控设置',()=>openPanel('触控设置'));
+      item('keyboard','外接键盘',startExternal);
       item('help','手势帮助',()=>openPanel('手势帮助'));
       item('center','指针复位',()=>{panel.hidden=true;point(bounds.x+bounds.width/2,bounds.y+bounds.height/2);});
       if(!practice) item('page','显示完整网页',()=>{
@@ -731,12 +798,14 @@ function installConsole(approvedURL, practice, installBridge) {
         make('p',panel,null,'轻点桌面直接点击，长按或双指轻点右击。双指上下滑动滚屏。');
         make('p',panel,null,'在触控板模式下滑动移动指针，轻点在指针处点击。虚拟鼠标可用九点区移动，展开后长按 L 拖动。');
         make('p',panel,null,'外接鼠标可直接移动指针、按住拖动或用滚轮滚动。松开鼠标后可继续触摸操作。');
+        make('p',panel,null,'在「更多操作」点「外接键盘」后，可向电脑发送实体按键，也可继续触摸。点左上角「外接键盘 ×」结束。切到后台或打开菜单时会自动停止。');
         make('p',panel,null,'「符号」页提供美式键盘标点。长按数字或标点预览右上角符号，松开输入，滑出取消。先点 Ctrl、Alt、Shift 或 Win，再点目标键组合输入。');
       }
       item('more','返回更多操作',()=>openPanel('更多操作'));
     }
   }
   function reset() {
+    stopExternal();
     cancelGesture();releasePad();
     sessionReady=false;
     topTools.classList.remove('placed');
@@ -750,7 +819,7 @@ function installConsole(approvedURL, practice, installBridge) {
     host.style.display='none';
   }
   addEventListener('resize',layout);
-  function suspendControls() {cancelGesture();releasePad();closeKeyboard();layout();}
+  function suspendControls() {stopExternal();cancelGesture();releasePad();closeKeyboard();layout();}
   addEventListener('blur',suspendControls);
   document.addEventListener('visibilitychange',()=>{if(document.hidden) suspendControls();});
   addEventListener('pagehide',()=>{pageActive=false;reset();});
@@ -761,6 +830,8 @@ function installConsole(approvedURL, practice, installBridge) {
   installBridge(message=>{
     if(!pageActive) return;
     if(message.hidStatus!==undefined) {
+      // Never split a held chord between the webpage and the HID socket.
+      if(heldUsages.size && (channel==='connected')!==(message.hidStatus==='connected')) stopExternal();
       channel=message.hidStatus;
       if(channel!=='connected') rtt=null;
       refreshStatus?.();
