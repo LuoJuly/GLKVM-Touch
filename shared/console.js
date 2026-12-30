@@ -85,6 +85,9 @@ function installConsole(approvedURL, practice, installBridge) {
     .row.letters button {font-size:16px}
     .pad .buttons button {border:1px solid #0002}
     .pad .wheel {margin-left:4px;width:56px}
+    .pad.left-handed>div {flex-direction:row-reverse}
+    .pad.left-handed .wheel {margin:0 4px 0 0}
+    .pad.left-handed .dismiss {left:-4px;right:auto}
     .keyboard {position:absolute;bottom:0;left:0;right:0;pointer-events:auto;
        background:#202124;padding:0 6px max(5px,env(safe-area-inset-bottom));--gap:4px;
        --height:clamp(30px,4.7vh,52px);max-height:100%;overflow:auto;overscroll-behavior:contain}
@@ -283,13 +286,15 @@ function installConsole(approvedURL, practice, installBridge) {
     arrow.style.left = (x-bounds.x)*innerWidth+'px';
     arrow.style.top = (y-bounds.y)*innerHeight+'px';
     if(!pad.hidden) {
-      const minX=sideKeys ? keyboard.offsetWidth+8 : 4;
+      const leftHanded=pad.classList.contains('left-handed');
+      const minX=(sideKeys ? keyboard.offsetWidth : 0)+(leftHanded ? 14 : sideKeys ? 8 : 4);
       const maxX=innerWidth-pad.offsetWidth-(sideKeys?12:56);
       const minY=sideKeys?85:external.hidden?30:76;
       const maxY=innerHeight-pad.offsetHeight-offset-(sideKeys?62:12);
       pad.style.visibility=(maxX<minX || maxY<minY || !panel.hidden) ? 'hidden' : 'visible';
       mouse.hidden=locked || pad.style.visibility==='visible';
-      pad.style.left = clamp(x*innerWidth+12,minX,maxX)+'px';
+      const originX=leftHanded ? x*innerWidth-12-pad.offsetWidth : x*innerWidth+12;
+      pad.style.left = clamp(originX,minX,maxX)+'px';
       pad.style.top = clamp(y*innerHeight+17,minY,maxY)+'px';
     }
     positionDock();
@@ -961,6 +966,7 @@ function installConsole(approvedURL, practice, installBridge) {
         });
         else make('p',panel,null,'请先解锁并关闭虚拟鼠标，再切换触控方式。');
         toggle('settings','防误触',protect,()=>{protect=!protect;});
+        toggle('mouse','左手模式',pad.classList.contains('left-handed'),()=>pad.classList.toggle('left-handed'));
         toggle('down','工具栏 6 秒后收起',autoFold,()=>{autoFold=!autoFold;scheduleFold();});
         slider('鼠标不透明度',.3,1,.01,pad.dataset.opacity || .74,n=>Math.round(n*100)+'%',n=>{
           pad.dataset.opacity=n;

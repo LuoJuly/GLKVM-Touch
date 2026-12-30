@@ -964,6 +964,29 @@ test('Android WebView controls on the intercepted practice page', {
     assert.equal(await page.evaluate(()=>controls.querySelector('.restore').hidden),true);
   });
 
+  await t.test('left-handed mouse mirrors both rows without swapping physical buttons',async t=>{
+    const {page,tap,center,log}=await setup(t,430,880);
+    const x=async name=>(await center(name))[0];
+    const toggle=async state=>{
+      await tap('更多操作');await tap('触控设置');
+      await tap('左手模式 · '+state);await tap('关闭');
+    };
+    await toggle('已关闭');
+    await tap('虚拟鼠标');
+    assert.ok(await x('关闭鼠标') < await x('展开鼠标'));
+    assert.ok(await x('展开鼠标') < await x('移动指针'));
+    await tap('展开鼠标');
+    assert.ok(await x('滚轮') < await x('R'));
+    assert.ok(await x('R') < await x('L'));
+    assert.ok(await page.evaluate(()=>controls.querySelector('.pad').getBoundingClientRect().right < innerWidth/2));
+    await tap('L');await tap('R');
+    assert.deepEqual((await log()).filter(c=>c.op==='down').map(c=>c.button),[0,2]);
+    await toggle('已开启');
+    assert.ok(await x('L') < await x('R'));
+    assert.ok(await x('R') < await x('滚轮'));
+    assert.ok(await x('移动指针') < await x('关闭鼠标'));
+  });
+
   await t.test('virtual grip tap clicks at the pointer, cancellation never clicks',async t=>{
     const {tap,touch,center,log}=await setup(t);
     await tap('虚拟鼠标');
