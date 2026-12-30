@@ -19,7 +19,7 @@ final class DesktopCapture {
     private int sequence;
     private WebView pending;
     private AlertDialog preview;
-    private final FrameClipboard clipboard = new FrameClipboard();
+    private final FrameExport export = new FrameExport();
     private final Runnable timeout = this::abort;
 
     DesktopCapture(MainActivity host, String frame) {
@@ -29,6 +29,7 @@ final class DesktopCapture {
 
     void start(WebView web) {
         if (pending != null || preview != null) return;
+        export.cancel();
         pending = web;
         int ticket = ++sequence;
         web.postDelayed(timeout, 2000);
@@ -113,7 +114,7 @@ final class DesktopCapture {
     }
 
     void cancel(boolean restore) {
-        clipboard.cancel();
+        export.cancel();
         if (pending != null && restore) pending.evaluateJavascript(frame + "(false)", null);
         clear();
         if (preview != null) preview.dismiss();
@@ -132,17 +133,28 @@ final class DesktopCapture {
         LinearLayout content = new LinearLayout(host);
         content.setOrientation(LinearLayout.VERTICAL);
         Button select = host.button("框选截图", host.ink, host.paper, () -> {});
-        FramePreview image = new FramePreview(host, bitmap, view -> updateActions(view, select));
+        Button share = host.button("分享截图", host.ink, host.paper, () -> {});
+        FramePreview image = new FramePreview(host, bitmap, view -> updateActions(view, select, share));
         select.setOnClickListener(v -> image.toggleSelection());
+        share.setOnClickListener(v -> {
+            if (image.selecting() || preview == null) return;
+            preview.dismiss();
+            export.share(host, image.image());
+        });
         content.addView(image, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        content.addView(select, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        LinearLayout actions = new LinearLayout(host);
+        actions.addView(select, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout.LayoutParams shareLayout = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+        shareLayout.setMarginStart(host.dp(8));
+        actions.addView(share, shareLayout);
+        content.addView(actions, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         preview = new AlertDialog.Builder(host)
                 .setTitle("截图预览")
                 .setView(content)
                 .setNegativeButton("取消", null)
                 .setNeutralButton("复制图片", (dialog, which) -> {
-                    if (!image.selecting()) clipboard.copy(host, image.image());
+                    if (!image.selecting()) export.copy(host, image.image());
                 })
                 .setPositiveButton("保存 PNG", null)
                 .setOnDismissListener(dialog -> preview = null)
@@ -158,16 +170,18 @@ final class DesktopCapture {
                 host.saveFrame(image.image());
             }
         });
-        updateActions(image, select);
+        updateActions(image, select, share);
     }
 
-    private void updateActions(FramePreview image, Button select) {
+    private void updateActions(FramePreview image, Button select, Button share) {
         if (preview == null) return;
         boolean editing = image.selecting();
         Bitmap current = image.image();
         preview.setTitle(editing ? "拖动框选区域" : (image.cropped() ? "选区" : "截图预览")
                 + "  ·  " + current.getWidth() + " × " + current.getHeight());
         select.setText(editing ? "取消框选" : image.cropped() ? "恢复完整截图" : "框选截图");
+        share.setVisibility(editing ? Button.GONE : Button.VISIBLE);
+        share.setText(image.cropped() ? "分享选区" : "分享截图");
         preview.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!editing);
         Button save = preview.getButton(AlertDialog.BUTTON_POSITIVE);
         save.setText(editing ? "裁切" : "保存 PNG");

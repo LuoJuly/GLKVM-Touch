@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
@@ -17,9 +18,9 @@ import java.io.IOException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 
-/** Encode off the UI thread. Only a still-active preview request can replace the clipboard. */
-final class FrameClipboard {
-    private static final Executor IO = Executors.newSingleThreadExecutor(r -> new Thread(r, "GLKVM-Clipboard"));
+/** Encode off the UI thread. Discard stale requests before granting access to the image. */
+final class FrameExport {
+    private static final Executor IO = Executors.newSingleThreadExecutor(r -> new Thread(r, "GLKVM-Export"));
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private int generation;
 
@@ -30,21 +31,29 @@ final class FrameClipboard {
     void cancel() { generation++; }
 
     void copy(Context context, Bitmap bitmap) {
-        Context app = context.getApplicationContext();
+        encode(context.getApplicationContext(), bitmap, null);
+    }
+
+    void share(MainActivity host, Bitmap bitmap) {
+        encode(host.getApplicationContext(), bitmap, host);
+    }
+
+    private void encode(Context app, Bitmap bitmap, MainActivity shareHost) {
         FrameCache cache = new FrameCache(app.getCacheDir());
         int ticket = ++generation;
         IO.execute(() -> {
             try {
-                File file = cache.encode(out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out));
-                UI.post(() -> publish(app, cache, file, ticket));
+                FrameCache.Writer writer = out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+                File file = shareHost == null ? cache.encode(writer) : cache.encodeShare(writer);
+                UI.post(() -> publish(app, cache, file, ticket, shareHost));
             } catch (IOException | RuntimeException | OutOfMemoryError failed) {
-                UI.post(() -> { if (generation == ticket) error(app); });
+                UI.post(() -> { if (generation == ticket) error(app, shareHost != null); });
             }
         });
     }
 
-    private void publish(Context app, FrameCache cache, File file, int ticket) {
-        if (ticket != generation) {
+    private void publish(Context app, FrameCache cache, File file, int ticket, MainActivity shareHost) {
+        if (ticket != generation || (shareHost != null && (shareHost.isFinishing() || shareHost.isDestroyed()))) {
             IO.execute(file::delete);
             return;
         }
@@ -56,10 +65,18 @@ final class FrameClipboard {
             extras.putBoolean(Build.VERSION.SDK_INT >= 33 ? ClipDescription.EXTRA_IS_SENSITIVE
                     : "android.content.extra.IS_SENSITIVE", true);
             clip.getDescription().setExtras(extras);
+            if (shareHost != null) {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("image/png")
+                        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                send.setClipData(clip);
+                shareHost.startActivity(Intent.createChooser(send, "分享截图"));
+                UI.postDelayed(() -> scheduleCleanup(cache), FrameCache.SHARE_LIFETIME_MS);
+                return;
+            }
             app.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
         } catch (RuntimeException failed) {
             IO.execute(file::delete);
-            error(app);
+            error(app, shareHost != null);
             return;
         }
         IO.execute(() -> cache.clean(file, System.currentTimeMillis()));
@@ -69,7 +86,7 @@ final class FrameClipboard {
         }
     }
 
-    private static void error(Context app) {
-        Toast.makeText(app, "复制图片失败，请重试或选择保存 PNG", Toast.LENGTH_SHORT).show();
+    private static void error(Context app, boolean sharing) {
+        Toast.makeText(app, (sharing ? "分享" : "复制") + "图片失败，请重试或选择保存 PNG", Toast.LENGTH_SHORT).show();
     }
 }

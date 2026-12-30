@@ -17,6 +17,45 @@ public class FrameCacheTest {
         return cache.encode(out -> { out.write(value); return true; });
     }
 
+    @Test public void sharingDoesNotChangeTheClipboardAndReplacementKeepsActiveShares() throws IOException {
+        FrameCache cache = new FrameCache(temp.getRoot());
+        File clip = write(cache, 1);
+        File first = cache.encodeShare(out -> { out.write(2); return true; });
+        File second = cache.encodeShare(out -> { out.write(3); return true; });
+        assertNotEquals(first, second);
+        assertArrayEquals(new byte[]{1}, Files.readAllBytes(clip.toPath()));
+        File next = write(cache, 4);
+        long now = next.lastModified();
+        cache.clean(next, now);
+        assertFalse(clip.exists());
+        assertEquals(first, cache.resolve("/" + first.getName(), now));
+        assertEquals(second, cache.resolve("/" + second.getName(), now));
+        assertArrayEquals(new byte[]{2}, Files.readAllBytes(first.toPath()));
+        assertArrayEquals(new byte[]{3}, Files.readAllBytes(second.toPath()));
+    }
+
+    @Test public void sharingExpiresIndependentlyAndRejectsNestedPaths() throws IOException {
+        FrameCache cache = new FrameCache(temp.getRoot());
+        File clip = write(cache, 1);
+        File share = cache.encodeShare(out -> { out.write(2); return true; });
+        long expiry = share.lastModified() + FrameCache.SHARE_LIFETIME_MS;
+        String path = "/" + share.getName();
+        assertEquals(share, cache.resolve(path, expiry - 1));
+        assertNull(cache.resolve("/share-" + share.getName(), expiry - 1));
+        assertNull(cache.resolve("/share-../" + clip.getName(), expiry - 1));
+        assertNull(cache.resolve(path, expiry));
+        cache.clean(null, expiry);
+        assertFalse(share.exists());
+        assertEquals(clip, cache.resolve("/" + clip.getName(), expiry));
+    }
+
+    @Test public void failedShareRemovesPartialFileOnly() throws IOException {
+        FrameCache cache = new FrameCache(temp.getRoot());
+        File clip = write(cache, 1);
+        assertThrows(IOException.class, () -> cache.encodeShare(out -> { out.write(2); return false; }));
+        assertArrayEquals(new File[]{clip}, clip.getParentFile().listFiles());
+    }
+
     @Test public void replacementHasANewUriAndRetiresOnlyOlderClips() throws IOException {
         FrameCache cache = new FrameCache(temp.getRoot());
         File first = write(cache, 1);

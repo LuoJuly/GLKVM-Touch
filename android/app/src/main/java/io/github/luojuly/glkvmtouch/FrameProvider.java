@@ -12,14 +12,14 @@ import java.io.File;
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
 
-/** Only Android's per-URI grants can expose one read-only screenshot to a paste target. */
+/** Only Android's per-URI grants can expose one read-only screenshot to a paste or share target. */
 public final class FrameProvider extends ContentProvider {
     private static final String[] COLUMNS = {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
     private FrameCache cache;
 
     @Override public boolean onCreate() {
         cache = new FrameCache(getContext().getCacheDir());
-        FrameClipboard.scheduleCleanup(cache);
+        FrameExport.scheduleCleanup(cache);
         return true;
     }
 
