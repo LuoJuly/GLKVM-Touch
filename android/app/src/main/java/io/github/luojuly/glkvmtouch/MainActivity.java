@@ -38,7 +38,11 @@ import org.json.JSONArray;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -48,6 +52,10 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private ScrollView home;
     private LinearLayout recent;
+    private Button checkRecent;
+    private final Map<String, SavedDeviceProbe.Result> results = new HashMap<>();
+    private final Map<String, SavedDeviceProbe> pending = new HashMap<>();
+    private ExecutorService checks;
     private EditText field;
     private SharedPreferences devices;
     private final RecentDevices history = new RecentDevices();
@@ -225,7 +233,12 @@ public final class MainActivity extends Activity {
         quick.addView(button("鼠标练习", ink, card, () -> open(PageScope.practice())), practice);
         add(body, quick, 12);
 
-        add(body, label("最近设备", 17, ink, true), 24);
+        LinearLayout headerRow = new LinearLayout(this);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        headerRow.addView(label("最近设备", 17, ink, true), new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        checkRecent = button("检测连接", ink, paper, this::toggleChecks);
+        headerRow.addView(checkRecent, WRAP_CONTENT, WRAP_CONTENT);
+        add(body, headerRow, 18);
         recent = column();
         add(body, recent, 4);
         updateRecent();
@@ -321,6 +334,7 @@ public final class MainActivity extends Activity {
     }
 
     private void saveRecent() {
+        stopChecks();
         JSONArray data = new JSONArray();
         for (RecentDevices.Entry item : history.chronological()) {
             data.put(new JSONArray().put(item.url).put(item.alias).put(item.pinned));
@@ -329,9 +343,60 @@ public final class MainActivity extends Activity {
         updateRecent();
     }
 
+    private void stopChecks() {
+        if (checks != null) {
+            checks.shutdownNow();
+            checks = null;
+        }
+        for (SavedDeviceProbe probe : pending.values()) probe.cancel();
+        pending.clear();
+        results.clear();
+    }
+
+    private void toggleChecks() {
+        if (checks != null) {
+            stopChecks();
+        } else {
+            results.clear();
+            checks = Executors.newFixedThreadPool(4);
+            for (RecentDevices.Entry entry : history.displayed()) {
+                String url = entry.url;
+                SavedDeviceProbe probe = new SavedDeviceProbe();
+                pending.put(url, probe);
+                checks.execute(() -> {
+                    Runnable timeout = () -> {
+                        if (pending.get(url) != probe) return;
+                        probe.cancel();
+                        finishCheck(url, probe, SavedDeviceProbe.Result.UNREACHABLE);
+                    };
+                    root.postDelayed(timeout, 5000);
+                    SavedDeviceProbe.Result result = probe.check(url);
+                    root.removeCallbacks(timeout);
+                    runOnUiThread(() -> finishCheck(url, probe, result));
+                });
+            }
+        }
+        updateRecent();
+    }
+
+    private void finishCheck(String url, SavedDeviceProbe probe, SavedDeviceProbe.Result result) {
+        if (pending.get(url) != probe) return;
+        pending.remove(url);
+        results.put(url, result);
+        if (pending.isEmpty()) {
+            checks.shutdown();
+            checks = null;
+        }
+        updateRecent();
+    }
+
     private void updateRecent() {
         recent.removeAllViews();
         List<RecentDevices.Entry> entries = history.displayed();
+        checkRecent.setVisibility(entries.isEmpty() ? View.GONE : View.VISIBLE);
+        checkRecent.setText(checks == null ? "检测连接" : "停止检测");
+        if (!pending.isEmpty() || !results.isEmpty())
+            add(recent, label("仅检测已保存地址的 HTTPS 响应，不会登录设备。", 12, sub, false), 4);
         if (entries.isEmpty()) add(recent, label("保存后可在这里一键连接。", 14, sub, false), 8);
         for (RecentDevices.Entry item : entries) {
             LinearLayout row = new LinearLayout(this);
@@ -353,7 +418,11 @@ public final class MainActivity extends Activity {
                 address.setEllipsize(TextUtils.TruncateAt.MIDDLE);
                 add(connect, address, 4);
             }
-            connect.setContentDescription("连接 " + item.title() + (item.alias.isEmpty() ? "" : "，" + item.address()));
+            SavedDeviceProbe.Result result = results.get(item.url);
+            String status = result != null ? result.label : pending.containsKey(item.url) ? "检测中…" : "";
+            if (!status.isEmpty()) add(connect, label(status, 13, sub, false), 4);
+            connect.setContentDescription("连接 " + item.title() + (item.alias.isEmpty() ? "" : "，" + item.address())
+                    + (status.isEmpty() ? "" : "，" + status));
             row.addView(connect, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
             Button menu = button("•••", sub, card, () -> {});
             menu.setContentDescription("管理 " + item.title());
@@ -412,6 +481,8 @@ public final class MainActivity extends Activity {
 
     private void open(PageScope target) {
         if (target == null || session != null) return;
+        stopChecks();
+        updateRecent();
         if (assets == null) {
             try { assets = new ConsoleAssets(getAssets()); }
             catch (IOException e) {
@@ -499,6 +570,10 @@ public final class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
     @Override protected void onPause() {
+        if (checks != null || !results.isEmpty()) {
+            stopChecks();
+            updateRecent();
+        }
         if (session != null) session.pause();
         super.onPause();
     }
