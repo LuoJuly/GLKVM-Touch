@@ -5,7 +5,8 @@ import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.view.PixelCopy;
 import android.webkit.WebView;
-import android.widget.ImageView;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import org.json.JSONArray;
@@ -128,18 +129,48 @@ final class DesktopCapture {
     }
 
     private void show(Bitmap bitmap) {
-        ImageView image = new ImageView(host);
-        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        image.setAdjustViewBounds(true);
-        image.setImageBitmap(bitmap);
-        image.setContentDescription("远程画面截图");
+        LinearLayout content = new LinearLayout(host);
+        content.setOrientation(LinearLayout.VERTICAL);
+        Button select = host.button("框选截图", host.ink, host.paper, () -> {});
+        FramePreview image = new FramePreview(host, bitmap, view -> updateActions(view, select));
+        select.setOnClickListener(v -> image.toggleSelection());
+        content.addView(image, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        content.addView(select, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         preview = new AlertDialog.Builder(host)
-                .setTitle("截图预览  ·  " + bitmap.getWidth() + " × " + bitmap.getHeight())
-                .setView(image)
+                .setTitle("截图预览")
+                .setView(content)
                 .setNegativeButton("取消", null)
-                .setNeutralButton("复制图片", (dialog, which) -> clipboard.copy(host, bitmap))
-                .setPositiveButton("保存 PNG", (dialog, which) -> host.saveFrame(bitmap))
+                .setNeutralButton("复制图片", (dialog, which) -> {
+                    if (!image.selecting()) clipboard.copy(host, image.image());
+                })
+                .setPositiveButton("保存 PNG", null)
                 .setOnDismissListener(dialog -> preview = null)
                 .show();
+        preview.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (image.selecting()) {
+                try { image.apply(); }
+                catch (OutOfMemoryError failure) {
+                    Toast.makeText(host, "内存不足，请尝试较小的选区", Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                preview.dismiss();
+                host.saveFrame(image.image());
+            }
+        });
+        updateActions(image, select);
+    }
+
+    private void updateActions(FramePreview image, Button select) {
+        if (preview == null) return;
+        boolean editing = image.selecting();
+        Bitmap current = image.image();
+        preview.setTitle(editing ? "拖动框选区域" : (image.cropped() ? "选区" : "截图预览")
+                + "  ·  " + current.getWidth() + " × " + current.getHeight());
+        select.setText(editing ? "取消框选" : image.cropped() ? "恢复完整截图" : "框选截图");
+        preview.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(!editing);
+        Button save = preview.getButton(AlertDialog.BUTTON_POSITIVE);
+        save.setText(editing ? "裁切" : "保存 PNG");
+        save.setEnabled(!editing || image.canApply());
     }
 }

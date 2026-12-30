@@ -4,6 +4,30 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class FrameCropTest {
+    @Test public void reverseDragPreservesTouchedPixels() {
+        FrameCrop crop = FrameCrop.selection(101, 51, .75, .875, .25, .125);
+        assertEquals(25, crop.left);
+        assertEquals(6, crop.top);
+        assertEquals(76, crop.right);
+        assertEquals(45, crop.bottom);
+    }
+
+    @Test public void selectionClipsAtBitmapEdgesAndSupportsOnePixel() {
+        FrameCrop crop = FrameCrop.selection(640, 360, -.2, 1.4, .001, .999);
+        assertEquals(0, crop.left);
+        assertEquals(359, crop.top);
+        assertEquals(1, crop.right);
+        assertEquals(360, crop.bottom);
+    }
+
+    @Test public void invalidSelectionNeverFallsBackToFullFrame() {
+        assertNull(FrameCrop.selection(640, 360, .1, .3, .1, .7));
+        assertNull(FrameCrop.selection(640, 360, 1, 0, 1.3, .3));
+        assertNull(FrameCrop.selection(640, 360, Double.NaN, 0, 1, 1));
+        assertNull(FrameCrop.selection(640, 360, 0, 0, Double.POSITIVE_INFINITY, 1));
+        assertNull(FrameCrop.selection(0, 360, 0, 0, 1, 1));
+    }
+
     @Test public void removesLetterboxingWithoutScalingOrdinaryFrames() {
         FrameCrop frame = FrameCrop.from(1280, 2560, 0, .359375, 1, .28125);
         assertEquals(920, frame.top);
