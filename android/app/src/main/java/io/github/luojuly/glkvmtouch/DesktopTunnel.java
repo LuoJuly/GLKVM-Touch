@@ -27,9 +27,11 @@ final class DesktopTunnel extends WebMessagePortCompat.WebMessageCallbackCompat 
     private final WebMessagePortCompat port;
     private final Consumer<JSONObject> events;
     private final Consumer<byte[]> capture;
+    private final NativeVideo video;
     private boolean closed, paused;
 
-    DesktopTunnel(DeviceClient client, WebMessagePortCompat port, Consumer<JSONObject> events, Consumer<byte[]> capture) {
+    DesktopTunnel(DeviceClient client, WebMessagePortCompat port, Consumer<JSONObject> events, Consumer<byte[]> capture,NativeVideo video) {
+        this.video=video;
         this.client=client;
         this.port=port;
         this.events=events;
@@ -143,6 +145,7 @@ final class DesktopTunnel extends WebMessagePortCompat.WebMessageCallbackCompat 
         }
         @Override public void onMessage(WebSocket ws,ByteString value){
             if(channel!=DeviceClient.Channel.VIDEO || value.size()>8388608 || value.size()==0)return;
+            if(stopped||video!=null&&video.accept(id,value))return;
             try {
                 if(!frames.tryAcquire(2,TimeUnit.SECONDS)){main.post(this::end);return;}
             }catch(InterruptedException e){Thread.currentThread().interrupt();main.post(this::end);return;}

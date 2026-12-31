@@ -1,0 +1,89 @@
+name: Attach verified builds to draft
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Existing empty draft release targeting this main commit
+        required: true
+        type: string
+      apk_run:
+        description: Successful APK run ID
+        required: true
+        type: string
+      ipa_run:
+        description: Successful IPA run ID
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_ID: ${{ inputs.release_id }}
+      APK_RUN: ${{ inputs.apk_run }}
+      IPA_RUN: ${{ inputs.ipa_run }}
+    steps:
+      - name: Check the draft and both main push runs
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" > draft.json
+          jq -e --arg sha "$GITHUB_SHA" '.draft and .target_commitish == $sha and (.assets|length)==0 and (.tag_name|test("^android-v[0-9]+[.][0-9]+[.][0-9]+$"))' draft.json
+          for platform in apk ipa; do
+            run="$APK_RUN"
+            if [[ "$platform" == ipa ]]; then run="$IPA_RUN"; fi
+            [[ "$run" =~ ^[0-9]+$ ]]
+            gh api "repos/$GH_REPO/actions/runs/$run" > "$platform.json"
+            jq -e --arg sha "$GITHUB_SHA" --arg path ".github/workflows/$platform.yml" '
+              .path==$path and .event=="push" and .head_branch=="main" and .head_sha==$sha and .conclusion=="success"
+            ' "$platform.json"
+          done
+      - name: Verify and attach packages without publishing
+        run: |
+          set -euo pipefail
+          gh run download "$APK_RUN" -n GLKVM-Touch-debug -D apk
+          gh run download "$IPA_RUN" -n GLKVM-Touch-unsigned -D ipa
+          (cd apk && sha256sum -c SHA256SUMS)
+          (cd ipa && sha256sum -c SHA256SUMS)
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ ! -x "$sdk/apksigner" ]]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;36.0.0"; fi
+          "$sdk/apksigner" verify apk/GLKVM-Touch-debug.apk
+          "$sdk/aapt" dump badging apk/GLKVM-Touch-debug.apk > badging.txt
+          mkdir out
+          python3 - <<'PY'
+          import json, re, zipfile, plistlib, pathlib
+          tag = json.load(open("draft.json"))["tag_name"]
+          package = open("badging.txt").readline()
+          code, version = re.search(r"versionCode='(\d+)' versionName='([\d.]+)'", package).groups()
+          assert tag == "android-v" + version and "name='io.github.luojuly.glkvmtouch'" in package
+          apk = pathlib.Path("apk/GLKVM-Touch-debug.apk")
+          ipa = pathlib.Path("ipa/GLKVM-Touch-unsigned.ipa")
+          with zipfile.ZipFile(apk) as z:
+              assert z.testzip() is None
+              assert any(n.startswith("lib/arm64-v8a/") and "peerconnection" in n for n in z.namelist())
+          with zipfile.ZipFile(ipa) as z:
+              assert z.testzip() is None
+              root = "Payload/GLKVMTouch.app/"
+              info = plistlib.loads(z.read(root+"Info.plist"))
+              ios, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
+              assert re.fullmatch(r"[0-9.]+", ios) and build == str(json.load(open("ipa.json"))["run_number"])
+              assert root+"embedded.mobileprovision" not in z.namelist()
+          apk.rename(f"out/GLKVM-Touch-v{version}-build{code}-debug.apk")
+          ipa.rename(f"out/GLKVM-Touch-v{ios}-build{build}-unsigned.ipa")
+          PY
+          cd out
+          sha256sum *.apk *.ipa | tee SHA256SUMS
+          for file in *.apk *.ipa SHA256SUMS; do
+            gh api "repos/$GH_REPO/releases/$RELEASE_ID" | jq -e --arg sha "$GITHUB_SHA" '.draft and .target_commitish==$sha'
+            curl --fail --silent --show-error "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$file" \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" --data-binary "@$file" > result.json
+            jq -e --arg sum "sha256:$(sha256sum "$file" | cut -d' ' -f1)" '.state=="uploaded" and .digest==$sum' result.json
+          done

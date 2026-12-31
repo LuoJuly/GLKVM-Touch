@@ -79,21 +79,47 @@ const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
       await wait(()=>log.some(m=>m.wire?.includes('"ping"')));
       await page.waitForTimeout(150);
       await page.touchscreen.tap(105,370);
-      await wait(()=>keys.some(m=>m.event_type==='mouse_button'));
+      await wait(()=>keys.some(m=>m.event_type==='mouse_button'&&!m.event.state));
       assert.deepEqual(await page.evaluate(()=>keys.filter(m=>m.event_type==='mouse_button').map(m=>m.event.state)),[true,false]);
-      const click=title=>page.evaluate(title=>[...ui.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===title).click(),title);
+      const click=title=>page.evaluate(title=>{
+        const b=[...ui.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===title&&!b.closest('[hidden]'));
+        if(!b)throw new Error('Missing visible button '+title);
+        b.click();
+      },title);
       assert.equal(await page.evaluate(()=>ui.querySelector('.pad').classList.contains('left-handed')),true);
       await click('画面与媒体');
       await wait(()=>log.some(m=>m.tools));
       await click('连接状态');
       await wait(()=>ui.querySelector('.panel').textContent.includes('1920×1080'));
-      await click('关闭');
+      await click('趋势与诊断');
+      await wait(()=>log.some(m=>m.trends));
+      await click('更多操作');await click('框选画面范围');
+      await page.mouse.move(55,320);await page.mouse.down();
+      await page.mouse.move(310,466,{steps:4});await page.mouse.up();
+      await click('应用');
+      await wait(()=>Math.abs(ui.querySelector('.touch').offsetWidth-255)<2);
+      await click('更多操作');await click('框选画面范围');await click('恢复自动');
+      await wait(()=>ui.querySelector('.touch').offsetWidth===390);
       await click('更多操作');await click('组合键与收藏');
       await page.evaluate(()=>ui.querySelector('input').value='Ctrl+Shift+T');
       await click('保存组合键');
       await wait(()=>log.some(m=>m.options?.custom?.includes('Ctrl+Shift+T')));
+      await click('添加常用文本');
+      await page.evaluate(()=>{
+        const inputs=ui.querySelectorAll('.panel input');
+        inputs[0].value='短语';inputs[1].value='aB@';
+      });
+      await click('保存常用文本');await click('下移 短语');
+      await wait(()=>log.some(m=>m.options?.shelfOrder?.[1]==='短语'));
+      await click('收藏 短语');
+      await wait(()=>log.some(m=>m.options?.favorites?.[0]==='短语'));
       await click('打开快捷键');
-      await click('Ctrl+Shift+T');await click('收起键盘');
+      await click('短语');await click('取消');
+      assert.equal(await page.evaluate(()=>log.some(m=>m.wire?.includes('"KeyA"'))),false);
+      await click('短语');await click('键入');
+      await click('Ctrl+Shift+T');await click('数字');await click('7');await click('收起键盘');
+      await wait(()=>log.some(m=>m.wire?.includes('"Numpad7"')));
+      await wait(()=>['KeyA','KeyB','Digit2'].every(code=>log.some(m=>m.wire?.includes(code))));
       await wait(()=>log.some(m=>m.wire?.includes('"KeyT"')));
       await click('远程键盘');await click('系统');
       await wait(()=>log.some(m=>m.typeText));
@@ -116,10 +142,25 @@ const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
       await wait(()=>document.querySelector('canvas').width===720);
       await page.evaluate(()=>command({start:true,auto:true}));
       await wait(()=>log.some(m=>m.status==='WebRTC'));
+      await page.evaluate(()=>command({start:true,native:true,auto:true,rtc:true}));
+      await wait(()=>log.some(m=>m.openVideo&&m.rtc));
+      await wait(()=>log.some(m=>m.offer));
+      await page.evaluate(()=>{
+        const nativeId=log.find(m=>m.openVideo).nativeId;
+        command({nativeId,frames:4,width:1024,height:768,bytes:0});
+      });
+      await wait(()=>log.some(m=>m.position&&m.turns===1&&m.w>0&&m.h>0));
+      await page.evaluate(()=>{
+        const nativeId=log.find(m=>m.openVideo).nativeId;
+        command({nativeId,failure:true});
+        command({nativeId,frames:4,width:10,height:10,bytes:0});
+      });
+      await wait(()=>log.some(m=>m.fallback)&&log.filter(m=>m.status==='WebRTC').length===2);
+      await wait(()=>{const c=document.querySelector('#desktop');return c.width>=90&&c.height>c.width;});
       await page.evaluate(()=>command({stop:true}));
       await wait(()=>document.querySelector('canvas').hidden);
       assert.deepEqual(errors,[]);
-      console.log('Direct H.264, HID, settings, shortcuts, status, original PNG, recording, rotation, WebRTC fallback and teardown passed');
+      console.log('H.264, HID, trim, shelf, keypad, PNG, recording, rotation, mock native frames, WebRTC fallback and teardown passed');
     }catch(e){console.error(errors,await page.evaluate(()=>window.log.slice(-10).map(({wire,...m})=>m)));throw e;}
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

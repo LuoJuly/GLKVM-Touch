@@ -21,13 +21,16 @@ final class NativeDesktop {
     private static final String ORIGIN="https://desktop.invalid";
     private static final String DOCUMENT="<!doctype html><meta name=viewport content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>"+
             "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src blob:; base-uri 'none'; form-action 'none'\">"+
-            "<style>html,body{margin:0;height:100%;background:black;overflow:hidden}body{display:grid;place-items:center}canvas{position:absolute;inset:0;margin:auto}</style>"+
+            "<style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}body{display:grid;place-items:center}canvas{position:absolute;inset:0;margin:auto}</style>"+
             "<canvas id=desktop class=stream hidden></canvas>";
     final LinearLayout container;
     private final MainActivity host;
     final PageScope scope;
     final DeviceClient client;
     private final WebView web;
+    private final FrameLayout stack;
+    private NativeVideo video;
+    private final ExecutorService settingsIO=Executors.newSingleThreadExecutor();
     private final DesktopCapture capture;
     private final DesktopRecording recording;
     private boolean background, pip;
@@ -35,6 +38,10 @@ final class NativeDesktop {
     private final TextView status;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ArrayDeque<String> history=new ArrayDeque<>();
+    private final java.util.ArrayList<Double> delays=new java.util.ArrayList<>(), rates=new java.util.ArrayList<>();
+    private final java.util.ArrayList<Double> fps=new java.util.ArrayList<>(), loss=new java.util.ArrayList<>();
+    private static final String[] SHELF={"phrases","favorites","shelfOrder","custom"};
+    private boolean shelfReady;
     private DesktopTunnel tunnel;
     private boolean ready,paused,closed,requesting,relative,dead;
     private boolean sound,mic,camera;
@@ -59,6 +66,7 @@ final class NativeDesktop {
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
     NativeDesktop(MainActivity host,PageScope scope,DeviceClient client,ConsoleAssets assets,String script) {
         this.host=host;this.scope=scope;this.client=client;
+        host.log.record(DiagnosticLog.Event.DESKTOP);
         preferences=host.getSharedPreferences("controls",0);
         container=new LinearLayout(host);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -78,9 +86,14 @@ final class NativeDesktop {
         bar.addView(host.button("退出",host.tint,host.card,host::exitSession));
         container.addView(bar,MATCH_PARENT,WRAP_CONTENT);
         web=new WebView(host);
-        web.setBackgroundColor(0xff000000);
+        web.setBackgroundColor(0);
         web.setKeepScreenOn(true);
-        container.addView(web,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
+        stack=new FrameLayout(host);
+        stack.setBackgroundColor(0xff000000);
+        try{video=new NativeVideo(host,stack,message->{if(!closed&&!dead&&tunnel!=null)tunnel.send(message);},recording);}
+        catch(RuntimeException|LinkageError unavailable){host.log.record(DiagnosticLog.Event.RECOVER);}
+        stack.addView(web,MATCH_PARENT,MATCH_PARENT);
+        container.addView(stack,new LinearLayout.LayoutParams(MATCH_PARENT,0,1));
         WebSettings settings=web.getSettings();
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -116,7 +129,7 @@ final class NativeDesktop {
                     if(closed||tunnel!=null)return;
                     if(!"true".equals(ok)||!supported()){status.setText("请更新系统网页组件");return;}
                     WebMessagePortCompat[] ports=WebViewCompat.createWebMessageChannel(web);
-                    tunnel=new DesktopTunnel(client,ports[0],NativeDesktop.this::receive,NativeDesktop.this::image);
+                    tunnel=new DesktopTunnel(client,ports[0],NativeDesktop.this::receive,NativeDesktop.this::image,video);
                     WebViewCompat.postWebMessage(web,new WebMessageCompat("desktop",new WebMessagePortCompat[]{ports[1]}),Uri.parse(ORIGIN));
                 });
             }
@@ -161,6 +174,43 @@ final class NativeDesktop {
         });
     }
 
+    private void restorePreferences(){
+        settingsIO.execute(()->{
+            JSONObject options=new JSONObject();
+            boolean restored=false;
+            try{
+                options=new JSONObject(preferences.getString(client.deviceKey,"{}"));
+                DeviceVault vault=DeviceVault.keyboard(host,client.deviceKey);
+                if(vault.hasPassword()){
+                    JSONObject saved=new JSONObject(vault.password());
+                    for(String key:SHELF)options.put(key,saved.optJSONArray(key));
+                }
+                restored=true;
+            }catch(Exception unavailable){host.runOnUiThread(()->toast("无法读取快捷键，已保留本机数据"));}
+            String payload="{\"options\":"+options+"}";
+            boolean safe=restored;
+            host.runOnUiThread(()->{
+                if(closed)return;
+                shelfReady=safe;
+                tunnel.send(payload);
+                ready=true;
+                if(!paused)start();
+            });
+        });
+    }
+
+    private void savePreferences(JSONObject options){
+        if(!shelfReady){toast("本次无法保存偏好");return;}
+        settingsIO.execute(()->{
+            try{
+                JSONObject saved=new JSONObject();
+                for(String key:SHELF)saved.put(key,options.remove(key));
+                DeviceVault.keyboard(host,client.deviceKey).remember(saved.toString());
+                preferences.edit().putString(client.deviceKey,options.toString()).apply();
+            }catch(Exception unavailable){host.runOnUiThread(()->toast("无法保存快捷键与偏好")); }
+        });
+    }
+
     private void receive(JSONObject m){
         if(m.has("record")){recording.event(m.optString("record"));return;}
         if(m.has("iceRequest")&&!paused){
@@ -174,15 +224,15 @@ final class NativeDesktop {
             return;
         }
         if(m.has("ready")){
-            ready=true;
             layout();
-            tunnel.send("{\"options\":"+preferences.getString(client.deviceKey,"{}")+"}");
-            if(!paused)start();
+            restorePreferences();
             return;
         }
         if(paused)return;
-        if(m.optJSONObject("options")!=null)
-            preferences.edit().putString(client.deviceKey,m.optJSONObject("options").toString()).apply();
+        if(m.has("nativeId")&&video!=null){video.command(m,sound,mic,camera);return;}
+        if(m.has("fallback"))host.log.record(DiagnosticLog.Event.RECOVER);
+        if(m.optJSONObject("options")!=null)savePreferences(m.optJSONObject("options"));
+        if(m.has("trends"))trends();
         if(m.has("typeText"))host.systemInput(scope);
         if(m.has("tools"))options();
         if(m.has("haptic"))web.performHapticFeedback("tick".equals(m.optString("haptic"))?
@@ -194,6 +244,9 @@ final class NativeDesktop {
             h264=false;
             stopAdaptation();
             String event=m.optString("status");
+            if(event.contains("重连"))host.log.record(DiagnosticLog.Event.RETRY);
+            else if(event.contains("失败"))host.log.record(DiagnosticLog.Event.FAILED);
+            else if(event.startsWith("正在连接"))host.log.record(DiagnosticLog.Event.START);
             status.setText(event);
             if(events.size()==50)events.removeFirst();
             events.addLast(java.time.LocalTime.now().withNano(0)+"  "+event);
@@ -204,7 +257,9 @@ final class NativeDesktop {
             last=m.optString("metrics")+"  ·  "+m.optInt("w")+" × "+m.optInt("h")+"\n"+
                     m.optInt("kbps")+" kbps   "+m.optInt("fps")+" fps   丢包 "+m.optString("loss","—")+
                     "   往返 "+(m.isNull("rtt")?"—":m.optInt("rtt")+" ms");
-            if(history.size()==60)history.removeFirst();
+            if(history.size()==60){history.removeFirst();delays.remove(0);rates.remove(0);fps.remove(0);loss.remove(0);}
+            delays.add(m.optDouble("rtt",Double.NaN));rates.add(m.optDouble("kbps",Double.NaN));
+            fps.add(m.optDouble("fps",Double.NaN));loss.add(m.optDouble("lossPercent",Double.NaN));
             if(performance)status.setText(String.format(java.util.Locale.ROOT,"%d fps · %d kbps\n%s",
                     m.optInt("fps"),m.optInt("kbps"),m.isNull("rtt")?"—":m.optInt("rtt")+" ms"));
             history.addLast(m.optInt("fps")+" fps   "+m.optInt("kbps")+" kbps   "+(m.isNull("rtt")?"—":m.optInt("rtt")+" ms"));
@@ -229,7 +284,7 @@ final class NativeDesktop {
                     new AlertDialog.Builder(host).setTitle("开启自动码率？")
                             .setMessage("会在 "+candidate.minimum+"–"+candidate.initial+" kbps 内修改设备的 H.264 码率，可能影响其他观看者。进入后台、打开设备管理或断开后停止，保留最后一次设置。")
                             .setNegativeButton("取消",null).setPositiveButton("开启",(d,i)->{
-                                if(generation==id&&h264)policy=candidate;
+                                if(generation==id&&h264){policy=candidate;host.log.record(DiagnosticLog.Event.AUTO);}
                                 else toast("连接状态已变化，请重试");
                             }).show();
                 });
@@ -274,7 +329,7 @@ final class NativeDesktop {
         if(!ready||paused||closed)return;
         stopAdaptation();
         boolean rtc=mode==2||sound||mic||camera;
-        tunnel.send("{\"start\":true,\"auto\":"+(mode==0)+",\"rtc\":"+rtc+
+        tunnel.send("{\"start\":true,\"native\":"+(video!=null)+",\"auto\":"+(mode==0)+",\"rtc\":"+rtc+
                 ",\"audio\":"+sound+",\"mic\":"+mic+",\"camera\":"+camera+",\"relative\":"+relative+"}");
         refreshMouse();
     }
@@ -295,8 +350,11 @@ final class NativeDesktop {
 
     private void snapshot(){
         if(!ready||requesting)return;
+        host.log.record(DiagnosticLog.Event.SNAPSHOT);
         requesting=true;
-        tunnel.send("{\"snapshot\":true}");
+        if(video==null||!video.snapshot(bitmap->{
+            if(requesting&&!closed&&!paused){requesting=false;capture.show(bitmap);}
+        }))tunnel.send("{\"snapshot\":true}");
         web.postDelayed(()->{if(requesting&&!closed){requesting=false;toast("请等待桌面画面稳定后重试");}},5000);
     }
     private void image(byte[] data){
@@ -312,6 +370,21 @@ final class NativeDesktop {
     }
 
     private void toast(String text){if(!closed)Toast.makeText(host,text,Toast.LENGTH_SHORT).show();}
+    private void trends(){
+        Dashboard sheet=new Dashboard(host,"趋势与诊断");
+        sheet.note("最近 60 次采样 · 缺失数据保留空白");
+        sheet.plot("网络往返","ms",delays,host.tint);
+        sheet.plot("视频码率","kbps",rates,0xff17a886);
+        sheet.plot("帧率","fps",fps,0xffbc7a20);
+        sheet.plot("丢包率","%",loss,0xffd46668);
+        sheet.action(performance?"关闭性能小窗":"开启性能小窗",()->action(12));
+        sheet.action(policy==null?"开启自动码率":"停止自动码率",this::toggleAdaptation);
+        sheet.action("查看采样明细",()->new AlertDialog.Builder(host).setTitle("帧率 · 码率 · 往返时间")
+                .setItems(history.toArray(new String[0]),null).setPositiveButton("关闭",null).show());
+        sheet.action("本次连接日志",()->action(13));
+        sheet.action("运行日志",host.log::show);
+        sheet.show();
+    }
     private void options(){
         if(!ready||closed)return;
         String[] items={"重新连接","串流方式 · "+new String[]{"自动","Direct H.264","WebRTC"}[mode],
@@ -319,7 +392,19 @@ final class NativeDesktop {
                 mic?"关闭麦克风":"启用麦克风",camera?"关闭摄像头":"启用摄像头","性能记录 · 最近 60 次采样","切换到设备网页",
                 recording.active?"停止并导出录屏":"录制远程画面","进入画中画",background?"关闭后台收听":"开启后台收听",
                 performance?"关闭性能小窗":"开启性能小窗","连接日志",policy==null?"开启自动码率":"停止自动码率"};
-        new AlertDialog.Builder(host).setTitle(last).setItems(items,(d,i)->{
+        Dashboard sheet=new Dashboard(host,"画面与媒体");
+        sheet.note(last);
+        sheet.group("桌面");
+        for(int i:new int[]{1,2,3,9,10})sheet.action(items[i],()->action(i));
+        sheet.group("声音与摄像头");
+        for(int i:new int[]{4,5,6,11})sheet.action(items[i],()->action(i));
+        sheet.group("连接");
+        sheet.action("趋势与诊断",this::trends);
+        for(int i:new int[]{0,8})sheet.action(items[i],()->action(i));
+        sheet.show();
+    }
+    private void action(int i){
+            if(closed||paused)return;
             switch(i){
                 case 0:start();break;
                 case 1:new AlertDialog.Builder(host).setTitle("串流方式")
@@ -335,15 +420,13 @@ final class NativeDesktop {
                 case 14:toggleAdaptation();break;
                 case 4:sound=!sound;if(!sound){mic=false;stopAudio();}start();break;
                 case 5:case 6:media(i==5);break;
-                case 7:new AlertDialog.Builder(host).setTitle("帧率 · 码率 · 往返时间")
-                        .setItems(history.toArray(new String[0]),null).setPositiveButton("关闭",null).show();break;
                 case 8:host.retry(scope);break;
-                case 9:recording.toggle(tunnel);break;
+                case 9:recording.toggle(tunnel,video);break;
                 case 12:performance=!performance;if(!performance)status.setText("连接状态");break;
                 case 13:
                     String log=String.join("\n",events)+"\n"+String.join("\n",history);
                     new AlertDialog.Builder(host).setTitle("本次会话 · 不含地址和输入").setMessage(log)
-                            .setNegativeButton("关闭",null).setNeutralButton("清空",(x,w)->{events.clear();history.clear();})
+                            .setNegativeButton("关闭",null).setNeutralButton("清空",(x,w)->{events.clear();history.clear();rates.clear();delays.clear();fps.clear();loss.clear();})
                             .setPositiveButton("复制",(x,w)->host.getSystemService(android.content.ClipboardManager.class)
                                     .setPrimaryClip(android.content.ClipData.newPlainText("GLKVM",log))).show();
                     break;
@@ -367,7 +450,6 @@ final class NativeDesktop {
                     }
                     break;
             }
-        }).show();
     }
 
     private void stopAudio(){
@@ -409,12 +491,13 @@ final class NativeDesktop {
         stopAdaptation();
         recording.foreground(false);
         if(paused||closed)return;
-        if(tunnel!=null&&recording.active)tunnel.send("{\"endRecord\":true}");
+        if(tunnel!=null&&recording.active&&!recording.stopNative())tunnel.send("{\"endRecord\":true}");
         if((background||pip)&&!mic&&!camera)return;
         paused=true;
         mic=camera=false;
         requesting=false;
         if(tunnel!=null)tunnel.pause(true);
+        if(video!=null)video.stop();
         web.onPause();
     }
     void resume(){
@@ -427,15 +510,18 @@ final class NativeDesktop {
     }
 
     void dispose(){
+        host.log.record(DiagnosticLog.Event.EXIT);
         stopAdaptation();
         closed=true;
         stopAudio();
         recording.close();
+        if(video!=null)video.close();
+        settingsIO.shutdown();
         worker.shutdownNow();
         capture.cancel(false);
         if(tunnel!=null)tunnel.close();
         client.close();
-        container.removeView(web);
+        stack.removeView(web);
         web.destroy();
     }
 }

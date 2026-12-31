@@ -1,12 +1,13 @@
 'use strict';
 // This document is packaged with the app. Only the Android process sees routing cookies and tokens.
-const screen = document.querySelector('#desktop'), ctx = screen.getContext('2d',{alpha:false});
+const screen = document.querySelector('#desktop'), ctx = screen.getContext('2d',{alpha:true});
 const player = document.createElement('video');
 player.playsInline = true;
 player.autoplay = true;
 const send = message => port.postMessage(JSON.stringify(message));
 const controlsAPI={
   tools:()=>send({tools:true}),
+  trends:()=>send({trends:true}),
   status:()=>send({deviceStatus:true}),
   save:options=>send({options}),
   haptic:haptic=>send({haptic}),
@@ -14,6 +15,16 @@ const controlsAPI={
 };
 let port, sequence=0, session, config, width=0, height=0, turns=0, scaleMode=0, reconnect=0;
 const pending = new Map();
+controlsAPI.position=()=>{
+  if(!controlsAPI.video||!session?.native||screen.hidden)return;
+  const r=screen.getBoundingClientRect();
+  if(!(r.width&&r.height&&innerWidth&&innerHeight))return;
+  const value={position:true,nativeId:session.socket.id,turns,x:r.x/innerWidth,y:r.y/innerHeight,
+    w:r.width/innerWidth,h:r.height/innerHeight};
+  const key=JSON.stringify(value);
+  if(key!==session.position){session.position=key;send(value);}
+};
+controlsAPI.loupe=(x,y)=>send({nativeId:session.socket.id,loupe:true,x,y});
 class Tunnel extends EventTarget {
   static get CONNECTING(){return 0;}
   constructor(name) {
@@ -74,6 +85,7 @@ function resize() {
   screen.style.width=w*scale+'px';
   screen.style.height=h*scale+'px';
   controlsAPI.resized?.();
+  controlsAPI.position();
 }
 function saveDisplay(){
   send({layout:innerWidth>innerHeight?'wide':'tall',turns,scaleMode});
@@ -100,6 +112,8 @@ function stop() {
   const s=session;
   session=null;
   if(!s)return;
+  if(s.native&&s.socket)send({nativeId:s.socket.id,closeVideo:true});
+  controlsAPI.video=false;
   clearInterval(s.watch);
   clearInterval(s.keep);
   clearTimeout(s.retry);
@@ -124,6 +138,7 @@ function failed(s) {
 }
 function direct(s) {
   const ws=s.socket=new Tunnel('VIDEO');
+  if(s.native)send({nativeId:ws.id,openVideo:true,rtc:false});
   let ready=false,misses=0,waitKey=true,stamp=0;
   ws.onclose=()=>failed(s);
   ws.onmessage=e=>{
@@ -132,7 +147,7 @@ function direct(s) {
       if(typeof e.data==='string'){
         const msg=JSON.parse(e.data);
         if(msg.event_type!=='media'||ready)return;
-        if(msg.event?.video?.h264==null||!window.VideoDecoder)return failed(s);
+        if(msg.event?.video?.h264==null||(!s.native&&!window.VideoDecoder))return failed(s);
         ready=true;
         ws.send(JSON.stringify({event_type:'start',event:{type:'video',format:'h264'}}));
         s.keep=setInterval(()=>{
@@ -182,7 +197,8 @@ async function janus(s) {
     const urls=[item.uris||item.urls||item.url].flat().filter(u=>typeof u==='string'&&/^(stun|turn|turns):/i.test(u));
     if(urls.length)iceServers.push({urls,username:item.username,credential:item.credential||item.password});
   }
-  const pc=s.peer=new RTCPeerConnection({iceServers});
+  if(s.native)send({nativeId:ws.id,openVideo:true,rtc:true,servers:iceServers});
+  const pc=s.peer=s.native?null:new RTCPeerConnection({iceServers});
   let sid,handle,tx=0,create,attach,remote=false;
   const queued=[];
   const post=(janus,body={})=>{
@@ -193,6 +209,10 @@ async function janus(s) {
   const message=(request,params)=>post('message',{body:{request,params}});
   ws.onopen=()=>{create=post('create');};
   ws.onclose=()=>failed(s);
+  if(s.native){
+    s.answer=sdp=>post('message',{body:{request:'start'},jsep:{type:'answer',sdp}});
+    s.trickle=candidate=>post('trickle',{candidate});
+  }else{
   pc.onicecandidate=e=>post('trickle',{candidate:e.candidate?.toJSON()||{completed:true}});
   pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed') failed(s);};
   const stream=new MediaStream();
@@ -210,6 +230,7 @@ async function janus(s) {
     };
     draw();
   };
+  }
   async function received(text) {
     if(session!==s)return;
     const m=JSON.parse(text);
@@ -226,10 +247,12 @@ async function janus(s) {
       }
     }
     if(m.janus==='trickle'&&m.candidate?.candidate){
+      if(s.native)return send({nativeId:ws.id,candidate:m.candidate});
       if(remote)await pc.addIceCandidate(m.candidate);
       else if(queued.length<128)queued.push(m.candidate);
     }
     if(m.janus==='event'&&m.jsep?.type==='offer'&&handle!=null){
+      if(s.native)return send({nativeId:ws.id,offer:m.jsep.sdp});
       await pc.setRemoteDescription(m.jsep);
       remote=true;
       for(const candidate of queued.splice(0))await pc.addIceCandidate(candidate);
@@ -247,24 +270,34 @@ async function janus(s) {
   let messages=Promise.resolve();
   ws.onmessage=e=>{messages=messages.then(()=>received(e.data)).catch(()=>failed(s));};
 }
+function fallback(s){
+  if(s!==session)return;
+  config.native=false;
+  send({fallback:true});
+  start(s.mode==='WebRTC');
+}
+function inbound(s,v){
+  s.codec=v.mimeType?.split('/')[1];
+  s.bytes=v.bytesReceived-(s.previous??v.bytesReceived);s.previous=v.bytesReceived;
+  const lost=v.packetsLost-s.lost,received=v.packetsReceived-s.received;
+  s.lost=v.packetsLost;s.received=v.packetsReceived;
+  s.lossPercent=lost>=0&&received>=0&&lost+received>0?100*lost/(lost+received):null;
+  s.loss=s.lossPercent==null?null:s.lossPercent.toFixed(1)+'%';
+}
 function start(rtc) {
   stop();
-  const s=session={mode:rtc?'WebRTC':'Direct H.264',last:performance.now(),bytes:0,frames:0};
+  const s=session={native:!!config.native,mode:rtc?'WebRTC':'Direct H.264',last:performance.now(),bytes:0,frames:0};
   send({status:'正在连接 '+s.mode+'…'});
   s.watch=setInterval(async()=>{
-    if(performance.now()-s.last>(rtc?20000:8000))return failed(s);
+    if(performance.now()-s.last>(rtc?20000:8000))return s.native?fallback(s):failed(s);
+    if(s.native&&s.socket&&rtc)send({nativeId:s.socket.id,stats:true});
     if(s.peer){
       try{
         const stats=await s.peer.getStats();
         if(session!==s)return;
         stats.forEach(v=>{
           if(v.type==='inbound-rtp'&&v.kind==='video'){
-            s.codec=stats.get(v.codecId)?.mimeType?.split('/')[1];
-            s.bytes=v.bytesReceived-(s.previous??v.bytesReceived);s.previous=v.bytesReceived;
-            const lost=v.packetsLost-s.lost,received=v.packetsReceived-s.received;
-            s.lost=v.packetsLost;s.received=v.packetsReceived;
-            s.lossPercent=lost>=0&&received>=0&&lost+received>0?100*lost/(lost+received):null;
-            s.loss=s.lossPercent==null?null:s.lossPercent.toFixed(1)+'%';
+            inbound(s,{...v,mimeType:stats.get(v.codecId)?.mimeType});
           }
           if(v.type==='candidate-pair'&&v.nominated&&v.state==='succeeded'&&Number.isFinite(v.currentRoundTripTime))
             s.rtt=Math.round(v.currentRoundTripTime*1000);
@@ -318,6 +351,28 @@ function record(){
   }catch{recorder=null;send({record:'error'});}
 }
 function command(m){
+  if(m.nativeId){
+    const s=session;
+    if(!s?.native||s.socket?.id!==m.nativeId)return;
+    if(m.failure)return fallback(s);
+    if(m.answer)s.answer(m.answer);
+    if(m.candidate)s.trickle(m.candidate);
+    if(m.stats){
+      if(Number.isFinite(m.stats.bytesReceived))inbound(s,m.stats);
+      s.rtt=Number.isFinite(m.stats.rtt)?Math.round(m.stats.rtt*1000):null;
+    }
+    if(m.frames){
+      const first=screen.hidden;
+      controlsAPI.video=true;
+      screen.hidden=false;
+      if(first||width!==m.width||height!==m.height){
+        width=m.width;height=m.height;resize();
+      }
+      if(first)send({status:s.mode+' · 原生'});
+      s.last=performance.now();s.frames+=m.frames;s.bytes+=m.bytes;reconnect=0;
+    }
+    return;
+  }
   if(m.device){controlsAPI.device=m.device;controlsAPI.refresh?.();}
   if(m.options)controlsAPI.apply(m.options);
   if(m.iceRequest&&session?.iceRequest===m.iceRequest){

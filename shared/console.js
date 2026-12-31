@@ -69,6 +69,15 @@ function installConsole(approvedURL, practice, installBridge, native) {
     .panel>button.retry {justify-content:center;min-height:42px;background:#ffffff18}
     .panel>button.retry:disabled {opacity:.6}
     .panel p {padding-inline:6px}
+    .trim {position:absolute;inset:0;z-index:8;pointer-events:auto;overflow:hidden;touch-action:none}
+    .trim-box {position:absolute;border:2px solid white;box-shadow:0 0 0 9999px #05070bc4;pointer-events:none}
+    .trim-actions {position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:min(96%,380px);
+       padding:7px;background:#191d27f5;border-radius:17px;display:flex;gap:6px}
+    .trim-actions button {flex:1}
+    .trim-actions button:last-child {background:#e6eceb;color:#191d27}
+    .panel button:disabled {opacity:.35}
+    .panel .order-row {display:grid;grid-template-columns:1fr 36px 36px 36px;gap:4px;margin-top:5px}
+    .order-row button {font-size:13px;overflow-wrap:anywhere}
     p {color:#b9bfcb;line-height:1.55;font-size:13px;margin:8px 0}
     .pad {position:absolute;display:flex;flex-direction:column;gap:5px;align-items:center;--white:rgba(255,255,255,.74)}
     .pad>div {display:flex;align-items:center;padding:5px;border-radius:26px;background:var(--white);
@@ -163,6 +172,48 @@ function installConsole(approvedURL, practice, installBridge, native) {
   }
   const clamp = (n, min, max) => Math.max(min,Math.min(max,n));
   let id, bounds, resolution, channel, direct = true, protect = true, locked = false, raw = false;
+  let reported,trim,editor;
+  function closeTrim(clear=false){
+    editor?.remove();editor=null;
+    if(clear)trim=null;
+    bounds=trim||reported;
+    if(bounds)moveOverlay(x,y);
+  }
+  function beginTrim(){
+    if(!reported||locked||editor)return;
+    panel.hidden=true;hidePad();cancelGesture();layout();
+    const view=editor=make('div',root,'trim'),box=make('div',view,'trim-box');
+    const actions=make('div',view,'trim-actions');
+    let draft=trim||reported,origin;
+    const draw=()=>Object.assign(box.style,{left:draft.x*100+'%',top:draft.y*100+'%',
+      width:draft.width*100+'%',height:draft.height*100+'%'});
+    const snap=(value,size,min,max)=>value<=min*size+12?min:value>=max*size-12?max:value/size;
+    const position=e=>({x:snap(e.clientX,innerWidth,reported.x,reported.x+reported.width),
+      y:snap(e.clientY,innerHeight,reported.y,reported.y+reported.height)});
+    draw();
+    button(actions,'取消',()=>closeTrim());
+    button(actions,'恢复自动',()=>closeTrim(true));
+    const apply=button(actions,'应用',()=>{if(!origin){trim=draft;closeTrim();}});
+    view.onpointerdown=e=>{
+      if(origin||actions.contains(e.target)||palm(e))return;
+      origin={...position(e),id:e.pointerId};
+      view.setPointerCapture(e.pointerId);
+      apply.disabled=true;
+    };
+    view.onpointermove=e=>{
+      if(origin?.id!==e.pointerId)return;
+      const p=position(e);
+      draft={x:Math.min(origin.x,p.x),y:Math.min(origin.y,p.y),width:Math.abs(origin.x-p.x),height:Math.abs(origin.y-p.y)};
+      draw();
+    };
+    view.onpointerup=e=>{
+      if(origin?.id!==e.pointerId)return;
+      view.onpointermove(e);origin=null;
+      apply.disabled=draft.width*innerWidth<24||draft.height*innerHeight<24;
+    };
+    view.onpointercancel=()=>closeTrim();
+  }
+  addEventListener('resize',()=>{if(trim||editor)closeTrim(true);});
   let x = .5, y = .5, gain = 1, sessionReady = false;
   let pointerDirty=false;
   const send = (op, payload) => {
@@ -188,10 +239,22 @@ function installConsole(approvedURL, practice, installBridge, native) {
   const keyboard = make('div',root,'keyboard');
   const pad = make('div',root,'pad');
   let magnify=false, feedback=true, separate=false, hiddenTools=[], custom=[], favorites=[];
+  const defaults=['Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+S','Alt+F4','Ctrl+W','Win+D',
+    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Ctrl+F','Ctrl+Shift+Esc','Win+R','Win+E'];
+  let phrases=[],shelfOrder=[];
+  function shortcuts(){
+    const all=[...custom,...phrases.map(p=>p.name),...defaults];
+    return [...new Set([...favorites,...shelfOrder,...all])].filter(k=>all.includes(k));
+  }
+  function star(k){
+    favorites=favorites.includes(k)?favorites.filter(x=>x!==k):[k,...favorites];
+    saveOptions();
+  }
   const glass=native?make('canvas',root,'loupe'):null;
   if(glass){glass.width=glass.height=220;glass.hidden=true;}
   function loupe(){
     if(!glass||!magnify||!surface||!bounds)return;
+    if(native.video){native.loupe(x,y);return;}
     const r=surface.getBoundingClientRect(),px=x*innerWidth,py=y*innerHeight;
     const gx=(px-r.x)/r.width*surface.width,gy=(py-r.y)/r.height*surface.height;
     const g=glass.getContext('2d');
@@ -248,7 +311,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
   const independent=[[0,1],[0,1]];
   function saveOptions(){
     native?.save({left:pad.classList.contains('left-handed'),direct,protect,autoFold,gain,scrollGain,
-      alpha:pad.dataset.opacity||.74,feedback,magnify,dockOffset,independent,separate,hiddenTools,order,custom,favorites});
+      alpha:pad.dataset.opacity||.74,feedback,magnify,dockOffset,independent,separate,hiddenTools,order,custom,favorites,phrases,shelfOrder});
   }
   function arrange(){
     for(const i of order) {
@@ -268,6 +331,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
     if(o.independent)Object.assign(independent,o.independent);
     if(o.order?.slice().sort().join()===tools.map((_,i)=>i).join())order=o.order;
     hiddenTools=(o.hiddenTools||[]).filter(i=>i!==moreIndex);custom=o.custom||[];favorites=o.favorites||[];
+    phrases=o.phrases||[];shelfOrder=o.shelfOrder||[];
     pad.dataset.opacity=o.alpha||.74;
     pad.style.setProperty('--white','rgba(255,255,255,'+pad.dataset.opacity+')');
     arrange();
@@ -340,6 +404,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
   rail.addEventListener('click',scheduleFold);
   function layout() {
     if (!bounds) return;
+    native?.position?.();
     touch.hidden = rail.hidden = raw;
     resume.hidden = !raw;
     mouse.hidden = locked || !pad.hidden;
@@ -711,6 +776,37 @@ function installConsole(approvedURL, practice, installBridge, native) {
     [',','<','Comma'],['.','>','Period'],['/','?','Slash']
   ];
   const printable=new Map([...digits,...punctuation].map(pair=>[pair[2],pair]));
+  const mods={Ctrl:'ControlLeft',Alt:'AltLeft',Shift:'ShiftLeft',Win:'MetaLeft'};
+  const special={Tab:'Tab',Esc:'Escape','空格':'Space','退格':'Backspace','回车':'Enter',Ins:'Insert',Del:'Delete',
+    Home:'Home',End:'End',PgUp:'PageUp',PgDn:'PageDown','←':'ArrowLeft','↑':'ArrowUp','↓':'ArrowDown','→':'ArrowRight',
+    Prt:'PrintScreen',Pau:'Pause',Scr:'ScrollLock','菜单':'ContextMenu',Caps:'CapsLock'};
+  const physical=new Map([...Object.entries(special),...Array.from({length:12},(_,i)=>['F'+(i+1),'F'+(i+1)]),
+    ...[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(c=>[c,'Key'+c]),...[...printable].map(([code,[c]])=>[c,code])]);
+  function runShortcut(chord){
+    const phrase=phrases.find(p=>p.name===chord);
+    if(!phrase){
+      send('keys',{codes:chord.split('+').map(c=>mods[c]||physical.get(c))});
+      return;
+    }
+    openPanel('键入「'+phrase.name+'」？');
+    const preview=make('p',panel,null,phrase.text);
+    preview.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;user-select:text';
+    make('p',panel,null,'请先选中电脑输入框，切换到美式英文键盘并关闭大写锁定。不会自动按回车。');
+    const back=()=>{panel.hidden=true;drawKeys(1);keyboard.hidden=false;layout();};
+    button(panel,'取消',back);
+    button(panel,'键入',()=>{
+      if(!sessionReady||document.hidden||panel.hidden||!phrases.includes(phrase))return;
+      back();typePhrase(phrase.text);
+    });
+  }
+  function typePhrase(text){
+    for(const c of text){
+      const shifted=[...printable].find(([,pair])=>pair[1]===c);
+      const code=c===' '?'Space':shifted?.[0]||physical.get(c.toUpperCase());
+      if(!code)return;
+      send('keys',{codes:shifted||/[A-Z]/.test(c)?['ShiftLeft',code]:[code]});
+    }
+  }
   // The bridge receives this constructor locally. Leave the site's keyboard
   // events alone and keep event.code unchanged for physical-key listeners.
   function InputKeyEvent(type,init) {
@@ -856,6 +952,8 @@ function installConsole(approvedURL, practice, installBridge, native) {
   }
   function drawKeys(tab=0) {
     cancelHold();
+    keyboard.dataset.tab=String(tab);
+    keyboard.scrollTop=0;
     keyboard.dataset.rows=tab===0 || tab===1 || tab===3 ? '6':'5';
     keyboard.replaceChildren();
     modifiers.clear();
@@ -902,22 +1000,26 @@ function installConsole(approvedURL, practice, installBridge, native) {
       }
       fixed([['Tab','Tab'],['Caps','CapsLock'],['空格','Space'],['菜单','ContextMenu'],['回车','Enter']]);
     } else if(tab===1) {
-      const chords=[...new Set([...favorites,...custom,'Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+S','Alt+F4','Ctrl+W','Win+D',
-                    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Ctrl+F','Ctrl+Shift+Esc','Win+R','Win+E'])];
-      const codes={Ctrl:'ControlLeft',Win:'MetaLeft',Alt:'AltLeft',Shift:'ShiftLeft',Del:'Delete',Esc:'Escape'};
+      const chords=shortcuts();
       let r;
       chords.forEach((chord,i)=>{
         if(i%3===0) r=row();
-        const key=button(r,chord,()=>send('keys',{codes:chord.split('+').map(c=>codes[c] || (/^[0-9]$/.test(c)?'Digit'+c:c.length===1?'Key'+c:c))}));
+        const key=button(r,chord,()=>runShortcut(chord));
         if(native)key.oncontextmenu=e=>{
           e.preventDefault();
-          favorites=favorites.includes(chord)?favorites.filter(c=>c!==chord):[chord,...favorites];
-          saveOptions();drawKeys(1);
+          star(chord);drawKeys(1);
         };
         key.classList.toggle('active',favorites.includes(chord));
       });
       if(native)button(row(),'编辑组合键 · 长按收藏',()=>openPanel('组合键'));
     } else if(tab===2) {
+      if(native){
+        fixed([['Num','NumLock'],['÷','NumpadDivide'],['*','NumpadMultiply'],['−','NumpadSubtract']]);
+        for(const [group,last] of [['789',['+','NumpadAdd']],['456',['⌫','Backspace']],['123',['Tab','Tab']]])
+          fixed([...[...group].map(n=>[n,'Numpad'+n]),last]);
+        fixed([['0','Numpad0'],['.','NumpadDecimal'],['确认','NumpadEnter']]);
+        return;
+      }
       for(const group of ['789','456','123']) fixed([...group].map(n=>[n,'Digit'+n]));
       fixed([['.','Period'],['0','Digit0'],['⌫','Backspace']]);
       fixed([['-','Minus'],['空格','Space'],['回车','Enter']]);
@@ -927,6 +1029,23 @@ function installConsole(approvedURL, practice, installBridge, native) {
       fixed([['Ins','Insert'],['Del','Delete'],['↑','ArrowUp'],['Enter','Enter']]);
       fixed([['Esc','Escape'],['←','ArrowLeft'],['↓','ArrowDown'],['→','ArrowRight']]);
     }
+  }
+  if(native){
+    let swipe;
+    keyboard.addEventListener('pointerdown',e=>{
+      swipe=e.isPrimary&&e.pointerType==='touch'&&!palm(e)?{id:e.pointerId,x:e.clientX,y:e.clientY}:null;
+    },true);
+    keyboard.addEventListener('pointercancel',()=>swipe=null,true);
+    keyboard.addEventListener('pointerup',e=>{
+      const start=swipe;swipe=null;
+      if(!start||e.pointerId!==start.id||palm(e))return;
+      const dx=e.clientX-start.x,dy=e.clientY-start.y;
+      if(Math.abs(dx)<Math.max(50,keyboard.offsetWidth*.15)||Math.abs(dx)<2*Math.abs(dy))return;
+      const tab=keyboard.dataset.tab;
+      if(tab==='0'&&dx<0||tab==='3'&&dx>0){
+        cancelHold();drawKeys(tab==='0'?3:0);
+      }
+    },true);
   }
   drawKeys();
   // Scoped to the injected HID bridge. The device's own video, login and
@@ -988,6 +1107,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
       const values=fields.map(row);
       const input=row('输入通道');
       const retry=button(panel,'重新连接输入',restartInput,'retry',true);
+      button(panel,'趋势与诊断',()=>{panel.hidden=true;layout();native.trends();},'status',true);
       const display=(n,unit)=>Number.isFinite(n)?n+' '+unit:'—';
       native.refresh=refreshStatus=()=>{
         if(panel.hidden||!input.isConnected)return;
@@ -1043,7 +1163,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
     input.oninput=()=>{display();change(input.valueAsNumber);};
     input.onchange=saveOptions;
   }
-  function openPanel(title) {
+  function openPanel(title,edit=null) {
     stopExternal();
     cancelGesture();
     releasePad();
@@ -1060,6 +1180,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
     const toggle=(name,label,on,fn)=>item(name,label+' · '+(on?'已开启':'已关闭'),()=>{fn();saveOptions();openPanel(title);});
     if(title==='更多操作') {
       item('settings','触控设置',()=>openPanel('触控设置'));
+      if(!locked)item('center','框选画面范围',beginTrim);
       item('keyboard','外接键盘',startExternal);
       item('help','手势帮助',()=>openPanel('手势帮助'));
       item('center',(zoom>1||native?.overflow) && !locked?'指针和缩放复位':'指针复位',()=>{
@@ -1079,21 +1200,88 @@ function installConsole(approvedURL, practice, installBridge, native) {
         layout();
       });
     } else if(title==='组合键'){
+      const phrase=phrases.find(p=>p.name===edit);
       const input=make('input',panel);input.type='text';input.maxLength=32;input.placeholder='例如 Ctrl+Shift+T';
-      const tip=make('p',panel,null,'支持 Ctrl、Shift、Alt、Win 与字母、数字、F1–F12。长按快捷键可收藏。');
-      item('keyboard','保存组合键',()=>{
-        const parts=input.value.trim().split('+').map(s=>s.trim().toUpperCase());
-        const last=parts.pop(),mods={CTRL:'Ctrl',ALT:'Alt',SHIFT:'Shift',WIN:'Win'};
-        if(!/^(?:[A-Z0-9]|F[1-9]|F1[0-2])$/.test(last)||!parts.length||parts.some(p=>!Object.hasOwn(mods,p))||custom.length>=20){
-          tip.textContent='请检查组合格式，最多保存 20 组。';return;
-        }
-        custom=[...new Set([[...new Set(parts.map(p=>mods[p])),last].join('+'),...custom])];
+      const isText=phrase||edit==='';
+      if(isText){input.placeholder='名称，最多 10 字';input.maxLength=10;}
+      input.value=edit||'';
+      const content=isText?make('input',panel):null;
+      if(content){content.type='text';content.maxLength=64;content.placeholder='常用文本，最多 64 个英文键盘字符';content.value=phrase?.text||'';}
+      const tip=make('p',panel,null,isText?'发送前可预览，请勿保存密码。':'支持 Ctrl、Alt、Shift、Win 与字母、数字、F1–F12、导航键和标点。');
+      const valid=name=>{
+        if(!name||name!==edit&&shortcuts().includes(name)){tip.textContent='名称或组合键重复，请修改。';return false;}
+        if(!edit&&custom.length+phrases.length>=32){tip.textContent='最多保存 32 项自定义内容。';return false;}
+        return true;
+      };
+      const changed=(name)=>{
+        const replace=list=>list.map(k=>k===edit?name:k);
+        shelfOrder=edit?replace(shelfOrder):[name,...shelfOrder];
+        favorites=replace(favorites);
         saveOptions();openPanel(title);
+      };
+      if(isText)item('keyboard','保存常用文本',()=>{
+        const name=input.value.trim();
+        if(!/^[ -~]{1,64}$/.test(content.value)){tip.textContent='仅支持 1–64 个可打印的英文键盘字符。';return;}
+        if(!valid(name))return;
+        phrases=[{name,text:content.value},...phrases.filter(p=>p.name!==edit)];
+        changed(name);
       });
-      for(const chord of custom)item('close','移除 '+chord,()=>{
-        custom=custom.filter(c=>c!==chord);favorites=favorites.filter(c=>c!==chord);saveOptions();openPanel(title);
+      else item('keyboard','保存组合键',()=>{
+        const parts=input.value.split('+').map(s=>s.trim().toUpperCase());
+        const last=[...physical.keys()].find(k=>k.toUpperCase()===parts.at(-1));
+        if(last)parts.pop();
+        const selected=Object.keys(mods).filter(m=>parts.includes(m.toUpperCase()));
+        if(selected.length!==parts.length||!selected.length||(!last&&selected.length<2)){
+          tip.textContent='请至少选择两个不同的键，例如 Ctrl+Alt+Del。';return;
+        }
+        const name=[...selected,...(last?[last]:[])].join('+');
+        if(!valid(name))return;
+        custom=[name,...custom.filter(k=>k!==edit)];
+        changed(name);
       });
+      if(edit!==null){
+        if(edit)item('close','移除 '+edit,()=>{
+          custom=custom.filter(k=>k!==edit);phrases=phrases.filter(p=>p.name!==edit);
+          favorites=favorites.filter(k=>k!==edit);shelfOrder=shelfOrder.filter(k=>k!==edit);
+          saveOptions();openPanel(title);
+        });
+        item('more','取消编辑',()=>openPanel(title));
+        return;
+      }
+      item('keyboard','添加常用文本',()=>openPanel(title,''));
       item('keyboard','打开快捷键',()=>{panel.hidden=true;drawKeys(1);keyboard.hidden=false;layout();});
+      make('p',panel,null,'点星标置顶，点自定义项修改或移除。');
+      const refresh=()=>{const top=panel.scrollTop;openPanel(title);panel.scrollTop=top;};
+      const list=shortcuts();
+      list.forEach((name,i)=>{
+        const row=make('div',panel,'order-row'),fav=favorites.includes(name);
+        const entry=button(row,name,defaults.includes(name)?null:()=>openPanel(title,name));
+        if(defaults.includes(name))entry.style.background='transparent';
+        button(row,fav?'★':'☆',()=>{star(name);refresh();}).setAttribute('aria-label',(fav?'取消收藏 ':'收藏 ')+name);
+        for(const d of [-1,1]){
+          const j=i+d;
+          const b=button(row,d<0?'↑':'↓',()=>{
+            [list[i],list[j]]=[list[j],list[i]];
+            favorites=list.filter(k=>favorites.includes(k));shelfOrder=list;
+            saveOptions();refresh();
+          });
+          b.setAttribute('aria-label',(d<0?'上移 ':'下移 ')+name);
+          b.disabled=j<0||j>=list.length||favorites.includes(list[j])!==fav;
+        }
+      });
+      for(const all of [false,true])item('retry',all?'恢复默认快捷键':'清空快捷键中的常用文本',()=>{
+        panel.replaceChildren();
+        make('p',panel,null,all?'移除自定义组合键、常用文本和收藏，恢复 18 组默认快捷键？':'移除快捷键中的所有常用文本？');
+        item('close','取消',()=>openPanel(title));
+        item('retry','确认移除',()=>{
+          if(all){custom=[];favorites=[];shelfOrder=[];}
+          else{
+            const keep=k=>!phrases.some(p=>p.name===k);
+            favorites=favorites.filter(keep);shelfOrder=shelfOrder.filter(keep);
+          }
+          phrases=[];saveOptions();openPanel(title);
+        });
+      });
     } else if(title==='工具栏'){
       toggle('mouse','独立拖动锁与鼠标',separate,()=>{separate=!separate;layout();});
       for(const [index,i] of order.entries()){
@@ -1111,6 +1299,9 @@ function installConsole(approvedURL, practice, installBridge, native) {
       item('more','返回触控设置',()=>openPanel('触控设置'));
     } else if(title==='连接状态') {
       showStatus();
+    } else if(title.startsWith('键入「')) {
+      // The phrase confirmation adds its own preview and actions.
+      return;
     } else {
       if(title==='触控设置') {
         if(!locked && pad.hidden) item('mouse',direct?'直接触摸 · 切换为触控板':'触控板 · 切换为直接触摸',()=>{
@@ -1189,6 +1380,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
   addEventListener('resize',restoreFrame);
   addEventListener('blur',restoreFrame);
   host.addEventListener('glkvm-touch-back',event=>{
+    if(editor){event.preventDefault();closeTrim();return;}
     // Leave login screens, full web mode and an unobstructed desktop to native navigation.
     if(!sessionReady || !pageActive || loginBlocked || document.hidden || raw) return;
     if(panel.hidden && keyboard.hidden && external.hidden && pad.hidden) return;
@@ -1268,6 +1460,7 @@ function installConsole(approvedURL, practice, installBridge, native) {
     addEventListener('resize',checkLogin);
   }
   function reset() {
+    editor?.remove();editor=trim=reported=null;
     fitDesktop(false);
     restoreFrame();
     stopExternal();
@@ -1300,7 +1493,13 @@ function installConsole(approvedURL, practice, installBridge, native) {
     if(channel!=='connected' && channel!=='connecting') restartInput();
   });
   function showDesktop(message) {
-    id=message.id;bounds=message.bounds;resolution=message.source;
+    const next=message.bounds;
+    if((trim||editor)&&(id!==message.id || resolution?.width!==message.source?.width ||
+       resolution?.height!==message.source?.height || ['x','y','width','height'].some(k=>Math.abs(reported[k]-next[k])>.0001))){
+      editor?.remove();editor=trim=null;
+    }
+    reported=next;
+    id=message.id;bounds=trim||reported;resolution=message.source;
     refreshStatus?.();
     host.style.display='block';
     if(!sessionReady) {

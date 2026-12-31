@@ -64,6 +64,7 @@ public final class MainActivity extends Activity {
     private NativeDesktop desktop;
     private LanBrowser browser;
     private PrivacyGate gate;
+    RunLog log;
     private Runnable deferred;
 
     @Override protected void attachBaseContext(android.content.Context base){
@@ -98,6 +99,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        log=new RunLog(this);
+        log.record(DiagnosticLog.Event.OPEN);
         root = new FrameLayout(this);
         applyPalette();
         if (Build.VERSION.SDK_INT >= 30) {
@@ -154,7 +157,7 @@ public final class MainActivity extends Activity {
 
     int dp(float amount) { return Math.round(amount * getResources().getDisplayMetrics().density); }
 
-    private GradientDrawable surface(int background, int radius) {
+    GradientDrawable surface(int background, int radius) {
         GradientDrawable shape = new GradientDrawable();
         shape.setColor(background);
         shape.setCornerRadius(dp(radius));
@@ -301,10 +304,12 @@ public final class MainActivity extends Activity {
                     d.dismiss();appearance.edit().putInt("theme",index).apply();recreate();
                 }).show()),14);
         add(content,button("应用锁 · "+(gate.enabled()?"已开启":"已关闭"),ink,paper,gate::change),8);
+        add(content,button("运行日志",ink,paper,log::show),8);
         add(content,button("清除登录数据",ink,paper,()->new AlertDialog.Builder(this)
                 .setTitle("清除本机登录数据？").setMessage("移除设备管理员密码、国内云登录和网页 Cookie。保留设备列表、EDID 备份和文件。")
                 .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{
                     var prefs=getSharedPreferences("native-devices",0);
+                    log.record(DiagnosticLog.Event.CLEAR);
                     var editor=prefs.edit();
                     for(String key:prefs.getAll().keySet())if(key.startsWith("admin:"))editor.remove(key);
                     editor.apply();
@@ -641,6 +646,7 @@ public final class MainActivity extends Activity {
         field.clearFocus();
         home.setVisibility(View.GONE);
         session = new SessionView(this, target, assets);
+        log.record(DiagnosticLog.Event.WEB);
         root.addView(session.container);
         session.start();
     }
@@ -695,6 +701,7 @@ public final class MainActivity extends Activity {
             deferred=()->onActivityResult(request,result,data);
             return;
         }
+        if(request==98){log.finish(result==RESULT_OK&&data!=null?data.getData():null);return;}
         if(request==95){
             Uri uri=data==null?null:data.getData();
             if(videoExport!=null)videoExport.accept(result==RESULT_OK&&uri!=null&&"content".equals(uri.getScheme())?uri:null);
@@ -772,6 +779,7 @@ public final class MainActivity extends Activity {
     @android.annotation.SuppressLint("GestureBackNavigation")
     @Override public void onBackPressed() { back(); }
     @Override protected void onPause() {
+        log.record(DiagnosticLog.Event.PAUSE);
         if (checks != null || !results.isEmpty()) {
             stopChecks();
             updateRecent();
@@ -784,6 +792,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         gate.resume();
         if(gate.locked())return;
+        log.record(DiagnosticLog.Event.RESUME);
         if("glkvm.saved".equals(getIntent().getAction())&&desktop==null&&session==null){
             String id=getIntent().getStringExtra("shortcut");
             getIntent().setAction(Intent.ACTION_MAIN);

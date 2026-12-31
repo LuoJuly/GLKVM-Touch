@@ -49,8 +49,11 @@ Home Settings offers offline practice, appearance, logs and an optional app lock
 | Dismiss controls | Android Back dismisses panels, the keyboard and the virtual mouse one layer at a time. Tap 退出 to end the session immediately. |
 | Display and capture | Open 画面与媒体 to switch streams, rotate or record. Capture the desktop and select a region for offline OCR. |
 | Device and files | Open 设备 for EDID, encoding and mouse settings, read-only disc images or a temporary USB drive. |
+| Limit touch input | Unlock the view, open 更多操作 → 框选画面范围 and drag to select an area. Tap 恢复自动 to use the detected bounds again. |
+| Organize shortcuts | Open 更多操作 → 组合键与收藏 to reorder, edit or favorite shortcuts and add named phrases. Preview each phrase before sending it. |
+| Diagnose slow streams | Open 趋势与诊断 in the Wi-Fi panel for up to 60 samples of round-trip time, bitrate, frame rate and packet loss. Enable local event logging in Settings to export a diagnostic log. |
 
-Android manages authenticated connections and uses a local WebView document for decoding and interaction. Hardware acceleration, upstream media, background audio and virtual storage depend on the device and firmware. Offline tests cover simulated sessions. Physical device testing is still pending.
+Android 0.3.0 prefers native H.264 hardware decoding and WebRTC rendering. A local WebView handles touch input, keyboard controls and fallback decoding. Hardware acceleration, upstream media, background audio and virtual storage depend on the device and firmware. Physical device testing is still pending.
 
 ### iPhone and iPad controls
 

@@ -21,8 +21,16 @@ final class DeviceVault implements Edid.Backup {
     private static final String ALIAS = "glkvmtouch.local.admin.v1";
     private final SharedPreferences preferences;
     private final String origin;
+    private final String slot;
 
     DeviceVault(Context context, String key) {
+        this(context,key,"admin:");
+    }
+    static DeviceVault keyboard(Context context,String key){
+        return new DeviceVault(context,"keyboard-shelf:"+key,"private:");
+    }
+    private DeviceVault(Context context,String key,String prefix){
+        slot=prefix+key;
         preferences = context.getSharedPreferences("native-devices", Context.MODE_PRIVATE);
         origin = key;
     }
@@ -41,8 +49,8 @@ final class DeviceVault implements Edid.Backup {
         return generator.generateKey();
     }
 
-    boolean hasPassword() { return preferences.contains("admin:" + origin); }
-    void forget() { preferences.edit().remove("admin:" + origin).apply(); }
+    boolean hasPassword() { return preferences.contains(slot); }
+    void forget() { preferences.edit().remove(slot).apply(); }
 
     void remember(String password) throws GeneralSecurityException, IOException {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -55,13 +63,13 @@ final class DeviceVault implements Edid.Backup {
             byte[] encrypted = cipher.doFinal(raw);
             byte[] value = Arrays.copyOf(nonce, nonce.length + encrypted.length);
             System.arraycopy(encrypted, 0, value, nonce.length, encrypted.length);
-            if (!preferences.edit().putString("admin:" + origin, Base64.getEncoder().encodeToString(value)).commit())
+            if (!preferences.edit().putString(slot, Base64.getEncoder().encodeToString(value)).commit())
                 throw new IOException();
         } finally { Arrays.fill(raw, (byte) 0); }
     }
 
     String password() throws GeneralSecurityException, IOException {
-        byte[] value = Base64.getDecoder().decode(preferences.getString("admin:" + origin, ""));
+        byte[] value = Base64.getDecoder().decode(preferences.getString(slot, ""));
         if (value.length <= 28) throw new GeneralSecurityException();
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key(false), new GCMParameterSpec(128, value, 0, 12));

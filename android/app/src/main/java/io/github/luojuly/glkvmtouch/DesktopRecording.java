@@ -1,6 +1,8 @@
 package io.github.luojuly.glkvmtouch;
 
 import android.app.AlertDialog;
+import android.media.MediaRecorder;
+import org.webrtc.*;
 import android.net.Uri;
 import java.io.*;
 import java.util.concurrent.ExecutorService;
@@ -20,6 +22,8 @@ final class DesktopRecording {
     private boolean saving;
     private boolean foreground=true;
     private boolean pendingExport;
+    private MediaRecorder recorder;
+    private volatile EglRenderer encoder;
     DesktopRecording(MainActivity host,Consumer<String> feedback){
         this.host=host;this.feedback=feedback;
         io.execute(()->{
@@ -40,11 +44,57 @@ final class DesktopRecording {
         foreground=visible;
         if(visible&&pendingExport&&!closed)offerExport();
     }
-    void toggle(DesktopTunnel tunnel){
+    void toggle(DesktopTunnel tunnel){toggle(tunnel,null);}
+    void toggle(DesktopTunnel tunnel,NativeVideo video){
         if(saving){feedback.accept("请先处理上一段录屏");return;}
-        if(active){tunnel.send("{\"endRecord\":true}");return;}
+        if(active){if(!stopNative())tunnel.send("{\"endRecord\":true}");return;}
         active=true;
+        host.log.record(DiagnosticLog.Event.RECORD);
+        if(video!=null&&video.record())return;
         tunnel.send("{\"record\":true}");
+    }
+    void startNative(EglBase.Context context,int width,int height){
+        if(width<=0||height<=0){event("error");return;}
+        failed=false;
+        try{
+            file=File.createTempFile("remote-",".mp4",host.getCacheDir());
+            MediaRecorder r=recorder=new MediaRecorder();
+            r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+            double scale=Math.min(1,Math.min(1920.0/Math.max(width,height),1080.0/Math.min(width,height)));
+            r.setVideoSize((int)(width*scale)&~1,(int)(height*scale)&~1);
+            r.setVideoFrameRate(30);
+            r.setVideoEncodingBitRate(6000000);
+            r.setOutputFile(file.getAbsolutePath());
+            r.setOnErrorListener((source,what,extra)->{if(source==recorder){failed=true;stopNative();}});
+            r.prepare();
+            encoder=new EglRenderer("GLKVM recording");
+            encoder.init(context,EglBase.CONFIG_RECORDABLE,new GlRectDrawer(),true);
+            encoder.createEglSurface(r.getSurface());
+            encoder.setFpsReduction(30);
+            r.start();
+            feedback.accept("正在录制桌面，点工具停止");
+        }catch(IOException|RuntimeException e){
+            failed=true;
+            if(!stopNative())event("error");
+        }
+    }
+    void frame(VideoFrame frame){
+        EglRenderer sink=encoder;
+        if(sink!=null)sink.onFrame(frame);
+    }
+    boolean stopNative(){
+        if(recorder==null)return false;
+        MediaRecorder r=recorder;recorder=null;
+        EglRenderer sink=encoder;encoder=null;
+        try{
+            if(sink!=null)sink.release();
+            r.stop();
+        }catch(RuntimeException e){failed=true;}
+        finally{r.release();}
+        event(failed?"error":"done");
+        return true;
     }
     void event(String state){
         if(!active||closed)return;
@@ -121,6 +171,7 @@ final class DesktopRecording {
     }
     void close(){
         closed=true;
+        stopNative();
         io.execute(this::clean);
         io.shutdown();
     }

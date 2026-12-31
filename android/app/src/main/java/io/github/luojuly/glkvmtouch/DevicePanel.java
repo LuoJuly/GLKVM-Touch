@@ -206,6 +206,7 @@ final class DevicePanel {
                     if (error instanceof Failure && ((Failure) error).expired) {
                         if(client==null){cloudStore.forget();cloudLogin();}else login();
                     }
+                    host.log.record(error instanceof javax.net.ssl.SSLException ? DiagnosticLog.Event.TLS : DiagnosticLog.Event.ERROR);
                     message(error instanceof OutOfMemoryError ? "内存不足，请尝试更小的文件。" :
                             error instanceof Failure ? error.getMessage() :
                             error instanceof javax.net.ssl.SSLException ? "证书或加密连接校验失败，请检查设备地址和证书。" :
@@ -259,6 +260,7 @@ final class DevicePanel {
     }
 
     private void finishLogin(boolean remember) {
+        host.log.record(DiagnosticLog.Event.CLOUD);
         cloudStore.forget();
         run("正在获取设备…",()->{
             if(remember)cloudStore.remember(cloud.session());
@@ -340,6 +342,7 @@ final class DevicePanel {
             return true;
         }, saved -> {
             if(scope.mode==PageScope.Mode.LOCAL)host.rememberDevice(scope);
+            host.log.record(DiagnosticLog.Event.LOGIN);
             menu();
             if (!saved) message("已登录，但无法在本机保存密码。");
         });
@@ -370,6 +373,7 @@ final class DevicePanel {
     private void write(Work<Void> operation, Runnable next) {
         run("正在提交，请稍候…", operation, unused -> {
             Toast.makeText(host, "设备已响应", Toast.LENGTH_SHORT).show();
+            host.log.record(DiagnosticLog.Event.APPLY);
             next.run();
         });
     }
@@ -568,15 +572,46 @@ final class DevicePanel {
                 type();
             });
         });
-        if(!snippets.getAll().isEmpty())note("点常用文本填入，长按移除。");
-        snippets.getAll().forEach((key,snippet)->{
-            Button b=action(snippet.toString(),()->text.setText(snippet.toString()));
+        var order=host.getSharedPreferences("keyboard-text-order",0);
+        var keys=new ArrayList<>(Arrays.asList(order.getString("keys","").split(",")));
+        keys.retainAll(snippets.getAll().keySet());
+        for(String key:snippets.getAll().keySet())if(!keys.contains(key))keys.add(key);
+        if(!keys.isEmpty())note("点常用文本填入，长按编辑、排序或移除。");
+        keys.forEach(key->{
+            String snippet=snippets.getString(key,"");
+            Button b=action(snippet,()->text.setText(snippet));
             b.setMaxLines(2);
             b.setOnLongClickListener(v->{
-                confirm("移除此条常用文本？","仅影响本机。",()->{snippets.edit().remove(key).apply();type();});
+                Dashboard menu=new Dashboard(host,"常用文本");
+                menu.action("编辑",()->{
+                    EditText field=new EditText(host);
+                    field.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                    field.setText(snippet);
+                    AlertDialog editor=new AlertDialog.Builder(host).setTitle("编辑常用文本").setView(field)
+                            .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+                    editor.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                    editor.show();
+                    editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+                        String value=field.getText().toString();
+                        if(!value.matches("[ -~]{1,1024}")){field.setError("请输入 1–1024 个可打印 ASCII 字符");return;}
+                        snippets.edit().putString(key,value).apply();editor.dismiss();type();
+                    });
+                });
+                int i=keys.indexOf(key);
+                for(int step:new int[]{-1,1})if(i+step>=0&&i+step<keys.size()){
+                    menu.action(step<0?"上移":"下移",()->{
+                        java.util.Collections.swap(keys,i,i+step);
+                        order.edit().putString("keys",String.join(",",keys)).apply();type();
+                    });
+                }
+                menu.action("移除",()->confirm("移除此条常用文本？","仅影响本机。",()->{snippets.edit().remove(key).apply();type();}));
+                menu.show();
                 return true;
             });
         });
+        if(!keys.isEmpty())action("清空常用文本",()->confirm("清空所有常用文本？","所有设备共享的本机文本都会移除，快捷键页不受影响。",()->{
+            snippets.edit().clear().apply();order.edit().clear().apply();type();
+        }));
         action("发送到电脑", () -> {
             String value = text.getText().toString();
             if (value.length() > 1024 || !value.matches("[ -~]+")) {
