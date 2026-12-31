@@ -9,7 +9,7 @@ GLKVM Touch 是一款非官方 GLKVM 客户端。用手机或平板连接远程�
 | 平台 | 连接方式 | 使用指南 |
 | --- | --- | --- |
 | **iPhone / iPad** · iOS / iPadOS 16+ | 局域网或国内云，支持 Direct H.264、WebRTC 和 WebKit | [原厂功能对照](docs/feature-comparison.md) · [技术细节](docs/details.md) |
-| **Android 预览版** · Android 8.0+ | 局域网或国内云，通过 Android System WebView 打开控制台 | [操作与构建](android/README.md) · [与 iOS 功能对照](docs/android-parity.md) |
+| **Android 预览版** · Android 8.0+ | 局域网、国内云设备、Direct H.264、WebRTC 和网页控制台 | [操作与构建](android/README.md) · [与 iOS 功能对照](docs/android-parity.md) |
 
 ![本地连接、缩放后的桌面与左上角恢复按钮、夜间远程键盘](docs/preview.png)
 
@@ -23,9 +23,9 @@ GLKVM Touch 是一款非官方 GLKVM 客户端。用手机或平板连接远程�
 
 ### Android 预览版
 
-1. 从 [Android 构建记录](https://github.com/LuoJuly/GLKVM-Touch/actions/workflows/apk.yml) 选择成功的任务，在 Artifacts 下载并解压 `GLKVM-Touch-debug`，安装其中的 APK，打开「鼠标练习」即可离线试用。建议使用近期版本的 Android System WebView。
-2. 在「局域网连接」输入内网 IPv4 地址或 `.local` 主机名，可带端口，点「保存并连接」。设备的 HTTPS 证书须受系统信任且与地址匹配。远程访问请点「云端连接」。
-3. 在网页中登录并打开桌面。识别到画面后会显示右侧工具栏。仅键鼠失效时，点 Wi-Fi →「重新连接输入」保留当前画面。画面卡住时，点顶部地址 →「重新连接」从首页重新进入。
+1. 在 [Releases](https://github.com/LuoJuly/GLKVM-Touch/releases) 下载调试签名 APK。安装后可用「鼠标练习」离线体验。请更新 Android System WebView，首次安装或换签前请阅读[安装提示](android/README.md#安装预览版)。
+2. 点「查找本地设备」，或输入内网 IPv4 地址、`.local` 主机名和可选端口，点「远程桌面与设备管理」。HTTPS 证书须受系统信任且与地址匹配。远程访问请点「国内云设备」登录并选设备。
+3. 输入设备管理员密码，点「打开远程桌面」。自动模式优先使用 Direct H.264，再尝试 WebRTC。设备需要额外验证或系统组件不兼容时，可改用网页连接。
 
 ### iPhone 和 iPad
 
@@ -49,8 +49,10 @@ GLKVM Touch 是一款非官方 GLKVM 客户端。用手机或平板连接远程�
 | 输入字符和快捷键 | 点键盘图标，长按数字或标点可预览角标符号，松手输入，滑出取消。退格和方向键支持长按连发。外接键盘需在「更多操作」中开启。 |
 | 截图和复制图片 | 点顶部「截图」，预览后选「复制图片」粘贴到手机应用，或选「保存 PNG」。两端剪贴板不会自动同步。 |
 | 收起控件 | 系统返回手势会逐层收起面板、键盘和虚拟鼠标。点顶部「退出」直接结束会话。 |
+| 显示与录制 | 点「画面与媒体」切换串流、旋转画面或录屏。截图支持框选后离线取字。 |
+| 文件与设备 | 点「设备」调整 EDID、视频编码和鼠标模式，或用只读光盘、临时 U 盘传文件。 |
 
-安卓预览版暂未接入原生串流、EDID 设置、录屏、取字和虚拟盘传输。设备登录、视频显示、重连及跨应用粘贴仍需真机验证。详见[安卓说明](android/README.md)。
+安卓桌面由应用管理连接，系统 WebView 负责本地解码和交互。硬件解码、音视频上行、后台收听及虚拟介质受系统和固件限制。已覆盖离线回归，仍需真机联调。详见[功能对照和验证范围](docs/android-parity.md)。
 
 ### iPhone 和 iPad 操作
 

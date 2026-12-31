@@ -6,6 +6,8 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -19,7 +21,9 @@
             android:authorities="${applicationId}.frames"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <service android:name=".AudioService" android:foregroundServiceType="mediaPlayback" android:exported="false" />
         <activity
+            android:supportsPictureInPicture="true"
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:windowSoftInputMode="adjustResize"

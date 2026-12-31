@@ -62,6 +62,20 @@ public final class MainActivity extends Activity {
     private ConsoleAssets assets;
     private SessionView session;
     private NativeDesktop desktop;
+    private LanBrowser browser;
+    private PrivacyGate gate;
+    private Runnable deferred;
+
+    @Override protected void attachBaseContext(android.content.Context base){
+        int theme=base.getSharedPreferences("appearance",0).getInt("theme",0);
+        if(theme!=0){
+            Configuration config=new Configuration(base.getResources().getConfiguration());
+            config.uiMode=(config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK) |
+                    (theme==2?Configuration.UI_MODE_NIGHT_YES:Configuration.UI_MODE_NIGHT_NO);
+            base=base.createConfigurationContext(config);
+        }
+        super.attachBaseContext(base);
+    }
     private DevicePanel panel;
     private static final int SAVE_FRAME = 71;
     private Bitmap pendingFrame;
@@ -99,7 +113,9 @@ public final class MainActivity extends Activity {
         devices = getSharedPreferences("local-devices", MODE_PRIVATE);
         restoreRecent();
         renderHome();
+        gate=new PrivacyGate(this);
         if (Build.VERSION.SDK_INT >= 33) {
+            setRecentsScreenshotEnabled(false);
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
         }
@@ -240,6 +256,9 @@ public final class MainActivity extends Activity {
         add(local, field, 16);
         add(local, button("远程桌面与设备管理", card, ink, () -> manage(PageScope.local(field.getText().toString()))), 12);
         add(local, button("使用网页连接", ink, paper, this::openLocal), 8);
+        add(local, button("查找本地设备",ink,paper,()->browser=new LanBrowser(this,scope->{
+            field.setText(scope.startUrl);field.setSelection(field.length());
+        })),8);
         add(body, local, 22);
 
         LinearLayout quick = new LinearLayout(this);
@@ -274,6 +293,26 @@ public final class MainActivity extends Activity {
         scroll.addView(content, MATCH_PARENT, WRAP_CONTENT);
         content.setPadding(dp(20), dp(12), dp(20), dp(12));
         add(content, label("连接桌面后，可在「更多操作 → 触控设置」调整指针、滚动和防误触。", 14, sub, false), 0);
+        var appearance=getSharedPreferences("appearance",0);
+        String[] themes={"跟随系统","浅色","深色"};
+        int theme=appearance.getInt("theme",0);
+        add(content,button("外观 · "+themes[theme],ink,paper,()->new AlertDialog.Builder(this)
+                .setTitle("外观").setSingleChoiceItems(themes,theme,(d,index)->{
+                    d.dismiss();appearance.edit().putInt("theme",index).apply();recreate();
+                }).show()),14);
+        add(content,button("应用锁 · "+(gate.enabled()?"已开启":"已关闭"),ink,paper,gate::change),8);
+        add(content,button("清除登录数据",ink,paper,()->new AlertDialog.Builder(this)
+                .setTitle("清除本机登录数据？").setMessage("移除设备管理员密码、国内云登录和网页 Cookie。保留设备列表、EDID 备份和文件。")
+                .setNegativeButton("取消",null).setPositiveButton("清除",(d,w)->{
+                    var prefs=getSharedPreferences("native-devices",0);
+                    var editor=prefs.edit();
+                    for(String key:prefs.getAll().keySet())if(key.startsWith("admin:"))editor.remove(key);
+                    editor.apply();
+                    android.webkit.WebStorage.getInstance().deleteAllData();
+                    android.webkit.CookieManager.getInstance().removeAllCookies(removed->
+                            Toast.makeText(this,"已清除登录数据",Toast.LENGTH_SHORT).show());
+                }).show()),8);
+        add(content,button("连接与手势指南",ink,paper,this::guide),8);
         Button coffee = button("请我喝杯咖啡", ink, paper, this::showCoffee);
         coffee.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_coffee, 0, 0, 0);
         androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(coffee, ColorStateList.valueOf(ink));
@@ -282,6 +321,19 @@ public final class MainActivity extends Activity {
         add(content, coffee, 18);
         new AlertDialog.Builder(this).setTitle("设置").setView(scroll)
                 .setPositiveButton("完成", null).show();
+    }
+
+    private void guide(){
+        String[] titles={"① 选择连接","② 直接触摸","③ 调整画面","④ 虚拟鼠标","⑤ 传输文件"};
+        String[] body={
+            "同一网络  →  查找本地设备\n外出使用  →  国内云设备\n\n核对设备地址，登录管理员账号，点「打开远程桌面」。首次使用可先打开鼠标练习。",
+            "● 轻点左击     ● … 长按右击\n● ● ↕  双指同向移动滚动页面\n\n在更多操作的触控设置里切换触控板。开启后滑动移动指针，轻点在当前指针处点击。",
+            "← ●     ● →   双指张开放大\n● ● ● →   三指移动放大后的画面\n\n锁定后本地画面固定。在应用内串流桌面捏合会发送 Ctrl + 滚轮。",
+            "⠿  滑动定位或轻点左击\nL  按住拖动    R  右击    ↕  滚轮\n\n点鼠标旁的折叠箭头展开按键。工具栏的锁和鼠标可沿右侧拖动。",
+            "电脑 → 手机  截图后框选取字或复制图片。\n手机 → 电脑  用系统键盘键入英文，中文和图片可挂载为光盘。\n双向文件  使用临时 U 盘，在电脑端安全弹出后再断开。"};
+        new AlertDialog.Builder(this).setTitle("使用指南").setItems(titles,(d,i)->
+                new AlertDialog.Builder(this).setTitle(titles[i]).setMessage(body[i])
+                        .setNeutralButton("目录",(x,w)->guide()).setPositiveButton("知道了",null).show()).show();
     }
 
     private void showCoffee() {
@@ -425,7 +477,7 @@ public final class MainActivity extends Activity {
             connect.setMinimumHeight(dp(56));
             connect.setGravity(Gravity.CENTER_VERTICAL);
             connect.setBackground(new RippleDrawable(ColorStateList.valueOf(0x205665db), surface(card, 14), null));
-            connect.setOnClickListener(v -> open(PageScope.local(item.url)));
+            connect.setOnClickListener(v -> manage(PageScope.local(item.url)));
             connect.setPadding(dp(16), dp(10), dp(4), dp(10));
             TextView title = label((item.pinned ? "★  " : "") + item.title(), 15, item.pinned ? tint : ink, true);
             title.setSingleLine();
@@ -454,6 +506,19 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor, RecentDevices.Entry item) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("使用网页连接").setOnMenuItemClickListener(action -> {
+            open(PageScope.local(item.url));return true;
+        });
+        android.content.pm.ShortcutManager shortcuts=getSystemService(android.content.pm.ShortcutManager.class);
+        if(shortcuts!=null&&shortcuts.isRequestPinShortcutSupported())
+            menu.getMenu().add("添加到主屏幕").setOnMenuItemClickListener(action->{
+                String id=java.util.UUID.nameUUIDFromBytes(item.url.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+                Intent target=new Intent(this,MainActivity.class).setAction("glkvm.saved").putExtra("shortcut",id);
+                var shortcut=new android.content.pm.ShortcutInfo.Builder(this,id).setShortLabel(item.title())
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(this,R.mipmap.launcher)).setIntent(target).build();
+                shortcuts.requestPinShortcut(shortcut,null);
+                return true;
+            });
         menu.getMenu().add("设备管理").setOnMenuItemClickListener(action -> {
             manage(PageScope.local(item.url));
             return true;
@@ -491,6 +556,12 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
+    void systemInput(PageScope target){
+        if(panel!=null||desktop==null)return;
+        manage(target);
+        if(panel!=null)panel.type();
+    }
+
     void manage(PageScope target) {
         if (panel != null) return;
         if (target == null || target.mode == PageScope.Mode.PRACTICE) {
@@ -500,6 +571,7 @@ public final class MainActivity extends Activity {
         }
         stopChecks();
         updateRecent();
+        if(desktop!=null)desktop.stopAdaptation();
         panel = new DevicePanel(this, target, desktop == null ? null : desktop.client);
         panel.show();
     }
@@ -592,8 +664,43 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private java.util.function.Consumer<Uri> videoExport;
+    void exportRecording(String name,String type,java.util.function.Consumer<Uri> result){
+        videoExport=result;
+        try{
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(type)
+                    .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,name),95);
+        }catch(ActivityNotFoundException | SecurityException e){videoExport=null;result.accept(null);}
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean active, Configuration config){
+        super.onPictureInPictureModeChanged(active,config);
+        if(desktop!=null)desktop.picture(active);
+    }
+
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
+        super.onRequestPermissionsResult(request,permissions,grants);
+        if(request==94&&desktop!=null&&permissions.length==1&&grants.length==1
+                &&grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)desktop.allowMedia(permissions[0]);
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==96||request==97){
+            gate.result(request==97,result==RESULT_OK);
+            if(!gate.locked()&&deferred!=null){var next=deferred;deferred=null;next.run();}
+            return;
+        }
+        if(gate.locked()){
+            deferred=()->onActivityResult(request,result,data);
+            return;
+        }
+        if(request==95){
+            Uri uri=data==null?null:data.getData();
+            if(videoExport!=null)videoExport.accept(result==RESULT_OK&&uri!=null&&"content".equals(uri.getScheme())?uri:null);
+            videoExport=null;
+            return;
+        }
         if(request==83){
             var callback=pickerCallback;
             boolean active=pickerOwner==panel && panel!=null;
@@ -625,8 +732,14 @@ public final class MainActivity extends Activity {
     }
 
     void exitSession() {
+        if (desktop != null && !isDestroyed() && !desktop.canExit()) return;
+        disposeSession();
+    }
+
+    private void disposeSession() {
         if (panel != null) panel.close();
         if (desktop != null) {
+            videoExport=null;
             root.removeView(desktop.container);
             desktop.dispose();
             desktop = null;
@@ -644,6 +757,7 @@ public final class MainActivity extends Activity {
 
     void retry(PageScope target) {
         exitSession();
+        if (desktop != null) return;
         open(target);
     }
 
@@ -668,15 +782,28 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        gate.resume();
+        if(gate.locked())return;
+        if("glkvm.saved".equals(getIntent().getAction())&&desktop==null&&session==null){
+            String id=getIntent().getStringExtra("shortcut");
+            getIntent().setAction(Intent.ACTION_MAIN);
+            for(var item:history.displayed())if(java.util.UUID.nameUUIDFromBytes(
+                    item.url.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString().equals(id)){
+                manage(PageScope.local(item.url));break;
+            }
+        }
         if (session != null) session.resume();
         if (desktop != null) desktop.resume();
     }
     @Override protected void onStop() {
+        if(browser!=null){browser.close();browser=null;}
         if (panel != null && panel!=pickerOwner) panel.close();
+        if(!isInPictureInPictureMode())gate.lock();
         super.onStop();
     }
     @Override protected void onDestroy() {
-        exitSession();
+        gate.close();
+        disposeSession();
         super.onDestroy();
     }
 }

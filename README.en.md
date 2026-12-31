@@ -9,7 +9,7 @@ GLKVM Touch is an unofficial GLKVM client for phones and tablets. Control a remo
 | Platform | Connection options | Guides |
 | --- | --- | --- |
 | **iPhone / iPad** · iOS / iPadOS 16+ | LAN or China cloud via Direct H.264, WebRTC or WebKit | [Technical details](docs/details.en.md) · [Feature comparison (Chinese)](docs/feature-comparison.md) |
-| **Android preview** · Android 8.0+ | LAN or China cloud via Android System WebView | [Android guide](android/README.md) · [iOS comparison](docs/android-parity.md) (Chinese) |
+| **Android preview** · Android 8.0+ | LAN, China cloud, Direct H.264, WebRTC and web console | [Android guide](android/README.md) · [iOS comparison](docs/android-parity.md) (Chinese) |
 
 ![Local connection, a zoomed desktop with Restore at top left, and the remote keyboard in dark mode](docs/preview.png)
 
@@ -23,9 +23,9 @@ GLKVM Touch is an unofficial GLKVM client for phones and tablets. Control a remo
 
 ### Android preview
 
-1. Open a successful [Android build](https://github.com/LuoJuly/GLKVM-Touch/actions/workflows/apk.yml), download `GLKVM-Touch-debug` under Artifacts, extract the archive and install the APK. Tap Mouse Practice (鼠标练习) to try the controls offline. Use a recent version of Android System WebView.
-2. For LAN access, enter a private IPv4 address or `.local` hostname with an optional port and tap 保存并连接. The HTTPS certificate must match the address and be trusted by Android. For remote access, tap 云端连接.
-3. Sign in on the web page and open the desktop. The toolbar appears on the right when the app detects the stream. If only input stops responding, tap Wi-Fi → 重新连接输入 to keep the video running. If the picture freezes, tap the address at the top → 重新连接 to restart from the device or cloud home page.
+1. Download the debug-signed APK from [Releases](https://github.com/LuoJuly/GLKVM-Touch/releases). Keep Android System WebView up to date. Debug signing keys may change between builds. Save your device details before uninstalling an older build. Tap 鼠标练习 to try the controls offline.
+2. Tap 查找本地设备 or enter a private IPv4 address or `.local` hostname with an optional port and tap 远程桌面与设备管理. The HTTPS certificate must match the address and be trusted by Android. For remote access, sign in under 国内云设备 and select a device.
+3. Sign in as the device administrator and tap 打开远程桌面. Automatic mode tries Direct H.264, then WebRTC. A web console is available for devices requiring additional verification or incompatible WebView versions.
 
 ### iPhone and iPad
 
@@ -47,8 +47,10 @@ Home Settings offers offline practice, appearance, logs and an optional app lock
 | Type and use shortcuts | Hold a number or punctuation key to preview its alternate symbol. Release to type or slide off to cancel. Backspace and arrow keys repeat when held. Enable an external keyboard under 更多操作. |
 | Copy or save a screenshot | Tap 截图 in the top bar. Choose 复制图片 to paste into a compatible Android app or 保存 PNG to save a file. The two clipboards do not sync. |
 | Dismiss controls | Android Back dismisses panels, the keyboard and the virtual mouse one layer at a time. Tap 退出 to end the session immediately. |
+| Display and capture | Open 画面与媒体 to switch streams, rotate or record. Capture the desktop and select a region for offline OCR. |
+| Device and files | Open 设备 for EDID, encoding and mouse settings, read-only disc images or a temporary USB drive. |
 
-The Android preview does not yet support native streaming, EDID settings, recording, OCR or virtual drive transfers. Device login, video playback, reconnection and cross-app image pasting still need testing on physical devices.
+Android manages authenticated connections and uses a local WebView document for decoding and interaction. Hardware acceleration, upstream media, background audio and virtual storage depend on the device and firmware. Offline tests cover simulated sessions. Physical device testing is still pending.
 
 ### iPhone and iPad controls
 

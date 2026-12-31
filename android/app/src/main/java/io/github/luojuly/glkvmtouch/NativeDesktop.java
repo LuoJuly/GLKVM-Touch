@@ -29,12 +29,21 @@ final class NativeDesktop {
     final DeviceClient client;
     private final WebView web;
     private final DesktopCapture capture;
+    private final DesktopRecording recording;
+    private boolean background, pip;
+    private final android.content.SharedPreferences preferences;
     private final TextView status;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final ArrayDeque<String> history=new ArrayDeque<>();
     private DesktopTunnel tunnel;
     private boolean ready,paused,closed,requesting,relative,dead;
     private boolean sound,mic,camera;
+    private boolean performance,statusPending;
+    private volatile BitratePolicy policy;
+    private volatile int target;
+    private boolean h264,adjusting;
+    private int generation;
+    private final java.util.ArrayDeque<String> events=new java.util.ArrayDeque<>();
     private int mode;
     private String last="等待首帧";
 
@@ -50,9 +59,11 @@ final class NativeDesktop {
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
     NativeDesktop(MainActivity host,PageScope scope,DeviceClient client,ConsoleAssets assets,String script) {
         this.host=host;this.scope=scope;this.client=client;
+        preferences=host.getSharedPreferences("controls",0);
         container=new LinearLayout(host);
         container.setOrientation(LinearLayout.VERTICAL);
         capture=new DesktopCapture(host,assets.frame);
+        recording=new DesktopRecording(host,this::toast);
         LinearLayout bar=new LinearLayout(host);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackgroundColor(host.card);
@@ -113,21 +124,155 @@ final class NativeDesktop {
         web.loadDataWithBaseURL(ORIGIN+"/",DOCUMENT,"text/html","UTF-8",null);
     }
 
+    private void layout(){
+        String key=client.deviceKey;
+        tunnel.send("{\"display\":{\"wide\":"+preferences.getString(key+":wide","{}")+
+                ",\"tall\":"+preferences.getString(key+":tall","{}")+"}}");
+    }
+
+    private static String online(JSONObject component,String yes,String no){
+        return component!=null && component.opt("online") instanceof Boolean?
+                (component.optBoolean("online")?yes:no):"—";
+    }
+
+    private void deviceStatus(){
+        if(statusPending)return;
+        statusPending=true;
+        worker.execute(()->{
+            JSONObject result=new JSONObject();
+            try{
+                JSONObject hid=client.info(DeviceClient.Api.HID);
+                result.put("mouse",online(hid.optJSONObject("mouse"),"在线","离线"));
+                result.put("keyboard",online(hid.optJSONObject("keyboard"),"在线","离线"));
+            }catch(Exception ignored){}
+            try{
+                JSONObject info=client.info(DeviceClient.Api.STREAM);
+                JSONObject stream=info.optJSONObject("streamer");
+                result.put("hdmi",online((stream==null?info:stream).optJSONObject("source"),"已连接","未连接"));
+            }catch(Exception ignored){}
+            try{
+                String value=Edid.normalize(client.info(DeviceClient.Api.EDID).optString("edid"));
+                if(value!=null)result.put("edid",Edid.resolution(value));
+            }catch(Exception ignored){}
+            host.runOnUiThread(()->{
+                statusPending=false;
+                if(!closed)tunnel.send("{\"device\":"+result+"}");
+            });
+        });
+    }
+
     private void receive(JSONObject m){
-        if(m.has("ready")){ready=true;if(!paused)start();return;}
+        if(m.has("record")){recording.event(m.optString("record"));return;}
+        if(m.has("iceRequest")&&!paused){
+            int ticket=m.optInt("iceRequest");
+            worker.execute(()->{
+                JSONObject ice=new JSONObject();
+                try{ice=client.info(DeviceClient.Api.TURN);}catch(Exception ignored){}
+                String data="{\"iceRequest\":"+ticket+",\"ice\":"+ice+"}";
+                host.runOnUiThread(()->{if(!closed&&!paused)tunnel.send(data);});
+            });
+            return;
+        }
+        if(m.has("ready")){
+            ready=true;
+            layout();
+            tunnel.send("{\"options\":"+preferences.getString(client.deviceKey,"{}")+"}");
+            if(!paused)start();
+            return;
+        }
         if(paused)return;
-        if(m.has("status"))status.setText(m.optString("status"));
+        if(m.optJSONObject("options")!=null)
+            preferences.edit().putString(client.deviceKey,m.optJSONObject("options").toString()).apply();
+        if(m.has("typeText"))host.systemInput(scope);
+        if(m.has("tools"))options();
+        if(m.has("haptic"))web.performHapticFeedback("tick".equals(m.optString("haptic"))?
+                android.view.HapticFeedbackConstants.CLOCK_TICK:android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        if(m.has("deviceStatus"))deviceStatus();
+        if(m.has("orientation"))layout();
+        if(m.has("layout"))preferences.edit().putString(client.deviceKey+":"+m.optString("layout"),m.toString()).apply();
+        if(m.has("status")){
+            h264=false;
+            stopAdaptation();
+            String event=m.optString("status");
+            status.setText(event);
+            if(events.size()==50)events.removeFirst();
+            events.addLast(java.time.LocalTime.now().withNano(0)+"  "+event);
+        }
         if(m.has("metrics")){
+            h264="Direct H.264".equals(m.optString("metrics")) || "H264".equalsIgnoreCase(m.optString("codec"));
+            if(policy!=null)adapt(m);
             last=m.optString("metrics")+"  ·  "+m.optInt("w")+" × "+m.optInt("h")+"\n"+
                     m.optInt("kbps")+" kbps   "+m.optInt("fps")+" fps   丢包 "+m.optString("loss","—")+
                     "   往返 "+(m.isNull("rtt")?"—":m.optInt("rtt")+" ms");
-            if(history.size()==30)history.removeFirst();
+            if(history.size()==60)history.removeFirst();
+            if(performance)status.setText(String.format(java.util.Locale.ROOT,"%d fps · %d kbps\n%s",
+                    m.optInt("fps"),m.optInt("kbps"),m.isNull("rtt")?"—":m.optInt("rtt")+" ms"));
             history.addLast(m.optInt("fps")+" fps   "+m.optInt("kbps")+" kbps   "+(m.isNull("rtt")?"—":m.optInt("rtt")+" ms"));
         }
     }
 
+    void stopAdaptation(){
+        generation++;
+        policy=null;
+        target=0;
+    }
+
+    private void toggleAdaptation(){
+        if(policy!=null){stopAdaptation();toast("已停止自动码率，保留当前设置");return;}
+        if(!h264){toast("请等待 H.264 视频连接后再试");return;}
+        int id=++generation;
+        worker.execute(()->{
+            try{
+                BitratePolicy candidate=new BitratePolicy(new DeviceSettings.Stream(client.info(DeviceClient.Api.STREAM)));
+                host.runOnUiThread(()->{
+                    if(generation!=id||!h264||closed||paused)return;
+                    new AlertDialog.Builder(host).setTitle("开启自动码率？")
+                            .setMessage("会在 "+candidate.minimum+"–"+candidate.initial+" kbps 内修改设备的 H.264 码率，可能影响其他观看者。进入后台、打开设备管理或断开后停止，保留最后一次设置。")
+                            .setNegativeButton("取消",null).setPositiveButton("开启",(d,i)->{
+                                if(generation==id&&h264)policy=candidate;
+                                else toast("连接状态已变化，请重试");
+                            }).show();
+                });
+            }catch(java.io.IOException e){
+                host.runOnUiThread(()->{if(generation==id)toast("无法读取可调的 H.264 码率");});
+            }
+        });
+    }
+
+    private void adapt(JSONObject metrics){
+        if(!h264){stopAdaptation();toast("编码变化，已停止自动码率");return;}
+        BitratePolicy current=policy;
+        int requested=current.target(metrics.optInt("kbps"),metrics.optInt("rtt",-1),
+                metrics.optDouble("lossPercent",-1),android.os.SystemClock.elapsedRealtime());
+        target=requested;
+        if(requested==0||adjusting)return;
+        adjusting=true;
+        worker.execute(()->{
+            try{
+                if(policy!=current)return;
+                DeviceSettings.Stream before=new DeviceSettings.Stream(client.info(DeviceClient.Api.STREAM));
+                if(!current.unchanged(before))throw new java.io.IOException();
+                if(policy!=current||target!=requested)return;
+                client.call(DeviceClient.Api.SET_STREAM,"h264_bitrate",Integer.toString(requested));
+                Thread.sleep(500);
+                DeviceSettings.Stream after=new DeviceSettings.Stream(client.info(DeviceClient.Api.STREAM));
+                if(!current.matches(after,requested))throw new java.io.IOException();
+                host.runOnUiThread(()->{
+                    if(policy!=current)return;
+                    current.confirm(requested,android.os.SystemClock.elapsedRealtime());
+                    toast("码率已调整为 "+requested+" kbps");
+                });
+            }catch(java.io.IOException|InterruptedException e){
+                host.runOnUiThread(()->{
+                    if(policy==current){stopAdaptation();toast("参数变化或无法确认，已停止自动码率");}
+                });
+            }finally{host.runOnUiThread(()->adjusting=false);}
+        });
+    }
+
     private void start(){
         if(!ready||paused||closed)return;
+        stopAdaptation();
         boolean rtc=mode==2||sound||mic||camera;
         tunnel.send("{\"start\":true,\"auto\":"+(mode==0)+",\"rtc\":"+rtc+
                 ",\"audio\":"+sound+",\"mic\":"+mic+",\"camera\":"+camera+",\"relative\":"+relative+"}");
@@ -155,6 +300,7 @@ final class NativeDesktop {
         web.postDelayed(()->{if(requesting&&!closed){requesting=false;toast("请等待桌面画面稳定后重试");}},5000);
     }
     private void image(byte[] data){
+        if(data.length>0&&data[0]==82){recording.write(data);return;}
         if(!requesting||data.length>48*1024*1024)return;
         requesting=false;
         worker.execute(()->{
@@ -169,29 +315,79 @@ final class NativeDesktop {
     private void options(){
         if(!ready||closed)return;
         String[] items={"重新连接","串流方式 · "+new String[]{"自动","Direct H.264","WebRTC"}[mode],
-                "顺时针旋转 90°","切换适配 / 原始像素",sound?"关闭声音":"播放远端音频",
-                mic?"关闭麦克风":"启用麦克风",camera?"关闭摄像头":"启用摄像头","性能记录 · 最近 30 秒","切换到设备网页"};
+                "顺时针旋转 90°","显示比例",sound?"关闭声音":"播放远端音频",
+                mic?"关闭麦克风":"启用麦克风",camera?"关闭摄像头":"启用摄像头","性能记录 · 最近 60 次采样","切换到设备网页",
+                recording.active?"停止并导出录屏":"录制远程画面","进入画中画",background?"关闭后台收听":"开启后台收听",
+                performance?"关闭性能小窗":"开启性能小窗","连接日志",policy==null?"开启自动码率":"停止自动码率"};
         new AlertDialog.Builder(host).setTitle(last).setItems(items,(d,i)->{
             switch(i){
                 case 0:start();break;
                 case 1:new AlertDialog.Builder(host).setTitle("串流方式")
                     .setSingleChoiceItems(new String[]{"自动回退","Direct H.264","WebRTC"},mode,(choice,index)->{
                         choice.dismiss();mode=index;
-                        if(mode==1)sound=mic=camera=false;
+                        if(mode==1){stopAudio();sound=mic=camera=false;}
                         start();
                     }).show();break;
                 case 2:tunnel.send("{\"rotate\":true}");break;
-                case 3:tunnel.send("{\"scale\":true}");break;
-                case 4:sound=!sound;if(!sound)mic=false;start();break;
+                case 3:new AlertDialog.Builder(host).setTitle("显示比例")
+                        .setItems(new String[]{"自适应","最佳画质","原始像素"},(dialog,index)->
+                                tunnel.send("{\"scaleMode\":"+index+"}")).show();break;
+                case 14:toggleAdaptation();break;
+                case 4:sound=!sound;if(!sound){mic=false;stopAudio();}start();break;
                 case 5:case 6:media(i==5);break;
                 case 7:new AlertDialog.Builder(host).setTitle("帧率 · 码率 · 往返时间")
                         .setItems(history.toArray(new String[0]),null).setPositiveButton("关闭",null).show();break;
                 case 8:host.retry(scope);break;
+                case 9:recording.toggle(tunnel);break;
+                case 12:performance=!performance;if(!performance)status.setText("连接状态");break;
+                case 13:
+                    String log=String.join("\n",events)+"\n"+String.join("\n",history);
+                    new AlertDialog.Builder(host).setTitle("本次会话 · 不含地址和输入").setMessage(log)
+                            .setNegativeButton("关闭",null).setNeutralButton("清空",(x,w)->{events.clear();history.clear();})
+                            .setPositiveButton("复制",(x,w)->host.getSystemService(android.content.ClipboardManager.class)
+                                    .setPrimaryClip(android.content.ClipData.newPlainText("GLKVM",log))).show();
+                    break;
+                case 10:
+                    if(mic||camera||recording.active){toast("请先关闭麦克风、摄像头和录屏");break;}
+                    try{
+                        android.graphics.Rect bounds=new android.graphics.Rect();
+                        web.getGlobalVisibleRect(bounds);
+                        pip=host.enterPictureInPictureMode(new android.app.PictureInPictureParams.Builder().setSourceRectHint(bounds)
+                            .setAspectRatio(new android.util.Rational(16,9)).build());
+                        if(!pip)toast("设备未开启画中画");
+                    }catch(IllegalStateException|SecurityException e){pip=false;toast("设备未开启画中画");}
+                    break;
+                case 11:
+                    if(background)stopAudio();
+                    else{
+                        try{
+                            host.startForegroundService(new android.content.Intent(host,AudioService.class));
+                            background=sound=true;mic=camera=false;start();
+                        }catch(IllegalStateException|SecurityException e){toast("系统未允许后台播放");}
+                    }
+                    break;
             }
         }).show();
     }
 
+    private void stopAudio(){
+        if(background)host.stopService(new android.content.Intent(host,AudioService.class));
+        background=false;
+    }
+
+    void picture(boolean active){
+        pip=active;
+        container.getChildAt(0).setVisibility(active?View.GONE:View.VISIBLE);
+        if(tunnel!=null)tunnel.send("{\"hideControls\":"+active+"}");
+    }
+    void allowMedia(String permission){
+        if(android.Manifest.permission.RECORD_AUDIO.equals(permission))mic=sound=true;
+        if(android.Manifest.permission.CAMERA.equals(permission))camera=true;
+        if(!paused)start();
+    }
+
     private void media(boolean audio){
+        stopAudio();
         if(audio?mic:camera){if(audio)mic=false;else camera=false;start();return;}
         String permission=audio?android.Manifest.permission.RECORD_AUDIO:android.Manifest.permission.CAMERA;
         new AlertDialog.Builder(host).setTitle(audio?"将麦克风声音发送到远端？":"将摄像头画面发送到远端？")
@@ -208,8 +404,13 @@ final class NativeDesktop {
         if(!dead)web.evaluateJavascript(host.desktopBack(),result->{if(!closed&&!"true".equals(result))host.exitSession();});
     }
 
+    boolean canExit(){return dead||recording.canExit(tunnel);}
     void pause(){
+        stopAdaptation();
+        recording.foreground(false);
         if(paused||closed)return;
+        if(tunnel!=null&&recording.active)tunnel.send("{\"endRecord\":true}");
+        if((background||pip)&&!mic&&!camera)return;
         paused=true;
         mic=camera=false;
         requesting=false;
@@ -217,6 +418,7 @@ final class NativeDesktop {
         web.onPause();
     }
     void resume(){
+        recording.foreground(true);
         if(!paused||closed)return;
         paused=false;
         web.onResume();
@@ -225,7 +427,10 @@ final class NativeDesktop {
     }
 
     void dispose(){
+        stopAdaptation();
         closed=true;
+        stopAudio();
+        recording.close();
         worker.shutdownNow();
         capture.cancel(false);
         if(tunnel!=null)tunnel.close();

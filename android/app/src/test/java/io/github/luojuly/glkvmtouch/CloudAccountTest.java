@@ -23,6 +23,8 @@ public class CloudAccountTest {
                         .addHeader("Set-Cookie","auth_token=wrong; Path=/; Secure");
                 fixture="";
             } else if(fixture.equals("404"))code=404;
+            if(chain.request().url().encodedPath().endsWith("/auth/login"))
+                response.addHeader("Set-Cookie","route=refreshed; Path=/node/; Secure");
             return response.code(code).body(ResponseBody.create(fixture,MediaType.get("application/json"))).build();
         });
     }
@@ -60,7 +62,7 @@ public class CloudAccountTest {
             assertEquals("route=cloud",login.header("Cookie"));
             for(var channel:DeviceClient.Channel.values()){
                 Request ws=device.handshake(channel);
-                assertEquals("route=cloud; auth_token=device/+",ws.header("Cookie"));
+                assertEquals("route=refreshed; auth_token=device/+",ws.header("Cookie"));
                 assertEquals("device/+",ws.url().queryParameter("auth_token"));
                 assertEquals("/node/"+channel.path,ws.url().encodedPath());
                 assertEquals(channel==DeviceClient.Channel.JANUS?"janus-protocol":null,ws.header("Sec-WebSocket-Protocol"));

@@ -61,7 +61,8 @@ final class DesktopTunnel extends WebMessagePortCompat.WebMessageCallbackCompat 
     @Override public void onMessage(WebMessagePortCompat source, WebMessageCompat packet) {
         if (closed) return;
         if (packet.getType()==WebMessageCompat.TYPE_ARRAY_BUFFER) {
-            if (!paused) capture.accept(packet.getArrayBuffer());
+            byte[] bytes=packet.getArrayBuffer();
+            if (!paused || bytes.length>0&&bytes[0]==82) capture.accept(bytes);
             return;
         }
         String text=packet.getData();

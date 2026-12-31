@@ -1,4 +1,4 @@
-function installConsole(approvedURL, practice, installBridge) {
+function installConsole(approvedURL, practice, installBridge, native) {
   'use strict';
   // No Java objects are exposed to the page. A navigation between the native
   // allowlist check and evaluateJavascript must never inherit the prior grant.
@@ -52,6 +52,12 @@ function installConsole(approvedURL, practice, installBridge) {
     header {display:flex;align-items:center;justify-content:space-between;font-size:17px;font-weight:650}
     header button {width:40px;background:none}
     .panel>button,.setting {margin-top:6px;justify-content:flex-start;padding:0 12px;width:100%;gap:12px;min-height:46px}
+    .panel .choices {display:flex;gap:6px;align-items:center;margin:7px 0}
+    .choices button {flex:1;padding:5px}
+    .choices button:first-child {flex:3}
+    .panel input[type=text] {background:#ffffff15;border:1px solid #ffffff36;border-radius:10px;padding:10px;width:100%;user-select:text}
+    .loupe {position:absolute;border:2px solid white;box-shadow:0 2px 10px #0005;border-radius:50%;
+      pointer-events:none;width:110px;height:110px;overflow:hidden;background:black}
     .setting {padding:0 6px;display:flex;align-items:center;gap:8px;white-space:nowrap}
     .setting span {font-size:12px;text-align:right;min-width:42px;font-variant-numeric:tabular-nums;color:#c9ccd5}
     input {min-width:0;width:50%;height:40px;margin:0;accent-color:#ddd;flex:1}
@@ -123,6 +129,7 @@ function installConsole(approvedURL, practice, installBridge) {
     lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3',
     unlock:'M3 10h13v11H3z M12 10V7a4 4 0 0 1 8 0v1',
     keyboard:'M2 5h20v14H2z M6 9h.2 M10 9h.2 M14 9h.2 M18 9h.2 M6 12h.2 M10 12h.2 M14 12h.2 M18 12h.2 M8 15h8',
+    screen:'M2 4h20v13H2z M12 17v4 M8 21h8',
     status:'M2 8q10-9 20 0 M5 12q7-6 14 0 M9 16q3-3 6 0 M12 20v.2',
     more:'M5 12v.2 M12 12v.2 M19 12v.2',
     close:'M5 5l14 14 M19 5L5 19', down:'M5 9l7 7 7-7', up:'M5 15l7-7 7 7',
@@ -180,6 +187,23 @@ function installConsole(approvedURL, practice, installBridge) {
   const panel = make('div',root,'panel');
   const keyboard = make('div',root,'keyboard');
   const pad = make('div',root,'pad');
+  let magnify=false, feedback=true, separate=false, hiddenTools=[], custom=[], favorites=[];
+  const glass=native?make('canvas',root,'loupe'):null;
+  if(glass){glass.width=glass.height=220;glass.hidden=true;}
+  function loupe(){
+    if(!glass||!magnify||!surface||!bounds)return;
+    const r=surface.getBoundingClientRect(),px=x*innerWidth,py=y*innerHeight;
+    const gx=(px-r.x)/r.width*surface.width,gy=(py-r.y)/r.height*surface.height;
+    const g=glass.getContext('2d');
+    g.clearRect(0,0,220,220);
+    g.drawImage(surface,gx-55,gy-55,110,110,0,0,220,220);
+    g.fillStyle='#f04444';g.fillRect(109,99,2,22);g.fillRect(99,109,22,2);
+    glass.style.left=clamp(px-55,4,innerWidth-114)+'px';
+    glass.style.top=(py>150?py-143:py+28)+'px';
+    glass.hidden=false;
+    clearTimeout(loupe.timer);
+    loupe.timer=setTimeout(()=>glass.hidden=true,950);
+  }
   const resume = button(root,'返回触控',()=>{raw=false;restartInput();layout();},'mouse');
   resume.className = 'return';
   panel.hidden = pad.hidden = keyboard.hidden = resume.hidden = true;
@@ -207,20 +231,63 @@ function installConsole(approvedURL, practice, installBridge) {
     layout();
   },'keyboard');
   button(bottomTools,'连接状态',()=>openPanel('连接状态'),'status');
+  if(native)button(bottomTools,'画面与媒体',native.tools,'screen');
   button(bottomTools,'更多操作',()=>openPanel('更多操作'),'more');
   const compact = button(bottomTools,'收起工具栏',()=>{
-    const folded = !bottomTools.firstChild.hidden;
-    for(const child of bottomTools.children) if(child !== compact) child.hidden=folded;
+    const folded = compact.getAttribute('aria-label')==='收起工具栏';
+    for(const child of bottomTools.children) if(child !== compact) child.hidden=folded||hiddenTools.includes(tools.indexOf(child));
     changeIcon(compact,folded?'up':'close',folded?'展开工具栏':'收起工具栏');
     layout();
   },'close');
-  // Drag the two right-edge tools together. Only the vertical position changes.
+  // Compact rows move as a pair so individual buttons cannot overlap the lower toolbar.
   let dockDrag=null, blockDockClick=false;
   const dockOffset=practice?[.19,.22]:[0,0];
+  const tools=Array.from(bottomTools.children).slice(0,-1);
+  const moreIndex=tools.length-1;
+  let order=tools.map((_,i)=>i);
+  const independent=[[0,1],[0,1]];
+  function saveOptions(){
+    native?.save({left:pad.classList.contains('left-handed'),direct,protect,autoFold,gain,scrollGain,
+      alpha:pad.dataset.opacity||.74,feedback,magnify,dockOffset,independent,separate,hiddenTools,order,custom,favorites});
+  }
+  function arrange(){
+    for(const i of order) {
+      bottomTools.insertBefore(tools[i],compact);
+      tools[i].hidden=hiddenTools.includes(i);
+    }
+    changeIcon(compact,'close','收起工具栏');
+    layout();
+  }
+  if(native)native.apply=o=>{
+    if(!o)return;
+    pad.classList.toggle('left-handed',!!o.left);
+    direct=o.direct!==false;protect=o.protect!==false;autoFold=!!o.autoFold;
+    gain=o.gain||1;scrollGain=o.scrollGain||1;
+    feedback=o.feedback!==false;magnify=!!o.magnify;separate=!!o.separate;
+    if(o.dockOffset)Object.assign(dockOffset,o.dockOffset);
+    if(o.independent)Object.assign(independent,o.independent);
+    if(o.order?.slice().sort().join()===tools.map((_,i)=>i).join())order=o.order;
+    hiddenTools=(o.hiddenTools||[]).filter(i=>i!==moreIndex);custom=o.custom||[];favorites=o.favorites||[];
+    pad.dataset.opacity=o.alpha||.74;
+    pad.style.setProperty('--white','rgba(255,255,255,'+pad.dataset.opacity+')');
+    arrange();
+  };
+  const independentDock=()=>separate&&getComputedStyle(topTools).flexDirection==='column';
   function positionDock() {
     const index=innerWidth>innerHeight?1:0;
     const room=Math.max(0,rail.offsetHeight-bottomTools.offsetHeight-topTools.offsetHeight-8);
     topTools.style.transform='translateY('+Math.round(dockOffset[index]*room)+'px)';
+    if(independentDock()){
+      topTools.style.transform='none';
+      const available=Math.max(0,room+(!mouse.hidden?50:0));
+      let [a,b]=independent[index].map(v=>v*available);
+      if(!mouse.hidden&&Math.abs(a-b)<50){
+        const low=clamp(Math.min(a,b),0,Math.max(0,available-50));
+        [a,b]=a<=b?[low,low+50]:[low+50,low];
+      }
+      lock.style.transform='translateY('+a+'px)';
+      mouse.style.transform='translateY('+(b-50)+'px)';
+    }else lock.style.transform=mouse.style.transform='';
     // Commit the initial position before enabling transitions. The very first
     // tap must not chase a button sliding into place from the top of the page.
     if(sessionReady && !raw && !topTools.classList.contains('placed')) {
@@ -235,7 +302,8 @@ function installConsole(approvedURL, practice, installBridge) {
     const button=e.target.closest('button');
     if(!button) return;
     button.setPointerCapture(e.pointerId);
-    dockDrag={id:e.pointerId,x:e.clientX,y:e.clientY,start:topTools.getBoundingClientRect().top-rail.getBoundingClientRect().top};
+    dockDrag={id:e.pointerId,tool:button===mouse?1:0,x:e.clientX,y:e.clientY,
+      start:(independentDock()?button:topTools).getBoundingClientRect().top-rail.getBoundingClientRect().top};
   };
   topTools.onpointermove=e=>{
     if(!dockDrag || dockDrag.id!==e.pointerId) return;
@@ -244,12 +312,14 @@ function installConsole(approvedURL, practice, installBridge) {
     blockDockClick=true;
     topTools.classList.add('moving');
     const room=positionDock();
-    if(room>0) dockOffset[innerWidth>innerHeight?1:0]=clamp((dockDrag.start+delta)/room,0,1);
+    if(independentDock())independent[innerWidth>innerHeight?1:0][dockDrag.tool]=clamp((dockDrag.start+delta)/Math.max(1,room+(mouse.hidden?0:50)),0,1);
+    else if(room>0) dockOffset[innerWidth>innerHeight?1:0]=clamp((dockDrag.start+delta)/room,0,1);
     positionDock();
   };
   topTools.onpointerup=topTools.onpointercancel=topTools.onlostpointercapture=e=>{
     if(dockDrag && dockDrag.id===e.pointerId) {
       dockDrag=null;
+      if(blockDockClick)saveOptions();
       topTools.classList.remove('moving');
     }
   };
@@ -261,10 +331,10 @@ function installConsole(approvedURL, practice, installBridge) {
   let autoFold=false, foldTimer;
   function scheduleFold() {
     clearTimeout(foldTimer);
-    if(!autoFold || compact!==bottomTools.lastChild || bottomTools.firstChild.hidden || !sessionReady) return;
+    if(!autoFold || compact.getAttribute('aria-label')!=='收起工具栏' || !sessionReady) return;
     foldTimer=setTimeout(()=>{
       if(!panel.hidden || !keyboard.hidden || dockDrag || rail.querySelector(':active')) scheduleFold();
-      else if(!bottomTools.firstChild.hidden) compact.click();
+      else compact.click();
     },6000);
   }
   rail.addEventListener('click',scheduleFold);
@@ -282,7 +352,7 @@ function installConsole(approvedURL, practice, installBridge) {
     Object.assign(touch.style,{left:bounds.x*innerWidth+'px',top:bounds.y*innerHeight+'px',
       width:bounds.width*innerWidth+'px',height:bounds.height*innerHeight+'px'});
     arrow.hidden = (direct || locked) && pad.hidden;
-    restore.hidden=zoom===1 || locked || !external.hidden || raw || !panel.hidden;
+    restore.hidden=(zoom===1 && !native?.overflow) || locked || !external.hidden || raw || !panel.hidden;
     arrow.style.left = (x-bounds.x)*innerWidth+'px';
     arrow.style.top = (y-bounds.y)*innerHeight+'px';
     if(!pad.hidden) {
@@ -303,6 +373,7 @@ function installConsole(approvedURL, practice, installBridge) {
     x=clamp(nx,bounds.x,bounds.x+bounds.width);
     y=clamp(ny,bounds.y,bounds.y+bounds.height);
     send('point',{x,y});
+    loupe();
     if(!arrow.hidden || !pad.hidden) layout();
   }
   function move(dx,dy) {point(x+dx*gain/innerWidth,y+dy*gain/innerHeight);}
@@ -325,11 +396,12 @@ function installConsole(approvedURL, practice, installBridge) {
     cancelGesture();
     releasePad();
     fitDesktop();
+    if(native?.overflow)native.fit();
   },'retry',true);
   restore.className='restore';
   restore.hidden=true;
   function fitDesktop(notify=true) {
-    if(zoom===1) return;
+    if(zoom===1 && !tx && !ty) return;
     const r=surface.getBoundingClientRect();
     const fx=(x*innerWidth-r.left)/r.width, fy=(y*innerHeight-r.top)/r.height;
     surface.style.removeProperty('scale');
@@ -345,13 +417,13 @@ function installConsole(approvedURL, practice, installBridge) {
   }
   function transformDesktop(scale,ax,ay,dx=0,dy=0) {
     if(!surface?.isConnected || locked || !('scale' in surface.style)) return;
-    if(zoom===1) {
+    if(zoom===1 && !tx && !ty) {
       const style=getComputedStyle(surface);
       if(surface.style.scale || surface.style.translate ||
          style.scale!=='none' || style.translate!=='none') return;
     }
     scale=clamp(scale,1,4);
-    if(scale<=1.01) {fitDesktop();return;}
+    if(scale<=1.01 && !native?.overflow) {fitDesktop();return;}
     const r=surface.getBoundingClientRect();
     const w=r.width/zoom,h=r.height/zoom;
     const cx=r.left+r.width/2-tx,cy=r.top+r.height/2-ty;
@@ -370,6 +442,10 @@ function installConsole(approvedURL, practice, installBridge) {
     moveOverlay((cx+tx+(x*innerWidth-cx-oldX)*ratio)/innerWidth,
       (cy+ty+(y*innerHeight-cy-oldY)*ratio)/innerHeight);
   }
+  if(native)native.resized=()=>{
+    fitDesktop(false);
+    if(surface?.isConnected){reportSurface();layout();}
+  };
   addEventListener('resize',()=>{cancelGesture();fitDesktop();});
   // An external mouse already reports button transitions. Never infer a
   // long-press, drag threshold or tap from its elapsed time or movement.
@@ -421,6 +497,7 @@ function installConsole(approvedURL, practice, installBridge) {
     scroll+=dy*scrollGain;
     const steps=ticks(scroll/14);
     if(steps) {
+      if(feedback && padPointer) native?.haptic('tick');
       send('wheel',{x:0,y:120*steps});
       scroll%=14;
     }
@@ -439,7 +516,7 @@ function installConsole(approvedURL, practice, installBridge) {
     }
     touch.setPointerCapture(e.pointerId);
     if(palm(e) || fingers.size>=3 || dragging || scrolling ||
-        (fingers.size===2 && (locked || zoom===1))) rejectGesture();
+        (fingers.size===2 && (locked || (zoom===1&&!native?.overflow)))) rejectGesture();
     fingers.set(e.pointerId,{x:e.clientX,y:e.clientY,px:e.clientX,py:e.clientY,t:e.timeStamp,button:e.button,drift:0});
     if(!ignored && fingers.size===3) {
       pinch=null;
@@ -471,10 +548,20 @@ function installConsole(approvedURL, practice, installBridge) {
       const first=a.py-a.y, second=b.py-b.y;
       const span=Math.hypot(a.px-b.px,a.py-b.py);
       const initial=Math.hypot(a.x-b.x,a.y-b.y);
-      if(!locked && !scrolling && initial>=18 && (pinch ||
+      if((!locked||native) && !scrolling && initial>=18 && (pinch ||
            (a.drift>2 && b.drift>2 && Math.abs(span-initial)>10 &&
            (a.px-a.x)*(b.px-b.x)+first*second<0))) {
         pinch??={scale:zoom};
+        if(locked){
+          const steps=ticks((span-(pinch.span??initial))/24);
+          if(steps && !heldUsages.has(224)){
+            pinch.span=span;
+            send('keyDown',{button:224});
+            send('wheel',{x:0,y:steps*120});
+            send('keyUp',{button:224});
+          }
+          return;
+        }
         transformDesktop(pinch.scale*span/initial,(a.x+b.x)/2,(a.y+b.y)/2);
         return;
       }
@@ -607,7 +694,10 @@ function installConsole(approvedURL, practice, installBridge) {
   addEventListener('pointerdown',()=>{if(padPointer) padPointer.competing=true;},true);
   capture(grip,()=>{},move,()=>{},()=>{point(x,y);click(0);});
   for(const [label,b] of [['L',0],['R',2]]) {
-    capture(button(extra,label,null),()=>send('down',{button:b}),move,()=>send('up'));
+    capture(button(extra,label,null),()=>{
+      if(feedback)native?.haptic('button');
+      send('down',{button:b});
+    },move,()=>send('up'));
   }
   capture(button(extra,'滚轮',null,'wheel'),()=>{scroll=0;},(_,dy)=>wheel(dy),()=>{scroll=0;});
   extra.lastChild.className='wheel';
@@ -773,6 +863,7 @@ function installConsole(approvedURL, practice, installBridge) {
     ['PC','快捷键','数字','功能键','符号'].forEach((title,i)=>{
       button(tabs,title,()=>{drawKeys(i);layout();}).classList.toggle('active',i===tab);
     });
+    if(native)button(tabs,'系统',()=>{closeKeyboard();layout();native.type();});
     button(tabs,'收起键盘',()=>{closeKeyboard();layout();},'close');
     const row=()=>make('div',keyboard,'row');
     const fixed=(entries)=>{
@@ -811,14 +902,21 @@ function installConsole(approvedURL, practice, installBridge) {
       }
       fixed([['Tab','Tab'],['Caps','CapsLock'],['空格','Space'],['菜单','ContextMenu'],['回车','Enter']]);
     } else if(tab===1) {
-      const chords=['Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+S','Alt+F4','Ctrl+W','Win+D',
-                    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Ctrl+F','Ctrl+Shift+Esc','Win+R','Win+E'];
+      const chords=[...new Set([...favorites,...custom,'Ctrl+C','Ctrl+V','Ctrl+X','Ctrl+A','Ctrl+Z','Ctrl+S','Alt+F4','Ctrl+W','Win+D',
+                    'Win+Tab','Win+P','Alt+Shift','Alt+Tab','Ctrl+Alt+Del','Ctrl+F','Ctrl+Shift+Esc','Win+R','Win+E'])];
       const codes={Ctrl:'ControlLeft',Win:'MetaLeft',Alt:'AltLeft',Shift:'ShiftLeft',Del:'Delete',Esc:'Escape'};
       let r;
       chords.forEach((chord,i)=>{
         if(i%3===0) r=row();
-        button(r,chord,()=>send('keys',{codes:chord.split('+').map(c=>codes[c] || (c.length===1?'Key'+c:c))}));
+        const key=button(r,chord,()=>send('keys',{codes:chord.split('+').map(c=>codes[c] || (/^[0-9]$/.test(c)?'Digit'+c:c.length===1?'Key'+c:c))}));
+        if(native)key.oncontextmenu=e=>{
+          e.preventDefault();
+          favorites=favorites.includes(chord)?favorites.filter(c=>c!==chord):[chord,...favorites];
+          saveOptions();drawKeys(1);
+        };
+        key.classList.toggle('active',favorites.includes(chord));
       });
+      if(native)button(row(),'编辑组合键 · 长按收藏',()=>openPanel('组合键'));
     } else if(tab===2) {
       for(const group of ['789','456','123']) fixed([...group].map(n=>[n,'Digit'+n]));
       fixed([['.','Period'],['0','Digit0'],['⌫','Backspace']]);
@@ -884,6 +982,26 @@ function installConsole(approvedURL, practice, installBridge) {
   }
   function showStatus() {
     const row=label=>make('span',make('div',panel,'info',label));
+    if(native){
+      native.status();
+      const fields=['HDMI','鼠标','键盘','音频','视频格式','EDID','码率','帧率','丢包率','网络延迟','传输方式'];
+      const values=fields.map(row);
+      const input=row('输入通道');
+      const retry=button(panel,'重新连接输入',restartInput,'retry',true);
+      const display=(n,unit)=>Number.isFinite(n)?n+' '+unit:'—';
+      native.refresh=refreshStatus=()=>{
+        if(panel.hidden||!input.isConnected)return;
+        const s=native.stats||{},d=native.device||{};
+        const data=[d.hdmi,d.mouse,d.keyboard,s.sound?'已启用':'未启用',
+          s.metrics==='Direct H.264'?s.metrics:s.codec,d.edid,display(s.kbps,'kbps'),display(s.fps,'fps'),
+          s.loss,display(s.rtt,'ms'),s.metrics==='Direct H.264'?'WebSocket':s.metrics];
+        data.forEach((text,i)=>values[i].textContent=text||'—');
+        input.textContent=channel==='connected'?'在线':channel==='connecting'?'连接中':'离线';
+        retry.hidden=channel==='connected';
+      };
+      refreshStatus();
+      return;
+    }
     const pixels=row('画面分辨率');
     const route=row('输入通道');
     const latency=practice?null:row('输入往返');
@@ -923,6 +1041,7 @@ function installConsole(approvedURL, practice, installBridge) {
     };
     display();
     input.oninput=()=>{display();change(input.valueAsNumber);};
+    input.onchange=saveOptions;
   }
   function openPanel(title) {
     stopExternal();
@@ -938,18 +1057,20 @@ function installConsole(approvedURL, practice, installBridge) {
     layout();
     button(heading,'关闭',()=>{panel.hidden=true;layout();},'close');
     const item=(name,label,fn)=>button(panel,label,fn,name,true);
-    const toggle=(name,label,on,fn)=>item(name,label+' · '+(on?'已开启':'已关闭'),()=>{fn();openPanel(title);});
+    const toggle=(name,label,on,fn)=>item(name,label+' · '+(on?'已开启':'已关闭'),()=>{fn();saveOptions();openPanel(title);});
     if(title==='更多操作') {
       item('settings','触控设置',()=>openPanel('触控设置'));
       item('keyboard','外接键盘',startExternal);
       item('help','手势帮助',()=>openPanel('手势帮助'));
-      item('center',zoom>1 && !locked?'指针和缩放复位':'指针复位',()=>{
+      item('center',(zoom>1||native?.overflow) && !locked?'指针和缩放复位':'指针复位',()=>{
         panel.hidden=true;
         if(!locked) fitDesktop();
+        if(!locked&&native?.overflow)native.fit();
         point(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
         layout();
       });
-      if(!practice) item('page','显示完整网页',()=>{
+      if(native)item('keyboard','组合键与收藏',()=>openPanel('组合键'));
+      if(!practice&&!native) item('page','显示完整网页',()=>{
         panel.hidden=pad.hidden=true;
         fitDesktop();
         cancelGesture();releasePad();
@@ -957,15 +1078,51 @@ function installConsole(approvedURL, practice, installBridge) {
         send('hide');
         layout();
       });
+    } else if(title==='组合键'){
+      const input=make('input',panel);input.type='text';input.maxLength=32;input.placeholder='例如 Ctrl+Shift+T';
+      const tip=make('p',panel,null,'支持 Ctrl、Shift、Alt、Win 与字母、数字、F1–F12。长按快捷键可收藏。');
+      item('keyboard','保存组合键',()=>{
+        const parts=input.value.trim().split('+').map(s=>s.trim().toUpperCase());
+        const last=parts.pop(),mods={CTRL:'Ctrl',ALT:'Alt',SHIFT:'Shift',WIN:'Win'};
+        if(!/^(?:[A-Z0-9]|F[1-9]|F1[0-2])$/.test(last)||!parts.length||parts.some(p=>!Object.hasOwn(mods,p))||custom.length>=20){
+          tip.textContent='请检查组合格式，最多保存 20 组。';return;
+        }
+        custom=[...new Set([[...new Set(parts.map(p=>mods[p])),last].join('+'),...custom])];
+        saveOptions();openPanel(title);
+      });
+      for(const chord of custom)item('close','移除 '+chord,()=>{
+        custom=custom.filter(c=>c!==chord);favorites=favorites.filter(c=>c!==chord);saveOptions();openPanel(title);
+      });
+      item('keyboard','打开快捷键',()=>{panel.hidden=true;drawKeys(1);keyboard.hidden=false;layout();});
+    } else if(title==='工具栏'){
+      toggle('mouse','独立拖动锁与鼠标',separate,()=>{separate=!separate;layout();});
+      for(const [index,i] of order.entries()){
+        const row=make('div',panel,'choices');
+        button(row,tools[i].getAttribute('aria-label')+(hiddenTools.includes(i)?' · 隐藏':' · 可见'),()=>{
+          if(i===moreIndex)return; // More is the way back to the editor.
+          hiddenTools=hiddenTools.includes(i)?hiddenTools.filter(x=>x!==i):[...hiddenTools,i];
+          arrange();saveOptions();openPanel(title);
+        }).disabled=i===moreIndex;
+        for(const d of [-1,1])button(row,d<0?'↑':'↓',()=>{
+          const j=index+d;
+          if(j>=0&&j<order.length){[order[index],order[j]]=[order[j],i];arrange();saveOptions();openPanel(title);}
+        });
+      }
+      item('more','返回触控设置',()=>openPanel('触控设置'));
     } else if(title==='连接状态') {
       showStatus();
     } else {
       if(title==='触控设置') {
         if(!locked && pad.hidden) item('mouse',direct?'直接触摸 · 切换为触控板':'触控板 · 切换为直接触摸',()=>{
-          direct=!direct;layout();openPanel(title);
+          direct=!direct;saveOptions();layout();openPanel(title);
         });
         else make('p',panel,null,'请先解锁并关闭虚拟鼠标，再切换触控方式。');
         toggle('settings','防误触',protect,()=>{protect=!protect;});
+        if(native){
+          toggle('mouse','指针放大镜',magnify,()=>magnify=!magnify);
+          toggle('mouse','按键与滚轮轻震',feedback,()=>feedback=!feedback);
+          item('settings','工具栏布局',()=>openPanel('工具栏'));
+        }
         toggle('mouse','左手模式',pad.classList.contains('left-handed'),()=>pad.classList.toggle('left-handed'));
         toggle('down','工具栏 6 秒后收起',autoFold,()=>{autoFold=!autoFold;scheduleFold();});
         slider('鼠标不透明度',.3,1,.01,pad.dataset.opacity || .74,n=>Math.round(n*100)+'%',n=>{

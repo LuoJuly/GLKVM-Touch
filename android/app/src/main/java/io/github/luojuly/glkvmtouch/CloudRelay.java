@@ -23,7 +23,7 @@ final class CloudRelay {
     }
     String host(){return entry.host();}
     private static Failure rejected(){return new Failure("无法验证云端设备路由，请重新获取地址。");}
-    private synchronized void absorb(Response response){
+    synchronized void absorb(Response response){
         for(Cookie value:Cookie.parseAll(response.request().url(),response.headers())){
             if("auth_token".equalsIgnoreCase(value.name()))continue;
             cookies.removeIf(c->c.name().equals(value.name())&&c.path().equals(value.path()));

@@ -5,7 +5,7 @@ const read=name=>fs.readFileSync(path.join(__dirname,'../app/build/intermediates
 const bridge=read('bridge.js').replace('window.webkit.messageHandlers.touchSurface','({postMessage:receive,surface:receive.surface})')
     .replace('false /* allowLocal */','true').replace('false /* allowHID */','true');
 const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
-  ')(location.href,false,function(receive,WebSocket,KeyboardEvent){\n'+bridge+'\n});return true;})()';
+  ')(location.href,false,function(receive,WebSocket,KeyboardEvent){\n'+bridge+'\n},controlsAPI);return true;})()';
 (async()=>{
   const browser=await chromium.launch({channel:process.env.CHROME_CHANNEL||undefined,headless:true});
   try{
@@ -16,6 +16,10 @@ const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
       contentType:'text/html',body:'<meta name=viewport content="width=device-width,initial-scale=1"><style>canvas{position:absolute;inset:0;margin:auto}</style><canvas id=desktop class=stream hidden></canvas>'
     }):route.abort());
     await page.goto('https://desktop.invalid/');
+    await page.evaluate(()=>{
+      const attach=Element.prototype.attachShadow;
+      Element.prototype.attachShadow=function(opts){return window.ui=attach.call(this,opts);};
+    });
     assert.equal(await page.evaluate(script),true);
     await page.evaluate(async()=>{
       const {port1,port2}=new MessageChannel();
@@ -45,7 +49,9 @@ const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
         log.push(m);
         const id=m.id;
         const reply=data=>post({event:'message',id,data:JSON.stringify(data)});
-        if(m.ready)post({start:true,auto:true});
+        if(m.ready){post({options:{left:true,separate:true}});post({start:true,auto:true});}
+        if(m.deviceStatus)post({device:{keyboard:'在线',mouse:'在线',hdmi:'已连接',edid:'1920×1080'}});
+        if(m.iceRequest)post({iceRequest:m.iceRequest,ice:{}});
         if(m.open)post({event:'open',id});
         if(m.open==='VIDEO')reply({event_type:'media',event:{video:rtc?{}:{h264:{}}}});
         if(m.wire==='heartbeat'||!m.wire)return;
@@ -75,9 +81,37 @@ const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
       await page.touchscreen.tap(105,370);
       await wait(()=>keys.some(m=>m.event_type==='mouse_button'));
       assert.deepEqual(await page.evaluate(()=>keys.filter(m=>m.event_type==='mouse_button').map(m=>m.event.state)),[true,false]);
+      const click=title=>page.evaluate(title=>[...ui.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===title).click(),title);
+      assert.equal(await page.evaluate(()=>ui.querySelector('.pad').classList.contains('left-handed')),true);
+      await click('画面与媒体');
+      await wait(()=>log.some(m=>m.tools));
+      await click('连接状态');
+      await wait(()=>ui.querySelector('.panel').textContent.includes('1920×1080'));
+      await click('关闭');
+      await click('更多操作');await click('组合键与收藏');
+      await page.evaluate(()=>ui.querySelector('input').value='Ctrl+Shift+T');
+      await click('保存组合键');
+      await wait(()=>log.some(m=>m.options?.custom?.includes('Ctrl+Shift+T')));
+      await click('打开快捷键');
+      await click('Ctrl+Shift+T');await click('收起键盘');
+      await wait(()=>log.some(m=>m.wire?.includes('"KeyT"')));
+      await click('远程键盘');await click('系统');
+      await wait(()=>log.some(m=>m.typeText));
+      await page.evaluate(()=>command({scaleMode:2}));
+      await wait(()=>!ui.querySelector('.restore').hidden);
+      await page.evaluate(()=>ui.querySelector('.restore').click());
+      await wait(()=>log.some(m=>m.scaleMode===0)&&ui.querySelector('.restore').hidden);
       await page.evaluate(()=>command({snapshot:true}));
       await wait(()=>window.png);
       assert.deepEqual(await page.evaluate(()=>Array.from(png.slice(0,4))),[137,80,78,71]);
+      await page.evaluate(()=>command({record:true}));
+      await wait(()=>log.some(m=>m.record==='webm'||m.record==='mp4'));
+      await page.waitForTimeout(200);
+      await page.evaluate(()=>document.querySelector('canvas').getContext('2d').fillRect(0,0,20,20));
+      await page.waitForTimeout(450);
+      await page.evaluate(()=>command({endRecord:true}));
+      await wait(()=>log.some(m=>m.record==='done'));
+      assert.equal(await page.evaluate(()=>png[0]),82);
       await page.evaluate(()=>command({rotate:true}));
       await wait(()=>document.querySelector('canvas').width===720);
       await page.evaluate(()=>command({start:true,auto:true}));
@@ -85,7 +119,7 @@ const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
       await page.evaluate(()=>command({stop:true}));
       await wait(()=>document.querySelector('canvas').hidden);
       assert.deepEqual(errors,[]);
-      console.log('Direct H.264, HID tap, original PNG, rotation, automatic WebRTC fallback and teardown passed');
+      console.log('Direct H.264, HID, settings, shortcuts, status, original PNG, recording, rotation, WebRTC fallback and teardown passed');
     }catch(e){console.error(errors,await page.evaluate(()=>window.log.slice(-10).map(({wire,...m})=>m)));throw e;}
   }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

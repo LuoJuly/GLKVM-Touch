@@ -48,7 +48,7 @@ final class ConsoleAssets {
         String source = new String(read(assets, "desktop.js"), StandardCharsets.UTF_8);
         return "(function(){\n"+source+"\n("+controls+
                 ")(location.href,false,function(receive,WebSocket,KeyboardEvent){\n"+
-                adapt(bridge,false)+"\n});return true;})()";
+                adapt(bridge,false)+"\n},controlsAPI);return true;})()";
     }
 
     String script(PageScope scope, String url) {

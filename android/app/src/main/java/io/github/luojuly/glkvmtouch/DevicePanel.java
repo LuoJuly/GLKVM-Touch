@@ -547,13 +547,36 @@ final class DevicePanel {
                         write(() -> { hid.change(client, value); return null; }, this::mouse))).setEnabled(!current);
     }
 
-    private void type() {
+    void type() {
+        if(!client.authenticated())return;
         page("粘贴到电脑", true);
         note("请先在电脑上选好输入位置。设备按美式键盘键入，不会按回车。支持 1–1024 个可打印 ASCII 字符。");
         EditText text = input("输入或在此长按粘贴", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         text.setSingleLine(false);
         text.setMaxLines(8);
+        text.requestFocus();
+        text.post(()->host.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .showSoftInput(text,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+        var snippets=host.getSharedPreferences("keyboard-text",0);
+        action("保存为常用文本",()->{
+            String value=text.getText().toString();
+            if(value.isEmpty()||value.length()>1024){text.setError("请输入 1–1024 个字符");return;}
+            confirm("保存在本机？","常用文本明文保存在应用内，所有设备共享。请勿保存密码等敏感信息。",()->{
+                if(snippets.getAll().size()>=20){message("最多保存 20 条常用文本。");return;}
+                snippets.edit().putString(java.util.UUID.randomUUID().toString(),value).apply();
+                type();
+            });
+        });
+        if(!snippets.getAll().isEmpty())note("点常用文本填入，长按移除。");
+        snippets.getAll().forEach((key,snippet)->{
+            Button b=action(snippet.toString(),()->text.setText(snippet.toString()));
+            b.setMaxLines(2);
+            b.setOnLongClickListener(v->{
+                confirm("移除此条常用文本？","仅影响本机。",()->{snippets.edit().remove(key).apply();type();});
+                return true;
+            });
+        });
         action("发送到电脑", () -> {
             String value = text.getText().toString();
             if (value.length() > 1024 || !value.matches("[ -~]+")) {

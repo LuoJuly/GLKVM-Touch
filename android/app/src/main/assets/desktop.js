@@ -5,7 +5,14 @@ const player = document.createElement('video');
 player.playsInline = true;
 player.autoplay = true;
 const send = message => port.postMessage(JSON.stringify(message));
-let port, sequence=0, session, config, width=0, height=0, turns=0, fit=true, reconnect=0;
+const controlsAPI={
+  tools:()=>send({tools:true}),
+  status:()=>send({deviceStatus:true}),
+  save:options=>send({options}),
+  haptic:haptic=>send({haptic}),
+  type:()=>send({typeText:true})
+};
+let port, sequence=0, session, config, width=0, height=0, turns=0, scaleMode=0, reconnect=0;
 const pending = new Map();
 class Tunnel extends EventTarget {
   static get CONNECTING(){return 0;}
@@ -60,11 +67,23 @@ function resize() {
   if(!width || !height) return;
   const w = turns%2 ? height : width, h = turns%2 ? width : height;
   if(screen.width!==w || screen.height!==h){screen.width=w;screen.height=h;}
-  const scale=fit?Math.min(innerWidth/w,innerHeight/h):1/devicePixelRatio;
+  const fit=Math.min(innerWidth/w,innerHeight/h),original=1/devicePixelRatio;
+  const scale=scaleMode===2?original:scaleMode===1?Math.min(fit,original):fit;
+  controlsAPI.overflow=scale>fit+1e-6;
+  screen.style.inset=(innerHeight-h*scale)/2+'px auto auto '+(innerWidth-w*scale)/2+'px';
   screen.style.width=w*scale+'px';
   screen.style.height=h*scale+'px';
+  controlsAPI.resized?.();
 }
-addEventListener('resize',resize);
+function saveDisplay(){
+  send({layout:innerWidth>innerHeight?'wide':'tall',turns,scaleMode});
+}
+controlsAPI.fit=()=>{scaleMode=0;resize();saveDisplay();};
+let wide=innerWidth>innerHeight;
+addEventListener('resize',()=>{
+  if(wide!==(innerWidth>innerHeight)&&port){wide=!wide;send({orientation:true});}
+  resize();
+});
 function paint(s,frame,w,h) {
   if(session!==s || !(w>0 && h>0) || w*h>16777216) return;
   if(w!==width||h!==height) {width=w;height=h;resize();}
@@ -77,6 +96,7 @@ function paint(s,frame,w,h) {
   s.last=performance.now();s.frames++;reconnect=0;
 }
 function stop() {
+  stopRecording();
   const s=session;
   session=null;
   if(!s)return;
@@ -156,7 +176,13 @@ function direct(s) {
 }
 async function janus(s) {
   const ws=s.socket=new Tunnel('JANUS');
-  const pc=s.peer=new RTCPeerConnection({iceServers:config.ice||[]});
+  const servers=config.ice||{};
+  const iceServers=[];
+  for(const item of servers.iceServers||[servers]){
+    const urls=[item.uris||item.urls||item.url].flat().filter(u=>typeof u==='string'&&/^(stun|turn|turns):/i.test(u));
+    if(urls.length)iceServers.push({urls,username:item.username,credential:item.credential||item.password});
+  }
+  const pc=s.peer=new RTCPeerConnection({iceServers});
   let sid,handle,tx=0,create,attach,remote=false;
   const queued=[];
   const post=(janus,body={})=>{
@@ -233,26 +259,91 @@ function start(rtc) {
         if(session!==s)return;
         stats.forEach(v=>{
           if(v.type==='inbound-rtp'&&v.kind==='video'){
+            s.codec=stats.get(v.codecId)?.mimeType?.split('/')[1];
             s.bytes=v.bytesReceived-(s.previous??v.bytesReceived);s.previous=v.bytesReceived;
-            const all=v.packetsLost+v.packetsReceived;
-            s.loss=all>0?(100*v.packetsLost/all).toFixed(1)+'%':null;
+            const lost=v.packetsLost-s.lost,received=v.packetsReceived-s.received;
+            s.lost=v.packetsLost;s.received=v.packetsReceived;
+            s.lossPercent=lost>=0&&received>=0&&lost+received>0?100*lost/(lost+received):null;
+            s.loss=s.lossPercent==null?null:s.lossPercent.toFixed(1)+'%';
           }
           if(v.type==='candidate-pair'&&v.nominated&&v.state==='succeeded'&&Number.isFinite(v.currentRoundTripTime))
             s.rtt=Math.round(v.currentRoundTripTime*1000);
         });
       }catch{}
     }
-    if(!screen.hidden)send({metrics:s.mode,fps:s.frames,kbps:Math.round(s.bytes*.008),loss:s.loss,rtt:s.rtt,w:width,h:height});
+    if(!screen.hidden){
+      controlsAPI.stats={metrics:s.mode,codec:s.codec,sound:!!config.audio,fps:s.frames,kbps:Math.round(s.bytes*.008),loss:s.loss,lossPercent:s.lossPercent,rtt:s.rtt,w:width,h:height};
+      controlsAPI.refresh?.();
+      send(controlsAPI.stats);
+    }
     s.frames=0;s.bytes=0;
   },1000);
-  if(rtc)janus(s).catch(()=>failed(s));else direct(s);
+  if(rtc){
+    s.iceRequest=++sequence;
+    send({iceRequest:s.iceRequest});
+  }else direct(s);
+}
+let recorder;
+function stopRecording(){
+  if(recorder?.state==='recording')recorder.stop();
+}
+function record(){
+  if(recorder||screen.hidden||!window.MediaRecorder||!screen.captureStream)return send({record:'error'});
+  try{
+    const mime=['video/mp4;codecs=avc1.42E01E','video/webm;codecs=vp8'].find(t=>MediaRecorder.isTypeSupported(t));
+    if(!mime)throw Error();
+    const stream=screen.captureStream(30);
+    const r=recorder=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4000000});
+    let writes=Promise.resolve(),failed=false;
+    r.ondataavailable=e=>{
+      if(!e.data.size)return;
+      writes=writes.then(async()=>{
+        const raw=new Uint8Array(await e.data.arrayBuffer());
+        for(let i=0;i<raw.length;i+=262144){
+          const part=raw.subarray(i,i+262144),packet=new Uint8Array(part.length+1);
+          packet[0]=82;packet.set(part,1);port.postMessage(packet.buffer);
+        }
+      }).catch(()=>{failed=true;stopRecording();});
+    };
+    r.onerror=()=>{failed=true;};
+    r.onstop=async()=>{
+      stream.getTracks().forEach(t=>t.stop());
+      await writes;recorder=null;send({record:failed?'error':'done'});
+    };
+    r.start(750);
+    // An unchanged desktop may produce no frames after captureStream() starts.
+    ctx.drawImage(screen,0,0);
+    stream.getVideoTracks()[0].requestFrame?.();
+    send({record:mime.includes('mp4')?'mp4':'webm'});
+  }catch{recorder=null;send({record:'error'});}
 }
 function command(m){
+  if(m.device){controlsAPI.device=m.device;controlsAPI.refresh?.();}
+  if(m.options)controlsAPI.apply(m.options);
+  if(m.iceRequest&&session?.iceRequest===m.iceRequest){
+    config.ice=m.ice;
+    const s=session;
+    janus(s).catch(()=>failed(s));
+  }
+  if(m.record)record();
+  if(m.endRecord)stopRecording();
+  if(m.hideControls!=null){
+    const ui=document.querySelector('#glkvm-touch-ui');
+    if(ui)ui.style.visibility=m.hideControls?'hidden':'';
+  }
   if(m.start){config=m;reconnect=0;start(m.rtc);}
   if(config&&typeof m.relative==='boolean')config.relative=m.relative;
   if(m.stop)stop();
-  if(m.rotate){turns=(turns+1)%4;resize();}
-  if(m.scale){fit=!fit;resize();}
+  if(m.rotate||m.scaleMode!=null){
+    if(m.rotate)turns=(turns+1)%4;
+    if(m.scaleMode!=null)scaleMode=m.scaleMode;
+    resize();
+    saveDisplay();
+  }
+  if(m.display){
+    const layout=m.display[innerWidth>innerHeight?'wide':'tall'];
+    turns=layout?.turns||0;scaleMode=layout?.scaleMode||0;resize();
+  }
   if(m.snapshot&&!screen.hidden) screen.toBlob(async b=>{if(b)port.postMessage(await b.arrayBuffer());},'image/png');
   if(m.id)pending.get(m.id)?.notify(m.event,m.data);
 }

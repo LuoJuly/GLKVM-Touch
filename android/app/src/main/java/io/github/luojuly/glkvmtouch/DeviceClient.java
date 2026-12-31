@@ -28,7 +28,7 @@ final class DeviceClient implements Closeable {
         WRITE_EDID("upgrade/edid", true), STREAM("streamer"), SET_STREAM("streamer/set_params", true),
         PRIVACY("system/get_param"), SET_PRIVACY("system/set_param", true),
         ATX("atx"), POWER("atx/click", true), FINGER("fingerbot/exist"), PRESS("fingerbot/click"),
-        HOSTS("wol/list"), WAKE("wol/wake", true),
+        HOSTS("wol/list"), WAKE("wol/wake", true), TURN("turn/get_turn"),
         DISK("msd"), SELECT("msd/set_params",true), ATTACH("msd/set_connected",true),
         REMOVE("msd/remove",true), UPLOAD("msd/write",true), DOWNLOAD("msd/read");
         final String path;
@@ -138,6 +138,7 @@ final class DeviceClient implements Closeable {
         Request outbound = request.build();
         okhttp3.Call call = http.newCall(outbound);
         if (api == Api.TYPE) call.timeout().timeout(60, TimeUnit.SECONDS);
+        if (api == Api.TURN) call.timeout().timeout(8, TimeUnit.SECONDS);
         try (Response response = call.execute()) {
             int status = response.code();
             if (closed || Thread.currentThread().isInterrupted()) throw new IOException();
@@ -173,6 +174,7 @@ final class DeviceClient implements Closeable {
                     }
                 }
                 if (!(candidate instanceof String) || !validToken((String) candidate)) throw invalid();
+                if (relay != null) relay.absorb(response);
                 synchronized (this) {
                     if (closed) throw new IOException();
                     token = (String) candidate;
