@@ -129,7 +129,8 @@ final class DesktopCapture {
         Toast.makeText(host, "未能截取画面，请等画面稳定后重试", Toast.LENGTH_SHORT).show();
     }
 
-    private void show(Bitmap bitmap) {
+    void show(Bitmap bitmap) {
+        if (preview != null || host.isFinishing() || host.isDestroyed()) return;
         LinearLayout content = new LinearLayout(host);
         content.setOrientation(LinearLayout.VERTICAL);
         Button select = host.button("框选截图", host.ink, host.paper, () -> {});
@@ -148,6 +149,38 @@ final class DesktopCapture {
         LinearLayout.LayoutParams shareLayout = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
         shareLayout.setMarginStart(host.dp(8));
         actions.addView(share, shareLayout);
+        Button ocr = host.button("取字", host.ink, host.paper, () -> {});
+        ocr.setOnClickListener(v -> {
+            if (preview == null || image.selecting()) return;
+            AlertDialog owner = preview;
+            ocr.setEnabled(false);
+            ocr.setText("识别中…");
+            var recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
+                    new com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions.Builder().build());
+            recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(image.image(), 0))
+                    .addOnCompleteListener(task -> {
+                        recognizer.close();
+                        if (owner != preview || !owner.isShowing() || host.isDestroyed()) return;
+                        ocr.setEnabled(true);
+                        ocr.setText("取字");
+                        String value = task.isSuccessful() ? task.getResult().getText() : "";
+                        if (value.isEmpty()) {
+                            Toast.makeText(host, task.isSuccessful() ? "未识别到文字" : "本机识别失败", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        android.widget.EditText text = new android.widget.EditText(host);
+                        text.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+                        text.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                        text.setMaxLines(10);
+                        text.setText(value);
+                        new AlertDialog.Builder(host).setTitle("识别文字 · 可编辑").setView(text)
+                                .setNegativeButton("关闭", null).setPositiveButton("复制文字", (d,w) ->
+                                host.getSystemService(android.content.ClipboardManager.class).setPrimaryClip(
+                                        android.content.ClipData.newPlainText("GLKVM", text.getText().toString()))).show();
+                    });
+        });
+        actions.addView(ocr, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         content.addView(actions, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         preview = new AlertDialog.Builder(host)
                 .setTitle("截图预览")

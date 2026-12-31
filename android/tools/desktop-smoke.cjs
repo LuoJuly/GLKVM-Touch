@@ -1,0 +1,91 @@
+// Exercise the packaged decoder and HID bridge with an in-process device, never a real host.
+const {chromium}=require('playwright');
+const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+const read=name=>fs.readFileSync(path.join(__dirname,'../app/build/intermediates/assets/debug/mergeDebugAssets',name),'utf8');
+const bridge=read('bridge.js').replace('window.webkit.messageHandlers.touchSurface','({postMessage:receive,surface:receive.surface})')
+    .replace('false /* allowLocal */','true').replace('false /* allowHID */','true');
+const script='(function(){\n'+read('desktop.js')+'\n('+read('console.js')+
+  ')(location.href,false,function(receive,WebSocket,KeyboardEvent){\n'+bridge+'\n});return true;})()';
+(async()=>{
+  const browser=await chromium.launch({channel:process.env.CHROME_CHANNEL||undefined,headless:true});
+  try{
+    const page=await browser.newPage({viewport:{width:390,height:790},hasTouch:true,isMobile:true});
+    const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('**/*',route=>route.request().url()==='https://desktop.invalid/'?route.fulfill({
+      contentType:'text/html',body:'<meta name=viewport content="width=device-width,initial-scale=1"><style>canvas{position:absolute;inset:0;margin:auto}</style><canvas id=desktop class=stream hidden></canvas>'
+    }):route.abort());
+    await page.goto('https://desktop.invalid/');
+    assert.equal(await page.evaluate(script),true);
+    await page.evaluate(async()=>{
+      const {port1,port2}=new MessageChannel();
+      const post=m=>port1.postMessage(JSON.stringify(m));
+      window.command=post;
+      const log=window.log=[];
+      window.keys=[];
+      const canvas=document.createElement('canvas');
+      canvas.width=1280;canvas.height=720;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='red';ctx.fillRect(0,0,1280,720);
+      async function encode(id){
+        const encoder=new VideoEncoder({error:e=>{throw e;},output:chunk=>{
+          const bytes=new Uint8Array(6+chunk.byteLength);
+          new DataView(bytes.buffer).setInt32(0,id);
+          bytes[4]=1;bytes[5]=1;chunk.copyTo(bytes.subarray(6));
+          port1.postMessage(bytes.buffer);
+        }});
+        encoder.configure({codec:'avc1.42E01F',width:1280,height:720,avc:{format:'annexb'}});
+        const f=new VideoFrame(canvas,{timestamp:0});
+        encoder.encode(f,{keyFrame:true});f.close();await encoder.flush();encoder.close();
+      }
+      let rtc=false,pc;
+      port1.onmessage=async e=>{
+        if(typeof e.data!=='string'){window.png=new Uint8Array(e.data);return;}
+        const m=JSON.parse(e.data);
+        log.push(m);
+        const id=m.id;
+        const reply=data=>post({event:'message',id,data:JSON.stringify(data)});
+        if(m.ready)post({start:true,auto:true});
+        if(m.open)post({event:'open',id});
+        if(m.open==='VIDEO')reply({event_type:'media',event:{video:rtc?{}:{h264:{}}}});
+        if(m.wire==='heartbeat'||!m.wire)return;
+        const f=JSON.parse(m.wire);
+        if(f.event_type==='start'){await encode(id);rtc=true;}
+        if(f.event_type==='ping')reply({event_type:'pong'});
+        if(f.event_type?.startsWith('mouse_'))keys.push(f);
+        if(['create','attach'].includes(f.janus))reply({janus:'success',transaction:f.transaction,data:{id:f.janus==='create'?111:222}});
+        if(f.body?.request==='watch'){
+          pc=new RTCPeerConnection();
+          pc.onicecandidate=ev=>{if(ev.candidate)reply({janus:'trickle',candidate:ev.candidate.toJSON()});};
+          pc.addTrack(canvas.captureStream(20).getVideoTracks()[0]);
+          const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+          reply({janus:'event',jsep:offer});
+          setInterval(()=>ctx.fillRect(0,0,1280,720),100);
+        }
+        if(f.jsep)await pc.setRemoteDescription(f.jsep);
+        if(f.candidate?.candidate)await pc.addIceCandidate(f.candidate);
+      };
+      window.postMessage('desktop',location.origin,[port2]);
+    });
+    const wait=async predicate=>page.waitForFunction(predicate,null,{timeout:7000});
+    try{
+      await wait(()=>log.some(m=>m.open==='INPUT'));
+      await wait(()=>log.some(m=>m.wire?.includes('"ping"')));
+      await page.waitForTimeout(150);
+      await page.touchscreen.tap(105,370);
+      await wait(()=>keys.some(m=>m.event_type==='mouse_button'));
+      assert.deepEqual(await page.evaluate(()=>keys.filter(m=>m.event_type==='mouse_button').map(m=>m.event.state)),[true,false]);
+      await page.evaluate(()=>command({snapshot:true}));
+      await wait(()=>window.png);
+      assert.deepEqual(await page.evaluate(()=>Array.from(png.slice(0,4))),[137,80,78,71]);
+      await page.evaluate(()=>command({rotate:true}));
+      await wait(()=>document.querySelector('canvas').width===720);
+      await page.evaluate(()=>command({start:true,auto:true}));
+      await wait(()=>log.some(m=>m.status==='WebRTC'));
+      await page.evaluate(()=>command({stop:true}));
+      await wait(()=>document.querySelector('canvas').hidden);
+      assert.deepEqual(errors,[]);
+      console.log('Direct H.264, HID tap, original PNG, rotation, automatic WebRTC fallback and teardown passed');
+    }catch(e){console.error(errors,await page.evaluate(()=>window.log.slice(-10).map(({wire,...m})=>m)));throw e;}
+  }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

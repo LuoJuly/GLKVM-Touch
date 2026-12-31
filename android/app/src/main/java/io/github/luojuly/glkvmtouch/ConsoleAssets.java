@@ -44,6 +44,13 @@ final class ConsoleAssets {
         return code;
     }
 
+    String desktop(AssetManager assets) throws IOException {
+        String source = new String(read(assets, "desktop.js"), StandardCharsets.UTF_8);
+        return "(function(){\n"+source+"\n("+controls+
+                ")(location.href,false,function(receive,WebSocket,KeyboardEvent){\n"+
+                adapt(bridge,false)+"\n});return true;})()";
+    }
+
     String script(PageScope scope, String url) {
         if (!scope.allows(url)) throw new IllegalArgumentException("Not the selected session");
         boolean localPractice = scope.mode == PageScope.Mode.PRACTICE;

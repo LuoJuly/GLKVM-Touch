@@ -61,8 +61,26 @@ public final class MainActivity extends Activity {
     private final RecentDevices history = new RecentDevices();
     private ConsoleAssets assets;
     private SessionView session;
+    private NativeDesktop desktop;
+    private DevicePanel panel;
     private static final int SAVE_FRAME = 71;
     private Bitmap pendingFrame;
+    private DevicePanel pickerOwner;
+    private java.util.function.Consumer<Uri> pickerCallback;
+
+    void document(DevicePanel owner, String name, String mime, java.util.function.Consumer<Uri> callback) {
+        if(pickerCallback!=null)return;
+        Intent pick=new Intent(name==null?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType(mime);
+        if(name!=null) pick.putExtra(Intent.EXTRA_TITLE,name);
+        try{
+            startActivityForResult(pick,83);
+            pickerOwner=owner;
+            pickerCallback=callback;
+        }catch(ActivityNotFoundException | SecurityException e){
+            Toast.makeText(this,"无法打开系统文件选择器",Toast.LENGTH_SHORT).show();
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -109,7 +127,7 @@ public final class MainActivity extends Activity {
         root.removeView(home);
         renderHome();
         field.setText(address);
-        if (session != null) home.setVisibility(View.GONE);
+        if (session != null || desktop != null) home.setVisibility(View.GONE);
         if (Build.VERSION.SDK_INT >= 30) {
             int icons = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
                     android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -220,14 +238,15 @@ public final class MainActivity extends Activity {
         field.setBackground(surface(paper, 12));
         field.setMinHeight(dp(50));
         add(local, field, 16);
-        add(local, button("保存并连接", card, ink, this::openLocal), 12);
+        add(local, button("远程桌面与设备管理", card, ink, () -> manage(PageScope.local(field.getText().toString()))), 12);
+        add(local, button("使用网页连接", ink, paper, this::openLocal), 8);
         add(body, local, 22);
 
         LinearLayout quick = new LinearLayout(this);
         quick.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams cloud = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
         cloud.rightMargin = dp(6);
-        quick.addView(button("云端连接", tint, card, () -> open(PageScope.cloud())), cloud);
+        quick.addView(button("国内云设备", tint, card, () -> manage(PageScope.cloud())), cloud);
         LinearLayout.LayoutParams practice = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
         practice.leftMargin = dp(6);
         quick.addView(button("鼠标练习", ink, card, () -> open(PageScope.practice())), practice);
@@ -257,7 +276,7 @@ public final class MainActivity extends Activity {
         add(content, label("连接桌面后，可在「更多操作 → 触控设置」调整指针、滚动和防误触。", 14, sub, false), 0);
         Button coffee = button("请我喝杯咖啡", ink, paper, this::showCoffee);
         coffee.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_coffee, 0, 0, 0);
-        coffee.setCompoundDrawableTintList(ColorStateList.valueOf(ink));
+        androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(coffee, ColorStateList.valueOf(ink));
         coffee.setCompoundDrawablePadding(dp(12));
         coffee.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         add(content, coffee, 18);
@@ -435,6 +454,10 @@ public final class MainActivity extends Activity {
 
     private void showMenu(View anchor, RecentDevices.Entry item) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("设备管理").setOnMenuItemClickListener(action -> {
+            manage(PageScope.local(item.url));
+            return true;
+        });
         menu.getMenu().add(item.pinned ? "取消置顶" : "置顶").setOnMenuItemClickListener(action -> {
             history.update(item.url, item.alias, !item.pinned);
             saveRecent();
@@ -466,6 +489,53 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.show();
+    }
+
+    void manage(PageScope target) {
+        if (panel != null) return;
+        if (target == null || target.mode == PageScope.Mode.PRACTICE) {
+            field.setError("请输入局域网 IPv4 或 .local 主机名，可带 HTTPS 端口。");
+            field.requestFocus();
+            return;
+        }
+        stopChecks();
+        updateRecent();
+        panel = new DevicePanel(this, target, desktop == null ? null : desktop.client);
+        panel.show();
+    }
+
+    void panelClosed(DevicePanel dismissed) {
+        if (panel == dismissed) panel = null;
+        if (desktop != null) desktop.refreshMouse();
+    }
+
+    String desktopBack(){ return assets.back; }
+
+    boolean openDesktop(PageScope scope, DeviceClient client) {
+        if (!NativeDesktop.supported()) {
+            Toast.makeText(this,"请升级 Android System WebView 或使用网页连接",Toast.LENGTH_LONG).show();
+            return false;
+        }
+        try {
+            if (assets == null) assets = new ConsoleAssets(getAssets());
+            String script = assets.desktop(getAssets());
+            if (session != null) {
+                root.removeView(session.container);
+                session.dispose();
+                session = null;
+            }
+            desktop = new NativeDesktop(this,scope,client,assets,script);
+            home.setVisibility(View.GONE);
+            root.addView(desktop.container);
+            return true;
+        } catch (IOException error) {
+            Toast.makeText(this,"无法读取桌面组件",Toast.LENGTH_SHORT).show();
+            return false;
+        }
+    }
+
+    void rememberDevice(PageScope target) {
+        if (history.visit(target)) saveRecent();
     }
 
     private void openLocal() {
@@ -524,6 +594,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==83){
+            var callback=pickerCallback;
+            boolean active=pickerOwner==panel && panel!=null;
+            pickerCallback=null;pickerOwner=null;
+            Uri uri=data==null?null:data.getData();
+            if(active&&result==RESULT_OK&&uri!=null&&"content".equals(uri.getScheme())&&callback!=null)
+                callback.accept(uri);
+            return;
+        }
         if (request != SAVE_FRAME) return;
         Bitmap frame = pendingFrame;
         pendingFrame = null;
@@ -546,6 +625,14 @@ public final class MainActivity extends Activity {
     }
 
     void exitSession() {
+        if (panel != null) panel.close();
+        if (desktop != null) {
+            root.removeView(desktop.container);
+            desktop.dispose();
+            desktop = null;
+            pendingFrame = null;
+            home.setVisibility(View.VISIBLE);
+        }
         if (session == null) return;
         pendingFrame = null;
         SessionView old = session;
@@ -561,6 +648,7 @@ public final class MainActivity extends Activity {
     }
 
     void back() {
+        if (desktop != null) { desktop.back(); return; }
         if (session == null) { finish(); return; }
         session.requestBack(this::exitSession);
     }
@@ -575,11 +663,17 @@ public final class MainActivity extends Activity {
             updateRecent();
         }
         if (session != null) session.pause();
+        if (desktop != null) desktop.pause();
         super.onPause();
     }
     @Override protected void onResume() {
         super.onResume();
         if (session != null) session.resume();
+        if (desktop != null) desktop.resume();
+    }
+    @Override protected void onStop() {
+        if (panel != null && panel!=pickerOwner) panel.close();
+        super.onStop();
     }
     @Override protected void onDestroy() {
         exitSession();

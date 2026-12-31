@@ -9,7 +9,8 @@ import android.widget.ImageView;
 import java.util.function.Consumer;
 
 /** Selection stays local to the preview. Only an explicit crop changes the export bitmap. */
-@android.annotation.SuppressLint("ViewConstructor") // Dialog-only view requires the captured bitmap.
+// The host uses the platform Activity and theme. AppCompat is only a transitive ML Kit dependency.
+@android.annotation.SuppressLint({"ViewConstructor","AppCompatCustomView"})
 final class FramePreview extends ImageView {
     private final Bitmap original;
     private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);

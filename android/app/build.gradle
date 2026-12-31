@@ -5,7 +5,9 @@ plugins {
 // Import only the reviewed web assets, never the whole iOS resources folder.
 def repository = rootProject.projectDir.parentFile
 def sharedAssets = layout.buildDirectory.dir('generated/glkvm')
+def timings = new File(repository, 'App/DisplayPresets.swift')
 def bundleDesktop = tasks.register('bundleDesktop', Sync) {
+    inputs.file(timings)
     into sharedAssets
     from(new File(repository, 'App/Resources')) {
         include 'bridge.js', 'practice.html'
@@ -24,6 +26,13 @@ def bundleDesktop = tasks.register('bundleDesktop', Sync) {
         into 'res/drawable-nodpi'
     }
     doLast {
+        // Generate the local catalog from the same reviewed timing records used on iOS.
+        def records = (timings.getText('UTF-8') =~ /\("([0-9]+×[0-9]+)", (\d+), "([^"]+)", """([A-Fa-f0-9\s]+)"""\)/)
+        def lines = records.collect { match ->
+            [match[1], match[2], match[3], match[4].replaceAll(/\s+/, '')].join('\t')
+        }
+        if (lines.size() != 25) throw new GradleException('Review the changed iOS display preset catalog')
+        new File(destinationDir, 'assets/display-presets.tsv').setText(lines.join('\n'), 'UTF-8')
         for (name in ['bridge.js', 'practice.html', 'console.js', 'console-back.js', 'console-frame.js']) {
             if (!new File(destinationDir, "assets/$name").isFile()) {
                 throw new GradleException("Missing desktop asset: $name")
@@ -39,8 +48,8 @@ android {
         applicationId = 'io.github.luojuly.glkvmtouch'
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = '0.1.13'
+        versionCode = 15
+        versionName = '0.2.0'
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -51,7 +60,15 @@ android {
 }
 
 tasks.named('preBuild').configure { dependsOn bundleDesktop }
+tasks.withType(Test).configureEach {
+    dependsOn bundleDesktop
+    inputs.file(sharedAssets.map { it.file("assets/display-presets.tsv") })
+}
 
 dependencies {
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }

@@ -65,6 +65,9 @@ final class SessionView {
         source.setGravity(Gravity.CENTER);
         source.setOnClickListener(v -> showSource(host));
         toolbar.addView(source, new LayoutParams(0, WRAP_CONTENT, 1));
+        if (scope.mode == PageScope.Mode.LOCAL) {
+            toolbar.addView(host.button("设备", host.ink, host.card, () -> host.manage(scope)));
+        }
         toolbar.addView(host.button("截图", host.ink, host.card, () -> {
             if (load.active() && scope.allows(web.getUrl())) capture.start(web);
         }));
